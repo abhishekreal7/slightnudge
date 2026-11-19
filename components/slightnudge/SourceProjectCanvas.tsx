@@ -163,6 +163,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
           selectionBoxRef.current.style.left = `${left}px`;
           selectionBoxRef.current.style.width = `${r.width}px`;
           selectionBoxRef.current.style.height = `${r.height}px`;
+          selectionBoxRef.current.style.transform = '';
           selected.current = {
             ...selected.current,
             rect: { top, left, width: r.width, height: r.height },
@@ -330,6 +331,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
         };
         const sanitized = { ...message.selection, rect: adjustedRect, transformChain: sanitizeTransformChain(message.selection.transformChain) };
         selected.current = sanitized;
+        if (selectionBoxRef.current) selectionBoxRef.current.style.transform = '';
         setGeometry(prev => {
           if (!prev) return sanitized;
           if (

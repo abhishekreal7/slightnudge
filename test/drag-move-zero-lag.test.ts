@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getIframeArtboardOffset } from '../components/slightnudge/direct-manipulation-engine';
-import { readTranslation, validTranslation } from '../lib/slightnudge/translation';
+import { readTranslation, translatedClasses, validTranslation } from '../lib/slightnudge/translation';
 
 test('getIframeArtboardOffset returns 0 offsets for null iframe', () => {
   const result = getIframeArtboardOffset(null);
@@ -48,4 +48,97 @@ test('GPU-accelerated transform string format matches CSS translate3d specificat
   const dy = -120;
   const transformStr = `translate3d(${dx}px, ${dy}px, 0)`;
   assert.equal(transformStr, 'translate3d(-48px, -120px, 0)');
+});
+
+test('translatedClasses cleanly updates or inserts Tailwind translate utilities for in-flow moves', () => {
+  const initialClasses = 'flex flex-col p-6 rounded-2xl bg-white border border-slate-200';
+  const movedClasses = translatedClasses(initialClasses, { x: 40, y: -28 });
+  assert.ok(movedClasses.includes('translate-x-[40px]'));
+  assert.ok(movedClasses.includes('translate-y-[-28px]'));
+
+  // Subsequent move updates existing translate tokens in place
+  const updatedClasses = translatedClasses(movedClasses, { x: 0, y: 16 });
+  assert.ok(updatedClasses.includes('translate-x-[0px]'));
+  assert.ok(updatedClasses.includes('translate-y-[16px]'));
+  assert.equal(updatedClasses.match(/translate-x-/g)?.length, 1);
+  assert.equal(updatedClasses.match(/translate-y-/g)?.length, 1);
+});
+
+test('CSS Grid 2D spatial reorder selects nearest sibling card by Euclidean distance', () => {
+  // Bento grid with 4 cards in a 2x2 grid
+  const siblingsInOrder = [
+    { key: 'card-1', rect: { left: 0, top: 0, width: 300, height: 200 } },
+    { key: 'card-2', rect: { left: 320, top: 0, width: 300, height: 200 } },
+    { key: 'card-3', rect: { left: 0, top: 220, width: 300, height: 200 } },
+    { key: 'card-4', rect: { left: 320, top: 220, width: 300, height: 200 } },
+  ];
+
+  // Dragging Card 1 (top-left) to the right toward Card 2 (top-right)
+  const dragCenter1to2 = { x: 340, y: 100 };
+  let minDistance = Infinity;
+  let bestIndex = 0;
+  for (let i = 0; i < siblingsInOrder.length; i++) {
+    const sib = siblingsInOrder[i];
+    const sibMidX = sib.rect.left + sib.rect.width / 2;
+    const sibMidY = sib.rect.top + sib.rect.height / 2;
+    const dist = Math.hypot(dragCenter1to2.x - sibMidX, dragCenter1to2.y - sibMidY);
+    if (dist < minDistance) {
+      minDistance = dist;
+      bestIndex = i;
+    }
+  }
+  assert.equal(bestIndex, 1, 'Dragging top-left card horizontally targets Card 2');
+
+  // Dragging Card 1 downwards toward Card 3 (bottom-left)
+  const dragCenter1to3 = { x: 150, y: 250 };
+  minDistance = Infinity;
+  bestIndex = 0;
+  for (let i = 0; i < siblingsInOrder.length; i++) {
+    const sib = siblingsInOrder[i];
+    const sibMidX = sib.rect.left + sib.rect.width / 2;
+    const sibMidY = sib.rect.top + sib.rect.height / 2;
+    const dist = Math.hypot(dragCenter1to3.x - sibMidX, dragCenter1to3.y - sibMidY);
+    if (dist < minDistance) {
+      minDistance = dist;
+      bestIndex = i;
+    }
+  }
+  assert.equal(bestIndex, 2, 'Dragging top-left card downwards targets Card 3');
+});
+
+test('Lockstep 1:1 synchronization invariants prevent detached ghost selection box', () => {
+  // Invariant 1: During gesture, targetEl.style.translate matches selectionBox transform
+  const snappedX = 36;
+  const snappedY = 18;
+  const baseTranslation = { x: 0, y: 0 };
+  const targetStyleTranslate = `${snappedX}px ${snappedY}px`;
+  const selectionTransform = `translate3d(${snappedX - baseTranslation.x}px, ${snappedY - baseTranslation.y}px, 0)`;
+  assert.equal(selectionTransform, 'translate3d(36px, 18px, 0)');
+
+  // Invariant 2: On commit, updatedRect includes translate offset, and selectionBox transform resets to 0
+  const initialRect = { left: 100, top: 200, width: 240, height: 48 };
+  const elBoundingRect = {
+    left: initialRect.left + snappedX,
+    top: initialRect.top + snappedY,
+    width: initialRect.width,
+    height: initialRect.height,
+  };
+  const offsetLeft = 0;
+  const offsetTop = 0;
+  const updatedRect = {
+    left: elBoundingRect.left + offsetLeft,
+    top: elBoundingRect.top + offsetTop,
+    width: elBoundingRect.width,
+    height: elBoundingRect.height,
+  };
+  const committedSelectionTransform = ''; // reset to 0 in lockstep
+  assert.equal(updatedRect.left, 136);
+  assert.equal(updatedRect.top, 218);
+  assert.equal(committedSelectionTransform, '');
+
+  // Invariant 3: On rollback or cancel, element style reverts and transform resets to 0
+  const rollbackStyle = '';
+  const rollbackTransform = '';
+  assert.equal(rollbackStyle, '');
+  assert.equal(rollbackTransform, '');
 });

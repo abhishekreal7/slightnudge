@@ -34,7 +34,7 @@ import type { ResponsiveScope } from '@/lib/slightnudge/tailwind-verifier';
 import { resolveResponsiveScopes, sourceClassesMatch } from '@/lib/slightnudge/source-canvas-contract';
 import { readStudioRecovery, saveStudioRecovery, clearStudioRecovery, type StudioRecoveryRecord } from '@/lib/slightnudge/studio-recovery';
 import { snapWidth, stepWidth, widthFromPointer } from '@/lib/slightnudge/direct-manipulation';
-import { readTranslation, snappedMove, type Translation } from '@/lib/slightnudge/translation';
+import { readTranslation, snappedMove, translatedClasses, type Translation } from '@/lib/slightnudge/translation';
 import {
   Code2,
   SlidersHorizontal,
@@ -948,6 +948,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     reorderContext?: {
       isOutOfFlow: boolean;
       isFlexRow: boolean;
+      isGrid?: boolean;
       allSiblings: CanvasLayer[];
       siblingsInOrder: CanvasLayer[];
       selfIndex: number;
@@ -995,6 +996,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (pending.targetEl) {
       if (pending.initialStyle === null) pending.targetEl.removeAttribute('style');
       else pending.targetEl.setAttribute('style', pending.initialStyle);
+      sourceCanvas.current?.updateSelectionTransform?.(0, 0);
       if (pending.targetEl.isConnected) {
         const r = pending.targetEl.getBoundingClientRect();
         if (r && r.width > 0 && r.height > 0) {
@@ -1015,6 +1017,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           }
         }
       }
+    } else {
+      sourceCanvas.current?.updateSelectionTransform?.(0, 0);
     }
   }, []);
   const [formattingPosition, setFormattingPosition] = useState<{ left: number; top: number; visible: boolean; menuSide: 'above' | 'below'; menuAlign?: 'left' | 'right' } | null>(null);
@@ -1073,6 +1077,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     setElements(previous => ({ ...previous, [key]: elementFromSource(selection) }));
     if (operationRef.current || draftReplayPromise.current) { if (usesDrafts) queuedSelectionRef.current = key; return; }
     if (blocksReview() || undoRecoveryRef.current) return;
+    sourceCanvas.current?.updateSelectionTransform?.(0, 0);
     sourceSelection.current = selection; setSelectedLayerState(key); setActiveVariant('');
     prefetchTextInspection(selection);
   };
@@ -1547,6 +1552,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       let reorderContext: {
         isOutOfFlow: boolean;
         isFlexRow: boolean;
+        isGrid?: boolean;
         allSiblings: CanvasLayer[];
         siblingsInOrder: CanvasLayer[];
         selfIndex: number;
@@ -1559,10 +1565,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         const selfIndex = siblingsInOrder.findIndex(layer => layer.key === layerKey);
         if (selfIndex !== -1 && siblingsInOrder.length > 1) {
           const parentLayer = sourceLayers.find(layer => layer.key === actualSelection.parentKey);
-          const isFlexRow = actualSelection.computed.parentDisplay === 'flex' && (parentLayer?.computed?.flexDirection === 'row' || !parentLayer?.computed?.flexDirection);
+          const parentDisplay = actualSelection.computed.parentDisplay || parentLayer?.computed?.display || '';
+          const isGrid = parentDisplay === 'grid' || parentDisplay === 'inline-grid';
+          const isFlexRow = parentDisplay === 'flex' && (parentLayer?.computed?.flexDirection === 'row' || !parentLayer?.computed?.flexDirection);
           reorderContext = {
             isOutOfFlow: false,
             isFlexRow,
+            isGrid,
             allSiblings,
             siblingsInOrder,
             selfIndex,
@@ -2468,24 +2477,40 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         if (gesture.reorderContext && gesture.moved) {
           const ctx = gesture.reorderContext;
-          const { siblingsInOrder, selfIndex, isFlexRow } = ctx;
-          const deltaMove = isFlexRow ? (snappedX - gesture.baseTranslation.x) : (snappedY - gesture.baseTranslation.y);
+          const { siblingsInOrder, selfIndex, isFlexRow, isGrid } = ctx;
+          const deltaX = snappedX - gesture.baseTranslation.x;
+          const deltaY = snappedY - gesture.baseTranslation.y;
+          const totalDistance = Math.hypot(deltaX, deltaY);
 
-          if (Math.abs(deltaMove) >= 12) {
-            const dragCenter = isFlexRow
-              ? (gesture.startLeft + snappedX - gesture.baseTranslation.x + gesture.startWidth / 2)
-              : (gesture.startTop + snappedY - gesture.baseTranslation.y + gesture.startHeight / 2);
+          if (totalDistance >= 12) {
+            const dragCenterX = gesture.startLeft + deltaX + gesture.startWidth / 2;
+            const dragCenterY = gesture.startTop + deltaY + gesture.startHeight / 2;
 
             let prospectiveIndex = selfIndex;
-            if (isFlexRow) {
+            if (isGrid) {
+              let minDistance = Infinity;
+              let bestIndex = selfIndex;
+              for (let i = 0; i < siblingsInOrder.length; i++) {
+                const sib = siblingsInOrder[i];
+                if (!sib.rect) continue;
+                const sibMidX = sib.rect.left + sib.rect.width / 2;
+                const sibMidY = sib.rect.top + sib.rect.height / 2;
+                const dist = Math.hypot(dragCenterX - sibMidX, dragCenterY - sibMidY);
+                if (dist < minDistance) {
+                  minDistance = dist;
+                  bestIndex = i;
+                }
+              }
+              prospectiveIndex = bestIndex;
+            } else if (isFlexRow) {
               for (let i = 0; i < siblingsInOrder.length; i++) {
                 if (i === selfIndex) continue;
                 const sib = siblingsInOrder[i];
                 if (!sib.rect) continue;
                 const sibMid = sib.rect.left + sib.rect.width / 2;
-                if (i < selfIndex && dragCenter < sibMid) {
+                if (i < selfIndex && dragCenterX < sibMid) {
                   prospectiveIndex = Math.min(prospectiveIndex, i);
-                } else if (i > selfIndex && dragCenter > sibMid) {
+                } else if (i > selfIndex && dragCenterX > sibMid) {
                   prospectiveIndex = Math.max(prospectiveIndex, i);
                 }
               }
@@ -2495,9 +2520,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 const sib = siblingsInOrder[i];
                 if (!sib.rect) continue;
                 const sibMid = sib.rect.top + sib.rect.height / 2;
-                if (i < selfIndex && dragCenter < sibMid) {
+                if (i < selfIndex && dragCenterY < sibMid) {
                   prospectiveIndex = Math.min(prospectiveIndex, i);
-                } else if (i > selfIndex && dragCenter > sibMid) {
+                } else if (i > selfIndex && dragCenterY > sibMid) {
                   prospectiveIndex = Math.max(prospectiveIndex, i);
                 }
               }
@@ -2513,7 +2538,30 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   const isInsertingBefore = ctx.prospectiveDropIndex <= selfIndex;
                   const indicator = dropIndicatorRef.current;
 
-                  if (isFlexRow) {
+                  if (isGrid) {
+                    const isDiffRow = Math.abs(targetRect.top - gesture.startTop) > targetRect.height / 2;
+                    if (isDiffRow) {
+                      const insertY = isInsertingBefore ? targetRect.top - 3 : targetRect.top + targetRect.height - 3;
+                      const p1 = transformPoint(gesture.artboardToMain, { x: targetRect.left, y: insertY });
+                      const p2 = transformPoint(gesture.artboardToMain, { x: targetRect.left + targetRect.width, y: insertY });
+                      indicator.dataset.orientation = 'horizontal';
+                      indicator.style.display = 'block';
+                      indicator.style.left = `${Math.round(Math.min(p1.x, p2.x))}px`;
+                      indicator.style.top = `${Math.round(p1.y)}px`;
+                      indicator.style.width = `${Math.round(Math.abs(p2.x - p1.x))}px`;
+                      indicator.style.height = '3px';
+                    } else {
+                      const insertX = isInsertingBefore ? targetRect.left - 2 : targetRect.left + targetRect.width - 2;
+                      const p1 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top });
+                      const p2 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top + targetRect.height });
+                      indicator.dataset.orientation = 'vertical';
+                      indicator.style.display = 'block';
+                      indicator.style.left = `${Math.round(p1.x)}px`;
+                      indicator.style.top = `${Math.round(Math.min(p1.y, p2.y))}px`;
+                      indicator.style.width = '3px';
+                      indicator.style.height = `${Math.round(Math.abs(p2.y - p1.y))}px`;
+                    }
+                  } else if (isFlexRow) {
                     const insertX = isInsertingBefore ? targetRect.left - 2 : targetRect.left + targetRect.width - 2;
                     const p1 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top });
                     const p2 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top + targetRect.height });
@@ -2627,9 +2675,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       }
     };
 
-    const cleanupVisuals = () => {
+    const cleanupVisuals = (activeGesture?: typeof directDragRef.current) => {
       cancelAnimationFrame(animationId);
-      const gesture = directDragRef.current;
+      const gesture = activeGesture ?? directDragRef.current;
       if (gesture) {
         const overlayNode = elementRefs.current[gesture.key];
         if (overlayNode) {
@@ -2641,7 +2689,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           gesture.targetEl.style.willChange = '';
           gesture.targetEl.style.removeProperty('transition');
         }
-        sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+        if (gesture.type !== 'move') {
+          sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+        }
       }
       if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = false;
       sourceCanvas.current?.measureNow?.();
@@ -2687,8 +2737,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const onPointerUp = (e: PointerEvent) => {
       const gesture = directDragRef.current;
       if (!gesture || e.pointerId !== gesture.pointerId) return;
+      cleanupVisuals(gesture);
       directDragRef.current = null;
-      cleanupVisuals();
 
       try {
         if (gesture.capture.hasPointerCapture(gesture.pointerId)) {
@@ -2832,12 +2882,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           const targetIndex = reorderCtx.allSiblings.findIndex(layer => layer.key === targetSib.key);
 
           if (targetIndex !== -1) {
-            if (gesture.targetEl) gesture.targetEl.style.willChange = '';
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              gesture.targetEl.style.removeProperty('translate');
+              gesture.targetEl.style.removeProperty('transition');
+            }
             if (overlayNode) {
               overlayNode.style.width = '100%';
               overlayNode.style.height = '100%';
               overlayNode.style.transform = '';
             }
+            sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+
             pendingDirectStyleRef.current[gesture.key] = {
               targetEl: gesture.targetEl,
               initialStyle: gesture.initialTargetStyle,
@@ -2872,6 +2928,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     const selection = sourceSelections.current[gesture.key];
                     if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
                   }
+                  sourceCanvas.current?.updateSelectionTransform?.(0, 0);
                   if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
                     delete inFlightMoveRef.current[gesture.key];
                   }
@@ -2905,6 +2962,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           }
           if (gesture.targetEl) {
             gesture.targetEl.style.willChange = '';
+            gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
             const elBox = gesture.targetEl.getBoundingClientRect();
             if (elBox && elBox.width > 0 && elBox.height > 0) {
               const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
@@ -2915,6 +2973,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 height: elBox.height,
               };
               sourceCanvas.current?.updateSelectionRect?.(updatedRect);
+              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
               if (sourceSelections.current[gesture.key]) {
                 sourceSelections.current[gesture.key] = {
                   ...sourceSelections.current[gesture.key],
@@ -2928,6 +2987,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 };
               }
             }
+          } else {
+            sourceCanvas.current?.updateSelectionTransform?.(0, 0);
           }
           pendingDirectStyleRef.current[gesture.key] = {
             targetEl: gesture.targetEl,
@@ -2937,38 +2998,36 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           pendingOverlayResetKeyRef.current = gesture.key;
           resetOverlayNode(gesture.key);
 
+          // Optimistically update elements state with the new translate utility classes
+          setElements(prev => {
+            const currentEl = prev[gesture.key];
+            if (!currentEl) return prev;
+            try {
+              const updatedClasses = translatedClasses(currentEl.classes || '', gesture.nextTranslation);
+              return {
+                ...prev,
+                [gesture.key]: {
+                  ...currentEl,
+                  classes: updatedClasses,
+                },
+              };
+            } catch {
+              return prev;
+            }
+          });
+
           void enqueueFileOperation(
             gesture.filePath,
             async () => {
               try {
-                const computed = sourceSelections.current[gesture.key]?.computed;
-                const isOutOfFlow = computed?.position === 'absolute' || computed?.position === 'fixed';
-                let ok = false;
-                if (isOutOfFlow) {
-                  ok = Boolean(await triggerBackendPreviewRef.current(
-                    'move',
-                    gesture.nextTranslation,
-                    gesture.key,
-                    undefined,
-                    true,
-                    () => restorePendingDirectStyle(gesture.key)
-                  ));
-                } else {
-                  // Swap translate-y out for margin/gap in flow layout so elements push each other instead of overlapping!
-                  const deltaY = gesture.nextTranslation.y - gesture.baseTranslation.y;
-                  const deltaX = gesture.nextTranslation.x - gesture.baseTranslation.x;
-                  const useY = Math.abs(deltaY) >= Math.abs(deltaX);
-                  const direction = useY ? (deltaY > 0 ? 'down' : 'up') : (deltaX > 0 ? 'right' : 'left');
-                  const stepSize = Math.abs(useY ? deltaY : deltaX) >= 16 ? 'big' : 'normal';
-                  ok = Boolean(await triggerBackendPreviewRef.current(
-                    'nudge',
-                    { direction, stepSize },
-                    gesture.key,
-                    undefined,
-                    true,
-                    () => restorePendingDirectStyle(gesture.key)
-                  ));
-                }
+                const ok = Boolean(await triggerBackendPreviewRef.current(
+                  'move',
+                  gesture.nextTranslation,
+                  gesture.key,
+                  undefined,
+                  true,
+                  () => restorePendingDirectStyle(gesture.key)
+                ));
                 if (!ok) throw new Error('Move preview refused');
                 return ok;
               } finally {
@@ -2984,6 +3043,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   const selection = sourceSelections.current[gesture.key];
                   if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
                 }
+                sourceCanvas.current?.updateSelectionTransform?.(0, 0);
                 if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
                   delete inFlightMoveRef.current[gesture.key];
                 }
@@ -2993,7 +3053,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 resetOverlayNode(gesture.key);
               },
             }
-          ).catch(() => { });
+          ).catch((err) => { console.error('[Move Queue Error]:', err); });
         } else {
           if (gesture.targetEl) {
             gesture.targetEl.style.willChange = '';
@@ -3003,6 +3063,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             const selection = sourceSelections.current[gesture.key];
             if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
           }
+          sourceCanvas.current?.updateSelectionTransform?.(0, 0);
           delete pendingDirectStyleRef.current[gesture.key];
           delete inFlightMoveRef.current[gesture.key];
           if (pendingOverlayResetKeyRef.current === gesture.key) {
@@ -3095,8 +3156,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const cancelDrag = () => {
       const gesture = directDragRef.current;
       if (!gesture) return;
+      cleanupVisuals(gesture);
       directDragRef.current = null;
-      cleanupVisuals();
 
       try {
         if (gesture.capture.hasPointerCapture(gesture.pointerId)) {
@@ -3117,6 +3178,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         const selection = sourceSelections.current[gesture.key];
         if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
       }
+      sourceCanvas.current?.updateSelectionTransform?.(0, 0);
 
       resetOverlayNode(gesture.key);
 
