@@ -19,7 +19,7 @@ export default function HomePage() {
             <p>Visual editing for real projects</p>
             <h1><span className="sn-v2-head-green">One visual editor</span><br /><span className="sn-v2-head-grey">for the page you already own.</span></h1>
             <div><span>Choose an element in context. Trace it to source. Review the exact change before it is applied.</span></div>
-            <nav><Link href="/editor" className="sn-v2-primary">Open playground <ArrowRight size={16} /></Link><Link href="/how-it-works" className="sn-v2-secondary">How it works <ArrowRight size={15} /></Link></nav>
+            <nav><Link href="/editor" prefetch={true} className="sn-v2-primary">Open playground <ArrowRight size={16} /></Link><Link href="/how-it-works" className="sn-v2-secondary">How it works <ArrowRight size={15} /></Link></nav>
             <small><ShieldCheck size={14} /> Local workflow&nbsp;&nbsp;·&nbsp;&nbsp;No automatic commits or pushes</small>
           </div>
 
@@ -37,7 +37,7 @@ export default function HomePage() {
 
       <ReviewWorkflowSection />
 
-      <section className="sn-v2-closing"><div className="sn-crawl-shell"><div><span>Start in the playground</span><h2>Change the interface.<br />Keep your footing in the code.</h2><p>Open a sample page, select an element, and trace the proposed update.</p></div><Link href="/editor" className="sn-v2-primary">Open playground <ArrowRight size={16} /></Link></div></section>
+      <section className="sn-v2-closing"><div className="sn-crawl-shell"><div><span>Start in the playground</span><h2>Change the interface.<br />Keep your footing in the code.</h2><p>Open a sample page, select an element, and trace the proposed update.</p></div><Link href="/editor" prefetch={true} className="sn-v2-primary">Open playground <ArrowRight size={16} /></Link></div></section>
       <MarketingFooter />
     </main>
   );
