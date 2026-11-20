@@ -449,8 +449,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
   }, true);
   window.addEventListener('message', async event => {
     if (event.source !== window.parent || event.origin !== origin || event.data?.channel !== 'slightnudge' || event.data.session !== session || !['source-edit', 'bridge-ack'].includes(event.data.type)) return;
-    clearInterval(readyRetry);
-    if (event.data.type === 'bridge-ack') return;
+    if (event.data.type === 'bridge-ack') { clearInterval(readyRetry); return; }
     const message = event.data;
     const reply = (success: boolean, reason = '', selection?: unknown) => send('edit-result', { requestId: message.requestId, success, reason, selection });
     try {

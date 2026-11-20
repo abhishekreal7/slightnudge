@@ -809,6 +809,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     setPendingEdit(edit);
   };
   const [isApplying, setIsApplying] = useState(false);
+  const [saveInProgress, setSaveInProgress] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<'saved' | 'error' | null>(null);
   useEffect(() => {
     if (saveFeedback !== 'saved') return;
@@ -2286,9 +2287,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const key = selectedLayer;
     const targetElem = elements[key] || activeElement;
 
-    // Optimistic update immediately
-    setElements(previous => ({ ...previous, [key]: { ...previous[key], maxWidth: next.token } }));
-
     // Non-blocking background save
     enqueueFileOperation(
       targetElem.filePath,
@@ -2516,7 +2514,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       setViewportWidth(typeof view.viewportWidth === 'number' && Number.isInteger(view.viewportWidth) && view.viewportWidth >= 240 && view.viewportWidth <= 3840 ? view.viewportWidth : null);
     }
     setActiveVariant(view.activeVariant);
-    setSelectedLayerState(repositoryId ? null : view.edit.layerKey);
+    // A retained Undo checkpoint is receipt history, not an active selection.
+    // The canvas may still be mounting its restored document at this point.
+    setSelectedLayerState(repositoryId || record.kind === 'undo' ? null : view.edit.layerKey);
     setRestoredOperation(record); setRecoveryBooting(false);
     // Restoring a tab only checks status. It cannot send Apply or Undo.
     void reconcileRestoredOperation(record);
@@ -2530,7 +2530,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     operationRef.current = true; setIsApplying(true);
     let edit = initial, committed = false;
     const newTransaction = !initial.groupTransactionId;
-    if (kind === 'save') setSaveFeedback(null);
+    if (kind === 'save') { setSaveInProgress(true); setSaveFeedback(null); }
     try {
       if (!edit.groupTransactionId) {
         if (!sourceCanvas.current) throw new Error('Reconnect the source preview before saving.');
@@ -2577,7 +2577,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (!committed && kind === 'save') setSaveFeedback('error');
       if (committed) showToast('The source operation is recorded. Reconnect the preview to verify its rendered state.');
       else { showToast(error instanceof Error ? error.message : 'The change-set operation could not be confirmed.'); if (edit.groupTransactionId && recoveryRecordRef.current) { if (kind === 'save') setUncertainApplyId(edit.id); else { undoRecoveryRef.current = edit; setUncertainUndoId(edit.id); } } }
-    } finally { operationRef.current = false; setIsApplying(false); }
+    } finally { operationRef.current = false; setIsApplying(false); if (kind === 'save') setSaveInProgress(false); }
   };
 
   const applySourceEdit = async () => {
@@ -2588,6 +2588,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     operationRef.current = true;
     setIsApplying(true);
     setSaveFeedback(null);
+    setSaveInProgress(true);
     try {
       if (edit.sourceSelection && uncertainApplyId !== edit.id) {
         if (!sourceCanvas.current) throw new Error('Reconnect the actual project before applying.');
@@ -2644,6 +2645,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (restoredForWrite && reviewRef.current?.id === edit.id && !uncertainApplyId) { await sourceCanvas.current?.command('restore', null, { patches: edit.renderPatches || [] }).catch(() => { needsDraftReplay.current = true; }); }
       operationRef.current = false;
       setIsApplying(false);
+      setSaveInProgress(false);
     }
   };
 
@@ -3528,7 +3530,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     count: draft?.cursor || 0,
     files: Object.keys(draftHeads(pendingEdit)).length,
     stored: draftStored,
-    saving: isApplying && !uncertainUndoId,
+    saving: saveInProgress,
     uncertain: Boolean(uncertainApplyId),
     feedback: saveFeedback,
   });

@@ -105,7 +105,7 @@
 .windowActions > .dockGrip { width: 18px; cursor: grab; touch-action: none; color: #9aa69e; }
 .windowActions > .dockGrip:active { cursor: grabbing; }
 .interactionMode { display: flex; gap: 2px; height: 30px; box-sizing: border-box; align-items: center; padding: 2px; background: #edf1ef; border: 1px solid rgba(20, 40, 29, 0.05); border-radius: 8px; margin: 0 4px; }
-.interactionMode button { border: 0; border-radius: 6px; height: 24px; padding: 0 10px; background: transparent; color: #77857c; font-size: 11px; font-weight: 500; cursor: pointer; transition: color 140ms ease, background 140ms ease, box-shadow 140ms ease; }
+.interactionMode button { border: 0; border-radius: 6px; height: 24px; padding: 0 10px; background: transparent; color: #536157; font-size: 11px; font-weight: 500; cursor: pointer; transition: color 140ms ease, background 140ms ease, box-shadow 140ms ease; }
 .interactionMode button:hover:not([aria-pressed='true']):not(:disabled) { color: #2d4237; }
 .interactionMode button[aria-pressed='true'] { color: #173327; background: #fff; font-weight: 550; box-shadow: 0 1px 3px rgba(18, 35, 26, 0.1), 0 0 0 0.5px rgba(20, 40, 29, 0.04); }
 .windowShell .draftControls { border-right: 0; padding-right: 0; }

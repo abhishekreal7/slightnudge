@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page, type Response } from 'playwright';
 import { startFidelityServer } from './helpers/fidelity-server';
 
 const prefix = [
@@ -16,21 +16,25 @@ async function ready(page: Page, timeout = 45_000) {
 }
 
 const production = process.argv.includes('--production');
-const commands = production ? ['select', 'edit', 'save', 'reload', 'undo'] as const : prefix;
+const smoke = production || process.argv.includes('--smoke');
+const commands = smoke ? ['select', 'edit', 'save', 'reload', 'undo'] as const : prefix;
 const workspace = await startFidelityServer(production);
 let browser: Browser | undefined;
 try {
   browser = await chromium.launch();
   const fixture = join(workspace.root, 'fixtures/1-plain-static.tsx');
   const original = readFileSync(fixture);
-  for (const view of production ? ['full'] : ['full', 'fit']) {
+  for (const view of smoke ? ['full'] : ['full', 'fit']) {
     for (let trial = 1; trial <= 3; trial++) {
-      const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, serviceWorkers: 'block' });
+      const context: BrowserContext = await browser.newContext({ viewport: { width: 1600, height: 1000 }, serviceWorkers: 'block' });
       await context.route('**/*', route => new URL(route.request().url()).origin === workspace.url ? route.continue() : route.abort());
       try {
-        const page = await context.newPage();
+        await context.addInitScript(() => window.addEventListener('message', event => { if (event.data?.type === 'edit-result' && event.data.success === false) console.warn('Bridge refused:', event.data.reason); }));
+        const page: Page = await context.newPage();
         const depthErrors: string[] = [];
+        page.on('pageerror', error => console.error('Editor page error', error.message));
         page.on('console', message => {
+          if (message.text().startsWith('Bridge refused:')) console.error(message.text());
           if (message.text().includes('Maximum update depth exceeded')) depthErrors.push(message.text());
         });
         const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -47,11 +51,15 @@ try {
             switch (command) {
               case 'select': await heading.click(); break;
               case 'hover': await heading.hover(); break;
-              case 'edit':
+              case 'edit': {
                 await heading.click();
+                const response: Promise<Response> = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/preview') && result.request().method() === 'POST');
                 await fontSize.selectOption('text-4xl');
+                const proposed: Response = await response;
+                assert.ok(proposed.ok(), 'Style preview returned ' + proposed.status());
                 await frame.locator('#target.text-4xl').waitFor();
                 break;
+              }
               case 'save':
                 await button('Save changes').click();
                 await page.getByLabel('Draft status', { exact: true }).filter({ hasText: /^Saved$/ }).waitFor();
@@ -82,7 +90,7 @@ try {
               }
             }
             await ready(page, 45_000);
-            if (production && command === 'reload') await frame.locator('#target.text-4xl').waitFor({ timeout: 10_000 });
+            if (smoke && command === 'reload') await frame.locator('#target.text-4xl').waitFor({ timeout: 10_000 });
             const after = readFileSync(fixture);
             if (command !== 'save' && command !== 'undo') assert.deepEqual(after, before);
             if (!saved) assert.deepEqual(after, original);

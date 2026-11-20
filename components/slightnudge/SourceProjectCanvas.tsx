@@ -145,6 +145,9 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   }, [repositoryId, localPageId, windowMode]);
 
   useEffect(() => {
+    let listening = true;
+    let negotiation = 0;
+    let pending = false;
     const receive = (event: MessageEvent) => {
       if (!url || event.origin !== new URL(url).origin || event.source !== frame.current?.contentWindow) return;
       const message = event.data;
@@ -164,15 +167,35 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       if (message.type === 'bridge-ready') {
         if (continuousDraft && repositoryId && message.protocol !== SOURCE_CANVAS_PROTOCOL) { readyRef.current = false; setReady(false); setError('This project’s editing adapter needs an update. Open project setup, remove and enable source mapping, then restart its local dev server and reconnect.'); return; }
         if (continuousDraft && repositoryId && message.repositoryId !== repositoryId) { setError('This preview does not have the current adapter for this project. Update its source adapter in project setup, then reconnect.'); return; }
-        frame.current?.contentWindow?.postMessage({ channel: 'slightnudge', session: session.current, type: 'bridge-ack' }, event.origin);
-        if (acknowledgedSession.current === session.current && readyRef.current) return;
-        acknowledgedSession.current = session.current;
-        if (!syncFailed.current) { readyRef.current = true; const finish = () => { setReady(true); setError(''); props.current.onReady?.(); }; if (windowMode) void command('set-mode', null, { edit: !modeRef.current }).then(finish).catch(cause => setError(cause.message)); else finish(); }
+        const currentSession = session.current;
+        const acknowledge = () => frame.current?.contentWindow?.postMessage({ channel: 'slightnudge', session: currentSession, type: 'bridge-ack' }, event.origin);
+        if (acknowledgedSession.current === currentSession && readyRef.current) { acknowledge(); return; }
+        if (pending || syncFailed.current) return;
+        pending = true;
+        const attempt = ++negotiation;
+        const isCurrent = () => listening && session.current === currentSession && negotiation === attempt;
+        const finish = () => {
+          if (!isCurrent()) return;
+          pending = false;
+          acknowledgedSession.current = currentSession;
+          readyRef.current = true;
+          acknowledge();
+          setReady(true);
+          setError('');
+          props.current.onReady?.();
+        };
+        if (windowMode) {
+          void command('set-mode', null, { edit: !modeRef.current }).then(finish).catch(() => {
+            // Without an acknowledgement, the live document will announce
+            // again. A mode reply lost during navigation can be retried.
+            if (isCurrent()) pending = false;
+          });
+        } else finish();
         return;
       }
       if (message.type === 'source-route') { selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
       if (message.type === 'source-viewport' && Number.isInteger(message.width) && message.width > 0 && message.width <= 20000) { props.current.onViewport?.(message.width, typeof message.initialFontSize === 'number' && message.initialFontSize > 0 && message.initialFontSize < 1024 ? message.initialFontSize : undefined); return; }
-      if (message.type === 'source-navigating') { readyRef.current = false; setReady(false); selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
+      if (message.type === 'source-navigating') { negotiation++; pending = false; readyRef.current = false; setReady(false); selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
       if (message.type === 'source-tree' && Array.isArray(message.layers) && message.layers.length <= 1000) { props.current.onLayers?.(message.layers); return; }
       if (message.type === 'destination-hover' && destinationRef.current) { setDestination(message.selection?.rect ? message.selection : null); return; }
       if (message.type === 'destination-picked' && destinationRef.current && message.selection?.rect && typeof message.selection.path === 'string' && Number.isInteger(message.selection.line) && Number.isInteger(message.selection.column)) { destinationCallback.current?.(message.selection); return; }
@@ -201,7 +224,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       selected.current = sanitized; setGeometry(sanitized); props.current.onSelect(sanitized);
     };
     window.addEventListener('message', receive);
-    return () => { window.removeEventListener('message', receive); };
+    return () => { listening = false; window.removeEventListener('message', receive); };
   }, [url, repositoryId, continuousDraft, windowMode]);
   useEffect(() => { if ((windowMode || !repositoryId) && ready) { void command('set-mode', null, { edit: !browseMode, destination: destinationMode }).catch(cause => props.current.onNotice(cause.message)); if (browseMode) { selected.current = null; setGeometry(null); props.current.onClearSelection(); } } if (!destinationMode) setDestination(null); }, [browseMode, ready, windowMode, destinationMode, repositoryId]);
   useEffect(() => () => {

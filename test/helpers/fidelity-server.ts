@@ -10,6 +10,12 @@ export async function startFidelityServer(production = false) {
   const url = 'http://127.0.0.1:' + port;
   const config = resolve(workspace.wsDir, 'next.config.mjs');
   writeFileSync(config, readFileSync(config, 'utf8').replace("agentUpgrade: 'security'", 'agentUpgrade: false'));
+  if (!production) {
+    const layout = resolve(workspace.wsDir, 'app/layout.tsx');
+    writeFileSync(layout, readFileSync(layout, 'utf8')
+      .replace(/^import \{ Geist, Geist_Mono, Inter, Manrope \} from 'next\/font\/google';\r?\n/m, '')
+      .replace(/^const (geist|geistMono|inter|manrope) = [^\r\n]+;/gm, "const $1 = { variable: '' };"));
+  }
   const fonts = resolve(workspace.wsDir, 'test-fidelity-fonts.cjs');
   writeFileSync(fonts, 'module.exports = new Proxy({}, { get(_target, input) { const family = new URL(input).searchParams.get("family").split(":")[0]; return "@font-face{font-family:\\"" + family + "\\";font-style:normal;font-weight:100 900;src:url(https://example.invalid/test.woff2) format(\\"woff2\\");}"; } });');
   const env: NodeJS.ProcessEnv = {
@@ -59,9 +65,11 @@ export async function startFidelityServer(production = false) {
       if (server.exitCode !== null || Date.now() > deadline) throw new Error(output);
       await delay(100);
     }
-    const warm = await fetch(url + '/editor?view=full', { signal: AbortSignal.timeout(90_000) });
-    if (!warm.ok) throw new Error('Editor warmup failed: ' + warm.status + '\n' + output);
-    await warm.arrayBuffer();
+    for (const route of ['/editor?view=full', '/studio/preview/fixture-1']) {
+      const warm = await fetch(url + route, { signal: AbortSignal.timeout(150_000) });
+      if (!warm.ok) throw new Error('Editor warmup failed: ' + warm.status + ' ' + route + '\n' + output);
+      await warm.arrayBuffer();
+    }
     return { url, root: workspace.wsDir, output: () => output, close };
   } catch (error) {
     await close();
