@@ -250,7 +250,7 @@ async function measuredPost(request: Request) {
       const responsiveScopes = interaction ? undefined : await getProjectResponsiveScopes(findProjectRoot(filePath));
       const responsiveScope = responsiveScopes?.find(scope => scope.name === breakpoint);
       if (body.breakpoint !== undefined && typeof body.breakpoint !== 'string' || !interaction && !responsiveScope) return NextResponse.json({ error: 'Choose a breakpoint supported by this project.', responsiveScopes }, { status: 400 });
-      const result = updateStaticTailwindClass({ ...target, property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true });
+      const result = updateStaticTailwindClass({ ...target, sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'), property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true });
       if (!result.success || !result.updatedSource || !result.originalSource) return NextResponse.json({ error: result.reason || 'This change cannot be previewed safely.' }, { status: 422 });
       const labels:Record<string,string>={backgroundImage:'gradient',boxShadow:'shadow',minWidth:'minimum width',minHeight:'minimum height',flexGrow:'flex growth',flexShrink:'flex shrinking',alignSelf:'self alignment'};
       const summary = labels[body.property] ? `${['bg-none','shadow-none'].includes(body.value)?'Remove':'Change'} ${labels[body.property]}${breakpoint?` · ${breakpoint}`:''}` : `${result.oldToken || 'none'} → ${result.newToken}`;

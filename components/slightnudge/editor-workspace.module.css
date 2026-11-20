@@ -613,7 +613,7 @@
   box-shadow: 0 0 0 3px rgba(12, 203, 139, 0.25);
 }
 
-.resizeHandle[aria-pressed='true'] .handleDot {
+.resizeHandle[data-resizing='true'] .handleDot {
   background: #089c69;
   border-color: #089c69;
   box-shadow: 0 0 0 4px rgba(12, 203, 139, 0.35);
@@ -746,7 +746,7 @@
   box-shadow: 0 0 0 3px rgba(12, 203, 139, 0.25);
 }
 
-.resizeHandle[aria-pressed='true'] .handleBar {
+.resizeHandle[data-resizing='true'] .handleBar {
   background: #089c69;
   border-color: #089c69;
   box-shadow: 0 0 0 4px rgba(12, 203, 139, 0.35);

@@ -1219,6 +1219,7 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
 
   const original = literal.getLiteralValue();
   const originalSource = sourceFile.getFullText();
+  const sourcePrefix = options.sourceText?.startsWith('\uFEFF') && !originalSource.startsWith('\uFEFF') ? '\uFEFF' : '';
   const rawLiteral = literal.getText();
   const rawContent = rawLiteral.slice(1, -1);
   if (rawContent !== original) return { success: false as const, reason: 'This className contains JavaScript escapes. Edit the literal in source to preserve its spelling.' };
@@ -1269,7 +1270,7 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
     const bom = filesystem.readFileSync(path).startsWith('\uFEFF') ? '\uFEFF' : '';
     filesystem.writeFileSync(path, bom + updatedSource);
   }
-  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: targetLine, updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: targetLine, updatedSource: dryRun ? sourcePrefix + updatedSource : undefined, originalSource: dryRun ? sourcePrefix + originalSource : undefined };
 }
 
 export function inspectElement(options: InspectOptions): InspectResult { return perfSync('inspect', () => inspectElementUnmeasured(options)); }

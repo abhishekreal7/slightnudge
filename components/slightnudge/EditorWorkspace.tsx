@@ -9,6 +9,7 @@ import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from
 import { EditorSurface, type EditorMode } from './EditorSurface';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
 import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
+import { EditorSectionBoundary } from './EditorSectionBoundary';
 import { useWindowDock } from '@/components/slightnudge/useWindowDock';
 import { ChangeHistory } from '@/components/slightnudge/ChangeHistory';
 import { createPortal } from 'react-dom';
@@ -3462,7 +3463,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   role="slider"
                   aria-label={h.label}
                   title={h.title}
-                  aria-pressed={isResizing && resizeHandle === h.dir}
+                  aria-valuemin={0}
+                  aria-valuemax={Math.max(2048, Math.round(Math.max(currentW, currentH)))}
+                  aria-valuenow={Math.round(h.dir === 's' || h.dir === 'n' ? currentH : liveWidth ?? currentW)}
+                  aria-valuetext={Math.round(h.dir === 's' || h.dir === 'n' ? currentH : liveWidth ?? currentW) + ' pixels'}
                   className={`${reviewStyles.resizeHandle} ${h.styleClass} ${cursorClass}`}
                   style={customStyle}
                   onPointerDown={e => startResize(h.dir, e)}
@@ -3610,7 +3614,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           {/* ======================================================== */}
           {/* LEFT SIDEBAR: Layers & Pages (SaaS Theme)                */}
           {/* ======================================================== */}
-          <aside data-editor-panel="layers" className="w-60 bg-white border-r border-[#E5E7EB] flex flex-col shrink-0 z-20">
+          <EditorSectionBoundary name="Layers"><aside data-editor-panel="layers" className="w-60 bg-white border-r border-[#E5E7EB] flex flex-col shrink-0 z-20">
             {windowMode && <div className={reviewStyles.windowPanelHeader}><strong>Layers</strong><button type="button" aria-label="Close layers" onClick={() => setWindowPanel(null)}><X size={14}/></button></div>}
             {/* Brand header aligns with the editor toolbar. */}
             <div data-editor-brand className="h-12 px-3 border-b border-[#E5E7EB] flex items-center justify-between shrink-0 bg-white select-none">
@@ -3736,7 +3740,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 <span className="truncate">{repositoryId && !selectedLayer ? 'Select an element' : (selectedLayer ? activeElement.filePath : selectedPage.file).split(/[\\/]/).pop()}</span>
               </div>
             </div>
-          </aside>
+          </aside></EditorSectionBoundary>
 
           {/* ======================================================== */}
           {/* CENTER CANVAS COLUMN                                     */}
@@ -3797,7 +3801,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             >
             {selectedLayer && !browseMode && inspectorActive && !liveMove && !isResizing && renderHUDBar()}
             {destinationMode && <div className={reviewStyles.destinationBanner} role="status" aria-label="Choose move destination" onClick={event => event.stopPropagation()}><span>Choose a container · Insert at end</span><button type="button" onClick={cancelDestination}>Cancel <kbd>Esc</kbd></button></div>}
-            <EditorSurface mode={mode} view={unified ? view : undefined} width={viewportWidth || (breakpoint === 'mobile' ? 375 : breakpoint === 'tablet' ? 768 : 1200)} zoom={canvasZoom} reset={canvasReset} pan={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onZoom={setCanvasZoom}>
+            <EditorSectionBoundary name="Canvas"><EditorSurface mode={mode} view={unified ? view : undefined} width={viewportWidth || (breakpoint === 'mobile' ? 375 : breakpoint === 'tablet' ? 768 : 1200)} zoom={canvasZoom} reset={canvasReset} pan={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onZoom={setCanvasZoom}>
             <SourceProjectCanvas ref={sourceCanvas} repositoryId={repositoryId} localPageId={selectedPage.id} width={artboardWidth} windowMode={sourceWindowMode} continuousDraft={Boolean(repositoryId)} browseMode={browseMode} destinationMode={destinationMode}
               onViewport={(width, fontSize) => { setActualViewportWidth(width); if (fontSize) setInitialMediaFontSize(fontSize); }}
               onDestination={selection => { const key = destinationSource.current; if (!key) return; cancelDestination(); void triggerBackendPreview('reparent', { destination: { path: selection.path, line: selection.line, column: selection.column, tagName: selection.tagName, elementId: selection.elementId } }, key); }}
@@ -3807,7 +3811,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               onClearSelection={() => { if (!operationRef.current && !blocksReview()) { cancelDestination(); sourceSelection.current = null; setSelectedLayerState(null); } }}
               onText={receiveSourceText} renderSelection={renderSourceSelection}
             />
-            </EditorSurface>
+            </EditorSurface></EditorSectionBoundary>
 
             {/* Bottom Breadcrumb Bar */}
             <div data-editor-breadcrumb className="w-full flex items-center justify-between text-[11px] text-slate-500 font-normal mt-4 px-2">
@@ -3883,7 +3887,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           {/* ======================================================== */}
           {/* RIGHT INSPECTOR PANEL: SlightNudge Visual Editor         */}
           {/* ======================================================== */}
-          <aside data-editor-panel="inspector" style={windowMode ? undefined : { width: inspectorWidth }} className="w-[288px] bg-white border-l border-[#E5E7EB] flex flex-col shrink-0 z-20 overflow-hidden shadow-xs">
+          <EditorSectionBoundary name="Design panel"><aside data-editor-panel="inspector" style={windowMode ? undefined : { width: inspectorWidth }} className="w-[288px] bg-white border-l border-[#E5E7EB] flex flex-col shrink-0 z-20 overflow-hidden shadow-xs">
             {!windowMode && <div role="separator" aria-label="Resize design panel" aria-orientation="vertical" aria-valuemin={272} aria-valuemax={360} aria-valuenow={inspectorWidth} tabIndex={0} className={reviewStyles.inspectorDivider}
               onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); inspectorResize.current = { x: event.clientX, width: inspectorWidth }; event.currentTarget.setPointerCapture(event.pointerId); }}
               onPointerMove={event => resizeInspector(event.clientX)} onPointerUp={event => { if (!inspectorResize.current) return; resizeInspector(event.clientX); inspectorResize.current = null; event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => { inspectorResize.current = null; }} onLostPointerCapture={() => { inspectorResize.current = null; }}
@@ -3992,8 +3996,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
                 {/* Inspector Content */}
                 <div className={`${reviewStyles.inspectorControls} flex-1 overflow-y-auto`}>
-                  {activeElement.instance && editingDefinitionStyles && <div className="border-b border-[#edf0ed] px-4 py-3 text-xs" role="note" aria-label="Definition style scope"><strong>Shared definition</strong><p className="mt-1 text-[#89938d]">Definition edits affect every use. Props above still change this instance.</p><button type="button" onClick={() => setDefinitionStyleKey(null)} className="mt-2 rounded border border-[#e6eae7] px-2 py-1">Return to instance controls</button></div>}
-                  {activeElement.instance && !editingDefinitionStyles ? (<div className="space-y-3 px-4 py-4 text-xs leading-relaxed text-[#89938d]"><p>Props above change this instance. Layout and typography belong to the shared definition.</p><button type="button" disabled={busy || isApplying || reviewBlocking || destinationMode || moveArmed || isResizing} onClick={() => void openDefinitionStyles()} className="rounded-md border border-[#e6eae7] bg-white px-3 py-2 font-medium text-[#3c4b41] disabled:opacity-50">Edit shared definition</button><p>Definition edits affect every use and must pass the source safety checks.</p></div>) : activeTab === 'design' ? (
+                  {activeElement.instance && editingDefinitionStyles && <div className="border-b border-[#edf0ed] px-4 py-3 text-xs" role="note" aria-label="Definition style scope"><strong>Shared definition</strong><p className="mt-1 text-[#59675f]">Definition edits affect every use. Props above still change this instance.</p><button type="button" onClick={() => setDefinitionStyleKey(null)} className="mt-2 rounded border border-[#e6eae7] px-2 py-1">Return to instance controls</button></div>}
+                  {activeElement.instance && !editingDefinitionStyles ? (<div className="space-y-3 px-4 py-4 text-xs leading-relaxed text-[#59675f]"><p>Props above change this instance. Layout and typography belong to the shared definition.</p><button type="button" disabled={busy || isApplying || reviewBlocking || destinationMode || moveArmed || isResizing} onClick={() => void openDefinitionStyles()} className="rounded-md border border-[#e6eae7] bg-white px-3 py-2 font-medium text-[#3c4b41] disabled:opacity-50">Edit shared definition</button><p>Definition edits affect every use and must pass the source safety checks.</p></div>) : activeTab === 'design' ? (
                     <div className="p-3.5 space-y-4 text-xs text-slate-700">
 
                       <div className={reviewStyles.states}>
@@ -4496,7 +4500,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     <RotateCcw size={13} />
                     <span>Deselect</span>
                   </button>
-                  <span className="text-[10px] text-slate-400 truncate max-w-[155px]" title="Edit freely. Save changes when ready.">
+                  <span className="text-[10px] text-slate-600 truncate max-w-[155px]" title="Edit freely. Save changes when ready.">
                     {repositoryId ? 'Review before saving' : 'Ctrl+S to save changes'}
                   </span>
                 </div>
@@ -4505,7 +4509,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             {!windowMode && <footer className={reviewStyles.inspectorFooter} aria-label="Save and history">
               {renderHistoryControls()}{renderDraftControls()}
             </footer>}
-          </aside>
+          </aside></EditorSectionBoundary>
 
         </div>
         </div>
