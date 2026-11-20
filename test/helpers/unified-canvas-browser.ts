@@ -68,7 +68,7 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
 
   await sourceAction('apply', () => page.getByRole('button', { name: 'Save changes', exact: true }).click());
   await page.locator('[data-source-ready="true"]').waitFor({ timeout: 120000 });
-  assert.equal(await status.innerText(), 'All changes saved');
+  assert.equal(await status.innerText(), 'Saved');
   assert.equal(await frame.locator('h1').evaluate(element => getComputedStyle(element).fontSize), '36px');
   assert.equal(await frame.locator('h1').evaluate(element => parseFloat(getComputedStyle(element).translate) || 0), initialX + 4);
   await frame.locator('h1').click(); await toolbar.waitFor();
@@ -86,7 +86,7 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
   // Save while the typography request is still in flight: finishing text must
   // queue its own draft revision instead of dropping it or saving stale copy.
   await sourceAction('apply', () => editor.press('Control+s'));
-  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent?.trim() === 'All changes saved', undefined, { timeout: 60000 });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent?.trim() === 'Saved', undefined, { timeout: 60000 });
   await idle();
   assert.ok(fs.readFileSync(file, 'utf8').includes('Editing the actual source document'));
   assert.equal(await frame.locator('h1').textContent(), 'Editing the actual source document');

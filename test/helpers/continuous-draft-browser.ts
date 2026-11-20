@@ -20,7 +20,7 @@ export async function checkContinuousDraft(page: Page, baseURL: string, workspac
   await step('ArrowRight'); await step('ArrowDown');
   await page.getByText('One thoughtful workspace for the people, projects, and plans that move your business forward.', { exact: true }).click();
   await step('ArrowLeft');
-  assert.match(await status.innerText(), /Draft saved · 3 changes/);
+  assert.match(await status.innerText(), /3 changes pending/);
   assert.equal(await page.getByRole('region', { name: 'Review source change' }).count(), 0);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
   await page.keyboard.press('Control+z'); assert.match(await status.innerText(), /2 changes/);
@@ -31,7 +31,7 @@ export async function checkContinuousDraft(page: Page, baseURL: string, workspac
   assert.equal(await page.getByLabel('Draft change history').locator('li').count(), 3);
   await page.getByRole('button', { name: 'Hide changes', exact: true }).click();
   await page.keyboard.press('Control+s'); await idle();
-  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent === 'All changes saved');
+  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent === 'Saved');
   const saved = fs.readFileSync(file, 'utf8');
   assert.ok(saved.includes('translate-x-[4px]') && saved.includes('translate-x-[-4px]'));
   const history = JSON.parse(fs.readFileSync(path.join(workspace, '.slightnudge/history/edits.json'), 'utf8'));
@@ -50,7 +50,7 @@ export async function checkContinuousDraft(page: Page, baseURL: string, workspac
   assert.ok(fs.readFileSync(file, 'utf8').includes('Text saved directly from the active field'));
   await page.getByText('One thoughtful workspace for the people, projects, and plans that move your business forward.', { exact: true }).click();
   await step('ArrowRight'); await page.keyboard.press('Control+s'); await idle();
-  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent === 'All changes saved', undefined, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent === 'Saved', undefined, { timeout: 30000 });
   await page.getByRole('button', { name: 'Undo', exact: true }).click(); await idle();
   assert.ok(fs.readFileSync(file, 'utf8').includes('Text saved directly from the active field'));
   await page.getByRole('button', { name: 'Undo', exact: true }).click(); await idle();
@@ -61,9 +61,9 @@ export async function checkContinuousDraft(page: Page, baseURL: string, workspac
   fs.appendFileSync(file, '\n// external edit preserved\n');
   await page.keyboard.press('Control+s'); await idle();
   assert.equal(fs.readFileSync(file, 'utf8'), original + '\n// external edit preserved\n');
-  assert.match(await status.innerText(), /Draft saved/);
+  assert.match(await status.innerText(), /changes? pending/);
   await page.reload({ waitUntil: 'networkidle' }); await idle();
-  assert.match(await status.innerText(), /Draft saved/);
+  assert.match(await status.innerText(), /changes? pending/);
   await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
   assert.equal(fs.readFileSync(file, 'utf8'), original + '\n// external edit preserved\n');
   // Only reset the disposable fixture to set up an independent visual check.

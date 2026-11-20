@@ -52,7 +52,7 @@ try {
                 break;
               case 'save':
                 await button('Save changes').click();
-                await page.getByLabel('Draft status', { exact: true }).filter({ hasText: /All changes saved|No pending changes|^Saved$/ }).waitFor();
+                await page.getByLabel('Draft status', { exact: true }).filter({ hasText: /^Saved$/ }).waitFor();
                 saved = true;
                 break;
               case 'undo':
@@ -79,7 +79,7 @@ try {
                 break;
               }
             }
-            await ready(page, command === 'reload' ? 10_000 : 45_000);
+            await ready(page, 45_000);
             const after = readFileSync(fixture);
             if (command !== 'save' && command !== 'undo') assert.deepEqual(after, before);
             if (!saved) assert.deepEqual(after, original);

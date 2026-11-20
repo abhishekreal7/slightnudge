@@ -52,7 +52,7 @@ export default function Page(){return <main className="bg-white p-10">
       assert.ok(Math.min(Math.abs(toolbarBox.y + toolbarBox.height - headingBox.y), Math.abs(headingBox.y + headingBox.height - toolbarBox.y)) < 90, 'Formatting stays near the selected element');
       await toolbar.getByRole('button', { name: 'Toggle bold', exact: true }).focus();
       await page.keyboard.press('ArrowRight'); await idle();
-      assert.equal(await status.innerText(), 'All changes saved', 'Arrow navigation on toolbar controls cannot nudge the page');
+      assert.equal(await status.innerText(), 'No pending changes', 'Arrow navigation on toolbar controls cannot nudge the page');
       await toolbar.getByRole('button', { name: 'More formatting options', exact: true }).click();
       await page.keyboard.press('Escape');
       assert.equal(await page.getByRole('dialog', { name: 'More formatting options', exact: true }).count(), 0);

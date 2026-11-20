@@ -55,7 +55,7 @@ export async function checkSingleCanvas(page: Page, baseURL: string, workspace: 
   assert.ok(await stage.evaluate(element=>element.scrollTop)>outer, 'Wheel over the page pans the canvas');
   assert.equal(await heading.evaluate(()=>scrollY),0,'The page does not become a nested scroller');
   await page.getByRole('button', { name: 'Fit page to canvas', exact: true }).click();
-  await page.getByRole('button', { name:'Save changes',exact:true }).click();await idle();try { await page.getByLabel('Draft status',{exact:true}).filter({hasText:'All changes saved'}).waitFor(); } catch (error) { console.log('Canvas Save state',await page.locator('body').innerText()); console.log('Saved source',fs.readFileSync(file,'utf8')); await page.screenshot({path:path.join(process.cwd(),'docs/single-canvas-save-failure.png')}); throw error; }
+  await page.getByRole('button', { name:'Save changes',exact:true }).click();await idle();try { await page.getByLabel('Draft status',{exact:true}).filter({hasText:/^Saved$/}).waitFor(); } catch (error) { console.log('Canvas Save state',await page.locator('body').innerText()); console.log('Saved source',fs.readFileSync(file,'utf8')); await page.screenshot({path:path.join(process.cwd(),'docs/single-canvas-save-failure.png')}); throw error; }
   assert.ok(fs.readFileSync(file,'utf8').includes('translate-x-[48px]'));
   await page.getByRole('button',{name:'Undo',exact:true}).click();await idle();assert.equal(fs.readFileSync(file,'utf8'),original);
   await page.getByRole('button', { name: 'Fit page to canvas', exact: true }).click();

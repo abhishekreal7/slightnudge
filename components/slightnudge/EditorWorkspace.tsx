@@ -8,6 +8,7 @@ import { ConstraintControls } from './ConstraintControls';
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { EditorSurface, type EditorMode } from './EditorSurface';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
+import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
 import { useWindowDock } from '@/components/slightnudge/useWindowDock';
 import { ChangeHistory } from '@/components/slightnudge/ChangeHistory';
 import { createPortal } from 'react-dom';
@@ -806,6 +807,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     setPendingEdit(edit);
   };
   const [isApplying, setIsApplying] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<'saved' | 'error' | null>(null);
+  useEffect(() => {
+    if (saveFeedback !== 'saved') return;
+    const timer = setTimeout(() => setSaveFeedback(null), 3000);
+    return () => clearTimeout(timer);
+  }, [saveFeedback]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -2500,6 +2507,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     operationRef.current = true; setIsApplying(true);
     let edit = initial, committed = false;
     const newTransaction = !initial.groupTransactionId;
+    if (kind === 'save') setSaveFeedback(null);
     try {
       if (!edit.groupTransactionId) {
         if (!sourceCanvas.current) throw new Error('Reconnect the source preview before saving.');
@@ -2513,6 +2521,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (kind === 'save' && !recovering && !uncertainApplyId && edit.renderPatches?.some(patch => patch.order)) await sourceCanvas.current?.command('restore', null, { patches: [] });
       const result = await changeSetAPI(kind, edit.groupTransactionId!, Object.values(draftHeads(edit)).map(head => ({ previewId: head.id, filePath: editPath(head) })), repositoryId);
       if (!result.success || result.state !== (kind === 'save' ? 'saved' : 'undone')) {
+        if (kind === 'save') setSaveFeedback('error');
         if (kind === 'save' && newTransaction && ['GROUP_REFUSED', 'GROUP_AUTH_DENIED'].includes(result.code || '')) {
           const unbound = { ...edit, groupTransactionId: undefined };
           setReview(unbound); finishOperationRecovery(); setUncertainApplyId(null); setGroupProgress(result);
@@ -2528,7 +2537,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         return;
       }
       committed = true; setGroupProgress(null);
-      if (kind === 'save') appliedSnapshots.current.push({ ...edit, editId: edit.groupTransactionId });
+      if (kind === 'save') {
+        appliedSnapshots.current.push({ ...edit, editId: edit.groupTransactionId });
+        setSaveFeedback('saved');
+      }
       else { appliedSnapshots.current = appliedSnapshots.current.filter(value => value.groupTransactionId !== edit.groupTransactionId); restoreSnapshot(edit); }
       setUncertainApplyId(null); setUncertainUndoId(null); undoRecoveryRef.current = null;
       setReview(null); storeDraft(null); setReviewOpen(false); setSelectedLayerState(null);
@@ -2539,6 +2551,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       await sourceCanvas.current?.reload(undefined, undefined, undefined, expected);
       showToast(kind === 'save' ? 'Change set saved' : 'Change set undone');
     } catch (error) {
+      if (!committed && kind === 'save') setSaveFeedback('error');
       if (committed) showToast('The source operation is recorded. Reconnect the preview to verify its rendered state.');
       else { showToast(error instanceof Error ? error.message : 'The change-set operation could not be confirmed.'); if (edit.groupTransactionId && recoveryRecordRef.current) { if (kind === 'save') setUncertainApplyId(edit.id); else { undoRecoveryRef.current = edit; setUncertainUndoId(edit.id); } } }
     } finally { operationRef.current = false; setIsApplying(false); }
@@ -2551,6 +2564,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     let restoredForWrite = false;
     operationRef.current = true;
     setIsApplying(true);
+    setSaveFeedback(null);
     try {
       if (edit.sourceSelection && uncertainApplyId !== edit.id) {
         if (!sourceCanvas.current) throw new Error('Reconnect the actual project before applying.');
@@ -2567,6 +2581,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       const result = uncertainApplyId === edit.id
         ? await checkApplyOutcomeAPI(edit.id, context)
         : await applyEditAPI(edit.id, context);
+      if (!result.success) setSaveFeedback('error');
       if (result.success) {
         setUncertainApplyId(null);
         appliedSnapshots.current.push({ ...edit, editId: result.editId });
@@ -2579,6 +2594,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
         if (!usesDrafts) { setSelectedLayerState(null); await sourceCanvas.current?.reload(edit.sourceSelection, edit.sourceText ? undefined : edit.newClassName, edit.sourceText ? edit.newValue : undefined, edit.renderPatches); }
         finishOperationRecovery(true);
+        setSaveFeedback('saved');
         showToast('Changes saved');
       } else if (result.code === 'APPLY_NOT_APPLIED') {
         finishOperationRecovery(true);
@@ -2599,6 +2615,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         showToast(result.error || 'Could not apply change. Your review is still available.');
       }
     } catch (cause) {
+      setSaveFeedback('error');
       showToast(cause instanceof Error ? cause.message : 'Could not apply change. Your review is still available.');
     } finally {
       if (restoredForWrite && reviewRef.current?.id === edit.id && !uncertainApplyId) { await sourceCanvas.current?.command('restore', null, { patches: edit.renderPatches || [] }).catch(() => { needsDraftReplay.current = true; }); }
@@ -3480,7 +3497,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     undoLabel={uncertainUndoId ? undoRecoveryRef.current?.groupTransactionId ? 'Resume Undo' : 'Check Undo status' : 'Undo'}
     showRedo={usesDrafts} onHistory={() => setHistoryOpen(true)} onUndo={handleUndo} onRedo={() => navigateDraft(1)}
   />;
-  const draftStatus = isApplying ? 'Saving…' : uncertainApplyId ? 'Check save status' : draftReplaying ? 'Restoring draft…' : busy ? 'Updating draft…' : selectedLayer && typeof activeElement.text === 'string' && draftText !== activeElement.text ? 'Editing text…' : draft ? (draftStored ? `Draft saved · ${draft.cursor} ${draft.cursor === 1 ? 'change' : 'changes'}${Object.keys(draftHeads(pendingEdit)).length > 1 ? ' · ' + Object.keys(draftHeads(pendingEdit)).length + ' files' : ''}` : 'Draft in memory') : 'All changes saved';
+  const draftStatus = draftStatusLabel({
+    count: draft?.cursor || 0,
+    files: Object.keys(draftHeads(pendingEdit)).length,
+    stored: draftStored,
+    saving: isApplying && !uncertainUndoId,
+    uncertain: Boolean(uncertainApplyId),
+    feedback: saveFeedback,
+  });
   const renderDraftControls = () => (
     <div className="flex items-center gap-2">
       {saveQueueState.status === 'saving' && (
