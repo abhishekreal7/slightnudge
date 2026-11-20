@@ -836,7 +836,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   };
 }
 
-export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
 
 export interface ReorderOptions {
   filePath: string;
@@ -1500,6 +1500,8 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   boxShadow: { pattern: shadowPattern, values: new Set(['shadow-none']) },
   minWidth: { pattern: /^min-w-.+$/, values: new Set(['min-w-0','min-w-full','min-w-min','min-w-max','min-w-fit']) },
   minHeight: { pattern: /^min-h-.+$/, values: new Set(['min-h-0','min-h-full','min-h-screen']) },
+  height: { pattern: /^h-(?:auto|full|fit|min|max|screen|\d+(?:\.\d+)?|\[.+\])$/, values: new Set(['h-auto', 'h-full', 'h-fit', 'h-min', 'h-max', 'h-screen', 'h-16', 'h-20', 'h-24', 'h-28', 'h-32', 'h-36', 'h-40', 'h-48', 'h-56', 'h-64', 'h-72', 'h-80', 'h-96']) },
+  overflow: { pattern: /^overflow-(?:visible|hidden|clip|scroll|auto)$/, values: new Set(['overflow-visible', 'overflow-hidden', 'overflow-clip', 'overflow-scroll', 'overflow-auto']) },
   flexGrow: { pattern: /^(?:grow|flex-grow)(?:-.+)?$/, values: new Set(['grow-0','grow']) },
   flexShrink: { pattern: /^(?:shrink|flex-shrink)(?:-.+)?$/, values: new Set(['shrink-0','shrink']) },
   alignSelf: { pattern: /^self-.+$/, values: new Set(['self-auto','self-start','self-center','self-end','self-stretch']) },

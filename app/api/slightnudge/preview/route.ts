@@ -22,7 +22,7 @@ import { prepareDraftTarget } from '@/lib/slightnudge/source-draft';
 import { findProjectRoot, verifyTailwindClass, getProjectResponsiveScopes } from '@/lib/slightnudge/tailwind-verifier';
 
 const allowedProperties = new Set<EditableStyleProperty>([
-  'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
+  'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'height', 'overflow', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
   'textColor', 'alignment', 'backgroundColor', 'padding', 'display', 'width', 'maxWidth',
   'gap', 'borderRadius', 'justifyContent', 'alignItems', 'flexDirection',
   'borderWidth', 'borderColor', 'fontStyle', 'textDecoration',

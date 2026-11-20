@@ -362,7 +362,7 @@ export default function PlainStaticPage() {
           </div>
 
           {/* Bento Card 4: Large (2 Columns) */}
-          <div className="md:col-span-2 p-6 sm:p-8 rounded-2xl bg-white dark:bg-white/[0.02] border border-slate-200/90 dark:border-white/10 shadow-lg shadow-slate-100/50 dark:shadow-none hover:border-emerald-500/30 transition relative overflow-hidden group">
+          <div className="md:col-span-2 p-6 sm:p-8 rounded-2xl bg-white dark:bg-white/[0.02] border border-slate-200/90 dark:border-white/10 shadow-lg shadow-slate-100/50 dark:shadow-none hover:border-emerald-500/30 transition relative group">
             <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400 flex items-center justify-center mb-5">
               <ShieldCheck size={20} />
             </div>

@@ -74,6 +74,7 @@ import {
   Copy,
   Palette,
   SquareDashed,
+  Crop,
   Lock,
   Unlock,
 } from 'lucide-react';
@@ -1676,8 +1677,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         : elRect ? elRect.height : elementRefs.current[key]?.offsetHeight) ||
       actualSelection?.rect?.height ||
       114;
-    const startLeft = isNonTrivialTransform ? 0 : (elRect ? elRect.left : wrapperLeft);
-    const startTop = isNonTrivialTransform ? 0 : (elRect ? elRect.top : wrapperTop);
+    const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+    const startLeft = isNonTrivialTransform ? 0 : (elRect ? elRect.left + offsetLeft : wrapperLeft);
+    const startTop = isNonTrivialTransform ? 0 : (elRect ? elRect.top + offsetTop : wrapperTop);
 
     // Synchronize selection container immediately at pointerdown
     if (!isNonTrivialTransform && elRect && sourceCanvas.current?.updateSelectionRectDirect) {
@@ -2247,8 +2249,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           // Always measure actual rendered geometry so selection box NEVER decouples or extends beyond element!
           const elBox = gesture.targetEl.getBoundingClientRect();
           if (elBox && elBox.width > 0 && elBox.height > 0) {
-            const liveLeft = elBox.left;
-            const liveTop = elBox.top;
+            const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+            const liveLeft = elBox.left + offsetLeft;
+            const liveTop = elBox.top + offsetTop;
             const liveW = elBox.width;
             const liveH = elBox.height;
             gesture.nextWidth = liveW;
@@ -2538,10 +2541,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   const isInsertingBefore = ctx.prospectiveDropIndex <= selfIndex;
                   const indicator = dropIndicatorRef.current;
 
+                  const isHorizontalFlow = isFlexRow || (!isGrid && Math.abs(targetRect.top - gesture.startTop) < Math.min(targetRect.height, gesture.startHeight) * 0.75);
+
                   if (isGrid) {
                     const isDiffRow = Math.abs(targetRect.top - gesture.startTop) > targetRect.height / 2;
                     if (isDiffRow) {
-                      const insertY = isInsertingBefore ? targetRect.top - 3 : targetRect.top + targetRect.height - 3;
+                      const insertY = isInsertingBefore ? targetRect.top - 2 : targetRect.top + targetRect.height - 2;
                       const p1 = transformPoint(gesture.artboardToMain, { x: targetRect.left, y: insertY });
                       const p2 = transformPoint(gesture.artboardToMain, { x: targetRect.left + targetRect.width, y: insertY });
                       indicator.dataset.orientation = 'horizontal';
@@ -2549,7 +2554,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       indicator.style.left = `${Math.round(Math.min(p1.x, p2.x))}px`;
                       indicator.style.top = `${Math.round(p1.y)}px`;
                       indicator.style.width = `${Math.round(Math.abs(p2.x - p1.x))}px`;
-                      indicator.style.height = '3px';
+                      indicator.style.height = '2px';
                     } else {
                       const insertX = isInsertingBefore ? targetRect.left - 2 : targetRect.left + targetRect.width - 2;
                       const p1 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top });
@@ -2558,10 +2563,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       indicator.style.display = 'block';
                       indicator.style.left = `${Math.round(p1.x)}px`;
                       indicator.style.top = `${Math.round(Math.min(p1.y, p2.y))}px`;
-                      indicator.style.width = '3px';
+                      indicator.style.width = '2px';
                       indicator.style.height = `${Math.round(Math.abs(p2.y - p1.y))}px`;
                     }
-                  } else if (isFlexRow) {
+                  } else if (isHorizontalFlow) {
                     const insertX = isInsertingBefore ? targetRect.left - 2 : targetRect.left + targetRect.width - 2;
                     const p1 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top });
                     const p2 = transformPoint(gesture.artboardToMain, { x: insertX, y: targetRect.top + targetRect.height });
@@ -2569,18 +2574,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     indicator.style.display = 'block';
                     indicator.style.left = `${Math.round(p1.x)}px`;
                     indicator.style.top = `${Math.round(Math.min(p1.y, p2.y))}px`;
-                    indicator.style.width = '3px';
+                    indicator.style.width = '2px';
                     indicator.style.height = `${Math.round(Math.abs(p2.y - p1.y))}px`;
                   } else {
-                    const insertY = isInsertingBefore ? targetRect.top - 3 : targetRect.top + targetRect.height - 3;
-                    const p1 = transformPoint(gesture.artboardToMain, { x: Math.min(targetRect.left, gesture.startLeft), y: insertY });
-                    const p2 = transformPoint(gesture.artboardToMain, { x: Math.max(targetRect.left + targetRect.width, gesture.startLeft + gesture.startWidth), y: insertY });
+                    const insertY = isInsertingBefore ? targetRect.top - 2 : targetRect.top + targetRect.height - 2;
+                    const p1 = transformPoint(gesture.artboardToMain, { x: targetRect.left, y: insertY });
+                    const p2 = transformPoint(gesture.artboardToMain, { x: targetRect.left + targetRect.width, y: insertY });
                     indicator.dataset.orientation = 'horizontal';
                     indicator.style.display = 'block';
                     indicator.style.left = `${Math.round(Math.min(p1.x, p2.x))}px`;
                     indicator.style.top = `${Math.round(p1.y)}px`;
                     indicator.style.width = `${Math.round(Math.abs(p2.x - p1.x))}px`;
-                    indicator.style.height = '3px';
+                    indicator.style.height = '2px';
                   }
 
                   if (cursorTagRef.current) {
@@ -2689,9 +2694,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           gesture.targetEl.style.willChange = '';
           gesture.targetEl.style.removeProperty('transition');
         }
-        if (gesture.type !== 'move') {
-          sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-        }
+        sourceCanvas.current?.updateSelectionTransform?.(0, 0);
       }
       if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = false;
       sourceCanvas.current?.measureNow?.();
@@ -4312,6 +4315,26 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               <span className="flex items-center gap-2"><Layers2 size={13} className="text-slate-500" /><span>Wrap in container</span></span>
               <kbd className="text-[10px] text-slate-400 font-mono">Cmd+G</kbd>
             </button>
+            {(() => {
+              const isCropped = /\boverflow-(hidden|clip)\b/.test(activeElement.classes);
+              return (
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => {
+                    setShowQuickActions(false);
+                    void updateStyle('overflow', isCropped ? 'overflow-visible' : 'overflow-hidden');
+                  }}
+                  title={isCropped ? 'Remove overflow clipping (make content visible)' : 'Clip/crop content overflowing this element'}
+                >
+                  <span className="flex items-center gap-2">
+                    <Crop size={13} className={isCropped ? 'text-emerald-600' : 'text-slate-500'} />
+                    <span>{isCropped ? 'Uncrop content (visible)' : 'Crop content (overflow-hidden)'}</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono">{isCropped ? 'Cropped' : 'Visible'}</span>
+                </button>
+              );
+            })()}
             <button type="button" disabled={locked} onClick={() => { setShowQuickActions(false); void triggerBackendPreview('delete', {}); }}>
               <span className="flex items-center gap-2"><Trash2 size={13} className="text-rose-500" /><span>Delete</span></span>
               <kbd className="text-[10px] text-slate-400 font-mono">Del</kbd>

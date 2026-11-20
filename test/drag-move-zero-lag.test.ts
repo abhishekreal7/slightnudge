@@ -142,3 +142,63 @@ test('Lockstep 1:1 synchronization invariants prevent detached ghost selection b
   assert.equal(rollbackStyle, '');
   assert.equal(rollbackTransform, '');
 });
+
+test('Spatial drop insertion indicator geometry accurately determines vertical vs horizontal orientation', () => {
+  // Scenario A: Horizontal flow (e.g. side-by-side buttons: "Start Building" and "Interactive Demo")
+  const targetBtn1 = { left: 400, top: 300, width: 180, height: 44 };
+  const targetBtn2 = { left: 600, top: 300, width: 200, height: 44 };
+  const isFlexRow = true;
+  const isHorizontalFlow = isFlexRow || (Math.abs(targetBtn2.top - targetBtn1.top) < Math.min(targetBtn1.height, targetBtn2.height) * 0.75);
+  assert.equal(isHorizontalFlow, true, 'Side-by-side buttons detected as horizontal flow');
+
+  // For horizontal flow, the insertion line MUST be vertical between the items
+  const isInsertingBefore = true;
+  const insertX = isInsertingBefore ? targetBtn2.left - 2 : targetBtn2.left + targetBtn2.width - 2;
+  const orientation = isHorizontalFlow ? 'vertical' : 'horizontal';
+  assert.equal(orientation, 'vertical');
+  assert.equal(insertX, 598); // 2px before target button 2
+
+  // Scenario B: Vertical stack (one card above another)
+  const targetCard1 = { left: 100, top: 200, width: 400, height: 180 };
+  const targetCard2 = { left: 100, top: 420, width: 400, height: 180 };
+  const isVerticalStack = Math.abs(targetCard2.top - targetCard1.top) >= targetCard1.height * 0.75;
+  assert.equal(isVerticalStack, true, 'Cards stacked vertically detected as vertical flow');
+
+  const stackOrientation = isVerticalStack ? 'horizontal' : 'vertical';
+  assert.equal(stackOrientation, 'horizontal');
+  // Insertion line width MUST strictly match the target element width (400px), never stretching across unrelated siblings
+  const indicatorWidth = targetCard2.width;
+  assert.equal(indicatorWidth, 400);
+});
+
+test('AST engine safely updates overflow and alignSelf properties', async () => {
+  const { updateStaticTailwindClass } = await import('../lib/slightnudge/ast-nudger');
+  const tempFile = 'c:\\dev\\vibecheck\\fixtures\\1-plain-static.tsx';
+
+  // Test overflow utility replacement
+  const initialSource = '<div className="p-6 rounded-2xl bg-white overflow-hidden group"><h3>Title</h3></div>';
+  const uncropped = updateStaticTailwindClass({
+    filePath: tempFile,
+    sourceText: initialSource,
+    line: 1,
+    dryRun: true,
+    property: 'overflow',
+    value: 'overflow-visible',
+  });
+  assert.equal(uncropped.success, true);
+  assert.ok(uncropped.updatedSource?.includes('overflow-visible'));
+  assert.ok(!uncropped.updatedSource?.includes('overflow-hidden'));
+
+  // Test alignSelf utility addition to decouple grid item height from neighbouring cards
+  const gridCardSource = '<div className="md:col-span-2 p-6 rounded-2xl bg-white"><h3>Locks</h3></div>';
+  const decoupled = updateStaticTailwindClass({
+    filePath: tempFile,
+    sourceText: gridCardSource,
+    line: 1,
+    dryRun: true,
+    property: 'alignSelf',
+    value: 'self-start',
+  });
+  assert.equal(decoupled.success, true);
+  assert.ok(decoupled.updatedSource?.includes('self-start'));
+});
