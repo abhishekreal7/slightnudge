@@ -42,7 +42,7 @@ export default function Page(){const destination='#computed';return <main classN
       await input.fill('javascript:alert(1)'); await input.press('Enter'); await panel.getByText('Use a page path, anchor, web address, email or telephone link.', { exact: true }).waitFor();
       assert.equal(await frame.locator('#native').getAttribute('href'), '#native-old'); assert.equal(fs.readFileSync(file, 'utf8'), fixture);
       await destination('#native-new'); await preview(() => panel.getByRole('combobox', { name: 'Link opening behavior', exact: true }).selectOption('_blank'));
-      assert.equal(await frame.locator('#native').getAttribute('rel'), 'nofollow noopener noreferrer');
+      assert.equal(await frame.locator('#native').getAttribute('rel'), 'nofollow');
       await select('next', 'Link destination', '#next-old'); await destination('#next-new');
       await preview(() => panel.getByRole('combobox', { name: 'Link opening behavior', exact: true }).selectOption('_blank'));
       const toolbar = page.getByRole('toolbar', { name: 'Selection formatting', exact: true }); await toolbar.getByRole('button', { name: 'Edit text', exact: true }).click();

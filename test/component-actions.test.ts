@@ -13,20 +13,20 @@ const previous = process.cwd(), root = fs.mkdtempSync(path.join(os.tmpdir(), 'sn
 process.env.SLIGHTNUDGE_TEST = '1'; process.env.SLIGHTNUDGE_WORKSPACE_ROOT = root; process.env.SLIGHTNUDGE_DATA_DIR = path.join(root, '.slightnudge'); process.env.PORT = '3000';
 try {
   process.chdir(root); const file = path.join(root, 'page.tsx');
-  const before = 'import RouteLink from "next/link";export default function Page(){return <><RouteLink id="primary" href="/before" rel="nofollow opener">Open <span aria-hidden="true">→</span></RouteLink><RouteLink id="other" href="/other">Other</RouteLink><button id="action" type="button" onClick={()=>run()}>Create</button></>}';
+  const before = 'import RouteLink from "next/link";export default function Page(){return <><RouteLink id="primary" href="/before" rel="nofollow">Open <span aria-hidden="true">→</span></RouteLink><RouteLink id="other" href="/other">Other</RouteLink><button id="action" type="button" onClick={()=>run()}>Create</button></>}';
   fs.writeFileSync(file, before);
   const request = async (data: Record<string, unknown>) => { const response = await POST(new Request('http://127.0.0.1:3000/api/slightnudge/preview', { method: 'POST', headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000', 'content-type': 'application/json', 'x-slightnudge-token': getSessionToken() }, body: JSON.stringify({ filePath: 'page.tsx', kind: 'action', draft: true, elementId: 'primary', tagName: 'a', ...data }) })); return { status: response.status, ...(await response.json()) }; };
   const inspected = await request({ operation: 'inspect' }); assert.equal(inspected.success, true, inspected.error); assert.equal(inspected.action.fields.href.editable, true);
   let edit = await request({ property: 'href', value: '/after?mode=a&value="quoted"' }); assert.equal(edit.success, true, edit.error); assert.deepEqual(edit.renderPatches[0].attributes, { href: '/after?mode=a&value="quoted"' });
   edit = await request({ property: 'target', value: '_blank', parentPreviewId: edit.id }); assert.equal(edit.success, true, edit.error);
-  assert.equal(edit.renderPatches[0].attributes.rel, 'nofollow noopener noreferrer'); assert.equal(edit.renderPatches[0].attributes.target, '_blank');
+  assert.equal(edit.renderPatches[0].attributes.rel, undefined, 'authored rel must not be changed'); assert.equal(edit.renderPatches[0].attributes.target, '_blank');
   edit = await request({ kind: 'text', value: 'Open the workspace', parentPreviewId: edit.id }); assert.equal(edit.success, true, edit.error);
   assert.equal(edit.renderPatches[0].text, 'Open the workspace'); assert.equal(edit.renderPatches[0].attributes.href, '/after?mode=a&value="quoted"');
   edit = await request({ elementId: 'action', tagName: 'button', property: 'disabled', value: 'true', parentPreviewId: edit.id }); assert.equal(edit.success, true, edit.error);
   edit = await request({ elementId: 'action', tagName: 'button', property: 'type', value: 'reset', parentPreviewId: edit.id }); assert.equal(edit.success, true, edit.error);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.equal((await applyPendingSourceEdit(edit.id)).success, true); const saved = fs.readFileSync(file, 'utf8');
-  assert.ok(saved.includes('onClick={()=>run()}')); assert.ok(saved.includes('<RouteLink id="other" href="/other">Other</RouteLink>')); assert.ok(saved.includes('aria-hidden="true">→'));
+  assert.ok(saved.includes('rel="nofollow"')); assert.ok(saved.includes('onClick={()=>run()}')); assert.ok(saved.includes('<RouteLink id="other" href="/other">Other</RouteLink>')); assert.ok(saved.includes('aria-hidden="true">→'));
   assert.equal(undoReviewedSourceEdit(edit.id).success, true); assert.equal(fs.readFileSync(file, 'utf8'), before);
   for (const href of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,hello', '//evil.test/path', '\\evil.test', 'java\nscript:alert(1)', 'file:///etc/passwd', 'https://', 'mailto:a@example.com?subject=%0d%0aBcc:b@example.com']) assert.equal(validLinkDestination(href), false, href);
   for (const href of ['/about', '#details', '?q=one', '../pricing', 'https://example.com/a?q=a%20b', 'mailto:help@example.com', 'tel:+123456789']) assert.equal(validLinkDestination(href), true, href);
