@@ -8,4 +8,3 @@ export default function GlobalError({ retry }: { error: Error; retry: () => void
     </main>
   </body></html>;
 }
-

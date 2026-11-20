@@ -132,4 +132,3 @@ try {
   await browser?.close();
   await workspace.close();
 }
-

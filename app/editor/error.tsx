@@ -7,4 +7,3 @@ export default function EditorError({ retry }: { error: Error; retry: () => void
     <button className="underline" type="button" onClick={retry}>Try again</button>
   </main>;
 }
-

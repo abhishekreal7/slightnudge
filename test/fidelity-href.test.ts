@@ -21,4 +21,3 @@ assert.equal(edit(newTab, 'target', '_self'), noRel);
 assert.equal(edit('<a href="/start" target="_blank" rel="noopener noreferrer">Title</a>', 'target', '_self'), '<a href="/start" rel="noopener noreferrer">Title</a>');
 assert.throws(() => edit('<a href="/start" rel="opener">Title</a>', 'target', '_blank'), /opener/);
 console.log('PASS href form, escaping, exact destination inverse and rel ownership');
-

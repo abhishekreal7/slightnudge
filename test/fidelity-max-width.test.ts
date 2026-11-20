@@ -20,4 +20,3 @@ for (const [breakpoint, value, expected] of [
   assert.equal(change.updatedSource, sourceText.replace('max-w-sm tablet:max-w-md text-xl', expected));
 }
 console.log('PASS the Constraints control is the sole maximum-width entry and base/custom-breakpoint edits target exact tokens');
-

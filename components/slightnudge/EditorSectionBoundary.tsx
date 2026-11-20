@@ -17,4 +17,3 @@ export class EditorSectionBoundary extends Component<{ name: string; children: R
     </section>;
   }
 }
-

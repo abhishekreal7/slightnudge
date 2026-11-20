@@ -25,4 +25,3 @@ try {
   assert.doesNotMatch(overlay, /Media controls for/);
   console.log('PASS beta framework disclosure, removal of the inert add button and accurate legacy info label');
 } finally { rmSync(temp, { recursive: true }); }
-

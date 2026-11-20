@@ -50,4 +50,3 @@ try {
   env.cleanup();
   rmSync(root, { recursive:true, force:true });
 }
-

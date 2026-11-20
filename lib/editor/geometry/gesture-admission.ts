@@ -9,6 +9,24 @@ export type CommitGesture =
   | { kind: 'reparent'; destination?: Element };
 type Admission = { ok: true } | { ok: false; reason: string };
 
+export function describeGesture(
+  operation: CommitGesture,
+  element: { filePath: string; line: number; name: string; tag: string },
+  container: ParentLayoutDescriptor | undefined,
+  fallbackDisplay: string | undefined,
+  destination: string,
+): string {
+  const display = container?.display || fallbackDisplay || 'unverified';
+  const layout = display.includes('flex')
+    ? [display, container?.flexDirection, container?.flexWrap, container?.direction].filter(Boolean).join(' ')
+    : [display, container?.direction === 'rtl' ? 'RTL' : ''].filter(Boolean).join(' ');
+  const intent = operation.kind === 'move' ? `move by ${operation.x} pixels horizontally and ${operation.y} pixels vertically`
+    : operation.kind === 'resize' ? `resize to ${operation.width} pixels wide`
+    : operation.kind === 'reorder' ? `reorder to sibling position ${operation.index + 1}`
+    : `move into the container at ${destination || 'the selected destination'}`;
+  return `In ${element.filePath}:${element.line}, ${intent} for ${element.name || element.tag} (${element.tag}) in the ${layout} container. Preserve unrelated elements and states.`;
+}
+
 export function admitGesture(layout: GestureLayout, operation: CommitGesture): Admission {
   const { parent, child, siblings } = layout;
   const refuse = (reason: string): Admission => ({ ok: false, reason });
@@ -77,4 +95,3 @@ export function readGestureLayout(element: HTMLElement, operation: CommitGesture
     transformed,
   };
 }
-

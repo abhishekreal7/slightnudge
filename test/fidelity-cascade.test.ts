@@ -54,4 +54,3 @@ try {
   }
   console.log('PASS equal-specificity, higher-specificity, important and inline overrides refuse, valid utility accepts');
 } finally { await browser.close(); }
-

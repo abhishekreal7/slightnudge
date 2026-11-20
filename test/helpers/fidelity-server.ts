@@ -76,4 +76,3 @@ export async function startFidelityServer(production = false) {
     throw new Error(output, { cause: error });
   }
 }
-

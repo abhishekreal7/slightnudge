@@ -19,15 +19,21 @@ try {
   };
   const heading = (page: Page) => page.frameLocator('iframe[title="Actual project"]').locator('#target');
   const first = await open();
+  for (const route of ['preview', 'apply/status']) {
+    await first.request.get(workspace.url + '/api/slightnudge/' + route, { timeout: 120_000 });
+  }
   await heading(first).click();
   const zoom = first.getByRole('combobox', { name: 'Canvas zoom', exact: true });
   for (const scale of ['3','4']) {
     await zoom.selectOption(scale);
-    const active = first.getByRole('slider', { name: /resize width/i }).first();
-    await active.scrollIntoViewIfNeeded();
-    const bounds = await active.boundingBox();
-    assert.ok(bounds && bounds.width >= 16 && bounds.height >= 16, 'resize hit area at ' + scale);
-    await active.click({ trial: true });
+    const handles = first.getByRole('slider', { name: /resize width/i });
+    await handles.first().waitFor();
+    for (const handle of await handles.all()) {
+      await handle.scrollIntoViewIfNeeded();
+      const bounds = await handle.boundingBox();
+      assert.ok(bounds && bounds.width >= 16 && bounds.height >= 16, 'resize hit area at ' + scale);
+      await handle.click({ trial: true });
+    }
   }
   await zoom.selectOption('fit');
   await heading(first).click();
@@ -53,8 +59,26 @@ try {
   assert.equal(conflict.success, false);
   assert.equal(conflict.code, 'SOURCE_CHANGED');
   await second.getByLabel('Editor notice').filter({ hasText: /source changed/i }).waitFor();
-  assert.equal(readFileSync(path, 'utf8'), original.replace('text-2xl', 'text-4xl'));
-  console.log('PASS 300 and 400 percent hit area and two real tabs with conflicting drafts');
+  const saved = original.replace('text-2xl', 'text-4xl');
+  assert.equal(readFileSync(path, 'utf8'), saved);
+
+  const tabs = await Promise.all([open(), open()]);
+  const values = ['text-3xl', 'text-5xl'];
+  await Promise.all(tabs.map((tab, index) => edit(tab, values[index])));
+  const simultaneous = tabs.map(apply);
+  await Promise.all(tabs.map(save));
+  const responses = await Promise.all(simultaneous.map(async response => {
+    const outcome: { success?: boolean; code?: string } = await (await response).json();
+    return outcome;
+  }));
+  const winner = responses.findIndex(response => response.success === true);
+  assert.notEqual(winner, -1);
+  const loser = 1 - winner;
+  assert.equal(responses[loser].success, false);
+  assert.equal(responses[loser].code, 'SOURCE_CHANGED');
+  await tabs[loser].getByLabel('Editor notice').filter({ hasText: /source changed/i }).waitFor();
+  assert.equal(readFileSync(path, 'utf8'), saved.replace('text-4xl', values[winner]));
+  console.log('PASS 300% and 400% handle hits, ordered stale saves and overlapping saves from two tabs');
 } catch (error) {
   console.error(workspace.output().slice(-5500));
   throw error;
@@ -62,4 +86,3 @@ try {
   await browser?.close();
   await workspace.close();
 }
-

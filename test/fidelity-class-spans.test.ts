@@ -19,4 +19,3 @@ assert.equal(edit(source, 'width', 'w-full'), source.replace('p-4  ', 'p-4 w-ful
 const gradient = source.replace('font-bold  ', 'bg-gradient-to-r  from-red-500\t to-blue-500   font-bold  ');
 assert.equal(edit(gradient, 'backgroundImage', 'bg-none'), gradient.replace('bg-gradient-to-r  from-red-500\t to-blue-500', 'bg-none'));
 console.log('PASS token replacement, append, effect removal, no-op and inverse preserve class spelling and whitespace');
-

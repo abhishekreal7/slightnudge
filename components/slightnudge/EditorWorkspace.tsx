@@ -9,7 +9,7 @@ import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from
 import { EditorSurface, type EditorMode } from './EditorSurface';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
 import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
-import { admitGesture, readGestureLayout, type CommitGesture } from '@/lib/editor/geometry/gesture-admission';
+import { admitGesture, describeGesture, readGestureLayout, type CommitGesture } from '@/lib/editor/geometry/gesture-admission';
 import { EditorSectionBoundary } from './EditorSectionBoundary';
 import { useWindowDock } from '@/components/slightnudge/useWindowDock';
 import { ChangeHistory } from '@/components/slightnudge/ChangeHistory';
@@ -1478,10 +1478,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice);
         return;
       }
-      if ((kind === 'reorder' || kind === 'reparent') && !usesDrafts) {
-        showToast('Open the editing window to arrange source elements.');
-        return;
-      }
       const activeKey = layerKeyOverride || selectedLayer;
       if (!activeKey) return;
       const renderedElement = latestElementsRef.current[activeKey] || elements[activeKey] || activeElement;
@@ -1505,12 +1501,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (commitGesture) {
         const layout = target && readGestureLayout(target, commitGesture);
         const decision = layout && admitGesture(layout, commitGesture);
-        const description = renderedElement.name || renderedElement.tag;
-        const wanted = commitGesture.kind === 'move' ? 'move by ' + commitGesture.x + ' pixels horizontally and ' + commitGesture.y + ' pixels vertically'
-          : commitGesture.kind === 'resize' ? 'resize to ' + commitGesture.width + ' pixels wide'
-          : commitGesture.kind === 'reorder' ? 'reorder to sibling position ' + (commitGesture.index + 1)
-          : 'move into the container at ' + String(payload.destination?.path || '') + ':' + String(payload.destination?.line || '');
-        gesturePrompt = 'In ' + renderedElement.filePath + ':' + renderedElement.line + ', ' + wanted + ' for ' + description + ' (' + renderedElement.tag + ') in the ' + (layout?.parent.display || selection?.computed.parentDisplay || 'unverified') + ' container. Preserve unrelated elements and states.';
+        const destination = payload.destination?.path ? `${payload.destination.path}:${payload.destination.line}` : '';
+        gesturePrompt = describeGesture(commitGesture, renderedElement, layout?.parent, selection?.computed.parentDisplay, destination);
         if (!decision?.ok) {
           setGestureHandoff({ reason: decision?.reason || 'The source layout could not be verified. Nothing was changed.', prompt: gesturePrompt });
           return false;
@@ -1521,11 +1513,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (gesturePrompt) setGestureHandoff({ reason, prompt: gesturePrompt });
         else showToast(reason);
       };
+      if ((kind === 'reorder' || kind === 'reparent') && !usesDrafts) {
+        refusePreview('Open the editing window to arrange source elements.');
+        return;
+      }
       const owner = kind==='component' ? payload.owner as import('@/lib/slightnudge/component-ownership').ComponentOwner|undefined : undefined;
       let targetElem = owner ? {...renderedElement,filePath:owner.filePath,line:owner.line,column:owner.column,tag:owner.tagName,id:''} : renderedElement;
       const fileHead = draftHeads(reviewRef.current)[targetElem.filePath];
       if (usesDrafts && !fileHead && Object.keys(draftHeads(reviewRef.current)).length >= 16) {
-        showToast('This change set already contains 16 files. Save it before editing another source file.');
+        refusePreview('This change set already contains 16 files. Save it before editing another source file.');
         return;
       }
       const snapshot = { element: { ...renderedElement }, order: [...childOrder] };
@@ -1541,7 +1537,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (!inspection.found || !inspection.safeToEdit ||
           inspection.tagName !== targetElem.tag.split('.')[0] ||
           inspection.line !== targetElem.line || inspection.column !== targetElem.column) {
-          showToast(inspection.reason || 'The source target could not be verified. Nothing was changed.');
+          refusePreview(inspection.reason || 'The source target could not be verified. Nothing was changed.');
           return;
         }
         if (kind === 'text' && !inspection.textEditable) {
@@ -1550,16 +1546,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
         const state = kind === 'text' ? '' : typeof payload.breakpoint === 'string' ? payload.breakpoint : activeBreakpoint || activeVariant;
         if (!['', 'hover', 'focus-visible', 'active'].includes(state) && !responsiveScopes.some(scope => scope.name === state)) {
-          showToast('This breakpoint cannot yet be previewed precisely. Nothing was changed.');
+          refusePreview('This breakpoint cannot yet be previewed precisely. Nothing was changed.');
           return;
         }
         if (state && kind !== 'style') {
-          showToast('Text and spacing edits use the Default state. Select Default first.');
+          refusePreview('Text and spacing edits use the Default state. Select Default first.');
           return;
         }
         const importedScopeSupported = !state || usesDrafts && responsiveScopes.some(scope => scope.name === state);
         if (repositoryId && (!importedScopeSupported || kind === 'nudge' || kind === 'move' && !usesDrafts)) {
-          showToast('This live-page operation is not yet visually verified. Nothing was changed.');
+          refusePreview('This live-page operation is not yet visually verified. Nothing was changed.');
           return;
         }
         const result = await previewEditAPI({
@@ -1586,7 +1582,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (result.success && (result.id || result.draftClean)) {
           if (kind !== 'text' && kind !== 'image' && kind !== 'action' && kind !== 'icon' && kind !== 'component' && kind !== 'reorder' && kind !== 'reparent' && typeof result.newClassName !== 'string') {
             if (result.id) await discardEditAPI(result.id);
-            showToast('The complete source styles could not be verified. Nothing was changed.');
+            refusePreview('The complete source styles could not be verified. Nothing was changed.');
             return;
           }
           const actualSelection = sourceSelections.current[activeKey] || sourceSelection.current;

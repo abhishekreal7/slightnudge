@@ -115,6 +115,7 @@ export function createTempWorkspace(prefix = 'sn-ws', options?: TempWorkspaceOpt
     .filter(Boolean);
 
   for (const file of trackedFiles) {
+    if (file.split('/').some(part => /^\.env(?:\.|$)/i.test(part) || part === '.slightnudge')) continue;
     const src = path.join(projectRoot, file);
     const dest = path.join(wsDir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });

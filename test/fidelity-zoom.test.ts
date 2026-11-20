@@ -12,4 +12,3 @@ const zoom = computeZoomAnchorScroll(current);
 assert.equal(zoom.nextScale, 4, 'wheel zoom should reach 400 percent but not exceed it');
 assert.deepEqual(zoom.anchor, { x: 120, y: 100, worldX: 40, worldY: 33.33333333333333 });
 console.log('PASS 400 percent zoom cap preserves the point under the pointer');
-

@@ -307,7 +307,9 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     const property = propertyNames[message.property] || message.property;
     if (message.kind !== 'text' && message.kind !== 'move' && (!properties.includes(property) || typeof message.utility !== 'string' || message.utility.includes(':') && !message.responsiveMedia)) throw new Error('This style scope is not available in the source canvas yet.');
     if (message.responsiveMedia && (typeof message.responsiveMedia !== 'string' || !matchMedia(message.responsiveMedia).matches)) throw new Error('This breakpoint is outside the current preview width. Choose its matching width before editing.');
-    const previousValue = message.kind !== 'text' && message.kind !== 'move' ? getComputedStyle(element)[property as any] : undefined;
+    const cssName = (name: string) => name.replace(/[A-Z]/g, char => '-' + char.toLowerCase());
+    const readComputedValue = () => getComputedStyle(element).getPropertyValue(cssName(property));
+    const previousValue = message.kind !== 'text' && message.kind !== 'move' ? readComputedValue() : undefined;
     try {
     if (message.replaceCss === true) cssRules.clear();
     applyCss(message.css);
@@ -342,7 +344,6 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
         if (probeContainer) { probeContainer.append(probe); document.body.append(probeContainer); } else element.parentElement!.append(probe);
         const affected = message.property === 'padding' ? ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']
           : property === 'fontSize' && /line-height\s*:/.test(probeSheet.textContent || '') ? ['fontSize', 'lineHeight'] : [property];
-        const cssName = (name: string) => name.replace(/[A-Z]/g, char => '-' + char.toLowerCase());
         const probed = getComputedStyle(probe);
         const expectedValues = affected.map(name => probed.getPropertyValue(cssName(name)));
         const expected = expectedValues[0];
@@ -350,13 +351,16 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
         const transition = getComputedStyle(element);
         const milliseconds = (values: string) => values.split(',').map(value => Number.parseFloat(value) * (value.trim().endsWith('ms') ? 1 : 1000));
         const deadline = performance.now() + Math.min(1500, Math.max(0, ...milliseconds(transition.transitionDuration)) + Math.max(0, ...milliseconds(transition.transitionDelay)) + 75);
-        let actual = getComputedStyle(element)[property as any];
+        let actual = readComputedValue();
         const equivalent = (value: string) => { if (property === 'width' && /^\d+(?:\.\d+)?px$/.test(value) && /^\d+(?:\.\d+)?px$/.test(expected)) return Math.abs(parseFloat(value) - parseFloat(expected)) < .75; if (property !== 'gridTemplateColumns') return value === expected; const tracks = value.split(/\s+/), wanted = expected.split(/\s+/); return tracks.length === wanted.length && tracks.every((track, index) => /^\d+(?:\.\d+)?px$/.test(track) && Math.abs(parseFloat(track) - parseFloat(wanted[index])) < .75); };
         const mismatch = () => {
           const computed = getComputedStyle(element);
           return affected.find((name, index) => index === 0 ? !equivalent(actual) : computed.getPropertyValue(cssName(name)) !== expectedValues[index]);
         };
-        while (mismatch() && performance.now() < deadline && element.isConnected) { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); actual = getComputedStyle(element)[property as any]; }
+        while (mismatch() && performance.now() < deadline && element.isConnected) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          actual = readComputedValue();
+        }
         let blockedProperty = mismatch();
         if (blockedProperty && !property.startsWith('transition') && element.getAnimations().some(animation =>
           animation instanceof CSSTransition && affected.some(name => cssName(name) === animation.transitionProperty)
@@ -366,7 +370,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
           const inline = element.getAttribute('style');
           try {
             element.style.setProperty('transition-property', 'none', 'important');
-            actual = getComputedStyle(element).getPropertyValue(cssName(property));
+            actual = readComputedValue();
             blockedProperty = mismatch();
           } finally {
             if (inline === null) element.removeAttribute('style'); else element.setAttribute('style', inline);

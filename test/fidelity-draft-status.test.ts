@@ -19,4 +19,3 @@ for (const [state, expected] of [
   [{ ...base, feedback: 'saved', count: 1 }, '1 change pending'],
 ] as const) assert.equal(draftStatusLabel(state), expected);
 console.log('PASS draft status distinguishes clean, pending, memory-only, saving, confirmed, failed and uncertain');
-
