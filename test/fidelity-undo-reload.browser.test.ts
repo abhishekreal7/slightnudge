@@ -44,6 +44,13 @@ try {
         const load = () => page.reload({ waitUntil: 'domcontentloaded' });
         await page.goto(`${workspace.url}/editor?view=${view}`, { waitUntil: 'domcontentloaded' });
         await ready(page);
+        if (!production) {
+          // Keep the final 10-second assertion about reload recovery, not
+          // compilation of a route this disposable server has never seen.
+          for (const path of ['preview', 'apply/status', 'undo/status', 'draft-view', 'responsive']) {
+            await page.request.get(workspace.url + '/api/slightnudge/' + path, { timeout: 120_000 });
+          }
+        }
         let saved = false;
         for (const [index, command] of commands.entries()) {
           const before = readFileSync(fixture);
@@ -53,11 +60,13 @@ try {
               case 'hover': await heading.hover(); break;
               case 'edit': {
                 await heading.click();
-                const response: Promise<Response> = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/preview') && result.request().method() === 'POST');
+                const response: Promise<Response> = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/preview') && result.request().method() === 'POST' && result.request().postDataJSON()?.property === 'fontSize', { timeout: 90_000 });
                 await fontSize.selectOption('text-4xl');
                 const proposed: Response = await response;
                 assert.ok(proposed.ok(), 'Style preview returned ' + proposed.status());
-                await frame.locator('#target.text-4xl').waitFor();
+                const data: { success?: boolean; error?: string } = await proposed.json();
+                assert.equal(data.success, true, data.error || 'Style preview was refused');
+                await frame.locator('#target.text-4xl').waitFor({ timeout: 60_000 });
                 break;
               }
               case 'save':
@@ -72,7 +81,7 @@ try {
                 break;
               case 'redo':
                 await button('Redo').click();
-                await frame.locator('#target.text-4xl').waitFor();
+                await frame.locator('#target.text-4xl').waitFor({ timeout: 60_000 });
                 break;
               case 'discard': {
                 const discard = button('Discard draft');

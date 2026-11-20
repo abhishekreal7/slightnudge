@@ -3539,19 +3539,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       {saveQueueState.status === 'saving' && (
         <span className={reviewStyles.saveBadgeSaving} aria-live="polite">
           <LoaderCircle size={12} className="animate-spin text-emerald-500" />
-          <span>Saving…</span>
-        </span>
-      )}
-      {saveQueueState.status === 'saved' && (
-        <span className={reviewStyles.saveBadgeSaved} aria-live="polite">
-          <Check size={12} />
-          <span>Saved</span>
+          <span>Updating draft…</span>
         </span>
       )}
       {saveQueueState.status === 'error' && (
         <span className={reviewStyles.saveBadgeError} role="alert">
           <CircleAlert size={12} />
-          <span>{saveQueueState.message || 'Save error'}</span>
+          <span>{saveQueueState.message || 'Could not update the draft'}</span>
         </span>
       )}
       {usesDrafts && <EditorDraftControls

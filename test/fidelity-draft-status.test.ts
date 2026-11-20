@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const editor = readFileSync('components/slightnudge/EditorWorkspace.tsx', 'utf8');
 assert.doesNotMatch(editor, /All changes saved/, 'a clean editor must never claim that a save occurred');
+assert.doesNotMatch(editor, /saveQueueState\.status === 'saved'/, 'queuing a draft preview cannot show a Saved badge');
 const { draftStatusLabel } = await import('../lib/slightnudge/draft-status');
 const base = { count: 0, files: 0, stored: true };
 for (const [state, expected] of [

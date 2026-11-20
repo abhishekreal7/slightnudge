@@ -49,7 +49,12 @@ try {
       if (!await panel.isVisible()) await page.getByRole('button',{name:'Toggle design panel',exact:true}).click();
       await panel.getByText('Constraints',{exact:true}).click();
     }
+    const preview = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/preview') && response.request().postDataJSON()?.property === 'maxWidth');
     await control.selectOption(edit.utility);
+    const response = await preview;
+    const result: { success?: boolean; error?: string } = await response.json();
+    assert.equal(result.success, true, 'Maximum width preview at ' + (edit.scope || 'base') + ': ' + (result.error || response.status()));
     await page.getByLabel('Draft status').filter({hasText:'1 change pending'}).waitFor();
     const saved = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/apply') && r.request().method() === 'POST');
     await page.getByRole('button',{name:'Save changes',exact:true}).click();
