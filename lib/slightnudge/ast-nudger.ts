@@ -1219,8 +1219,12 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
 
   const original = literal.getLiteralValue();
   const originalSource = sourceFile.getFullText();
+  const rawLiteral = literal.getText();
+  const rawContent = rawLiteral.slice(1, -1);
+  if (rawContent !== original) return { success: false as const, reason: 'This className contains JavaScript escapes. Edit the literal in source to preserve its spelling.' };
   const prefix = breakpoint ? `${breakpoint}:` : '';
-  const tokens = original.split(/\s+/).filter(Boolean);
+  const spans = [...original.matchAll(/\S+/g)].map(match => ({ token: match[0], start: match.index }));
+  const tokens = spans.map(span => span.token);
   const baseUtility = (token: string) => token.slice(prefix.length).replace(/^!|!$/g, '');
   const effects = property === 'backgroundImage' || property === 'boxShadow';
   const matches = tokens.map((token, index) => ({ token, index })).filter(({ token }) => token.startsWith(prefix) && rule.pattern.test(baseUtility(token)));
@@ -1240,14 +1244,32 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
   const oldToken = effects ? matches.map(item=>item.token).join(' ') : index >= 0 ? tokens[index] : '';
   const nextToken = `${prefix}${options.important || matches.some(({token})=>token.slice(prefix.length).startsWith('!')||token.endsWith('!')) ? '!' : ''}${value}`;
   const newToken = nextToken;
-  if (effects) { for(const item of [...matches].reverse())tokens.splice(item.index,1);tokens.splice(index<0?tokens.length:index,0,nextToken); }
-  else if (index >= 0) tokens[index] = nextToken;
-  else tokens.push(nextToken);
-  const updated = oldToken === nextToken ? original : tokens.join(' ');
-  if (updated !== original) literal.setLiteralValue(updated);
-  const updatedSource = sourceFile.getFullText();
-  if (!dryRun) sourceFile.saveSync();
-  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  let updated = original;
+  if (oldToken !== nextToken) {
+    if (index < 0) {
+      const last = spans.at(-1);
+      const end = last ? last.start + last.token.length : 0;
+      updated = original.slice(0, end) + (last ? ' ' : '') + nextToken + original.slice(end);
+    } else {
+      for (const { index: removed } of matches.slice(1).reverse()) {
+        const span = spans[removed];
+        const previous = spans[removed - 1];
+        updated = updated.slice(0, previous.start + previous.token.length) + updated.slice(span.start + span.token.length);
+      }
+      const span = spans[index];
+      updated = updated.slice(0, span.start) + nextToken + updated.slice(span.start + span.token.length);
+    }
+  }
+  const targetLine = target.getStartLineNumber();
+  const start = literal.getStart();
+  const updatedSource = originalSource.slice(0, start + 1) + updated + originalSource.slice(start + rawLiteral.length - 1);
+  if (!dryRun && updated !== original) {
+    const filesystem = project.getFileSystem();
+    const path = sourceFile.getFilePath();
+    const bom = filesystem.readFileSync(path).startsWith('\uFEFF') ? '\uFEFF' : '';
+    filesystem.writeFileSync(path, bom + updatedSource);
+  }
+  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: targetLine, updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
 }
 
 export function inspectElement(options: InspectOptions): InspectResult { return perfSync('inspect', () => inspectElementUnmeasured(options)); }
