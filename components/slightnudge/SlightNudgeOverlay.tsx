@@ -410,7 +410,7 @@ export function SlightNudgeOverlay({
   const [isInlineEditing, setIsInlineEditing] = useState(false);
   const [buttonMode, setButtonMode] = useState<'shell' | 'content'>('shell');
   const [showExploreMore, setShowExploreMore] = useState(false);
-  const [exploreTab, setExploreTab] = useState<'text' | 'media' | 'columns' | 'box' | 'code' | 'inspect'>('box');
+  const [exploreTab, setExploreTab] = useState<'text' | 'element' | 'columns' | 'box' | 'code' | 'inspect'>('box');
   const inlineInitialTextRef = useRef<string>('');
   const [isResizing, setIsResizing] = useState(false);
   const [resizeBadge, setResizeBadge] = useState<string | null>(null);
@@ -2336,9 +2336,9 @@ export function SlightNudgeOverlay({
             </button>
             <button
               type="button"
-              onClick={() => setExploreTab('media')}
-              style={{ padding: '4px', borderRadius: '4px', border: 0, background: 'transparent', cursor: 'pointer', color: exploreTab === 'media' ? '#ffffff' : '#94a3b8' }}
-              title="Media & Actions"
+              onClick={() => setExploreTab('element')}
+              style={{ padding: '4px', borderRadius: '4px', border: 0, background: 'transparent', cursor: 'pointer', color: exploreTab === 'element' ? '#ffffff' : '#94a3b8' }}
+              title="Selected element type" aria-label="Selected element type"
             >
               <Play size={13} />
             </button>
@@ -2533,10 +2533,10 @@ export function SlightNudgeOverlay({
           </div>
         )}
 
-        {exploreTab === 'media' && (
+        {exploreTab === 'element' && (
           <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '11px' }}>
-            <div style={{ color: '#64748b' }}>Media controls for &lt;{selected.tagName}&gt;</div>
-            <div style={{ opacity: 0.6, fontSize: '10.5px', color: '#94a3b8' }}>Object styles are not supported in source editor.</div>
+            <div style={{ color: '#64748b' }}>Selected element · &lt;{selected.tagName}&gt;</div>
+            <div style={{ opacity: 0.6, fontSize: '10.5px', color: '#94a3b8' }}>This panel displays the selected element type.</div>
           </div>
         )}
       </div>

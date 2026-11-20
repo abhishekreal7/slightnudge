@@ -9,6 +9,7 @@ export interface CompatibilityCheck {
 }
 export interface ProjectCompatibility {
   framework: string;
+  editingBeta: boolean;
   nextVersion?: string;
   tailwindVersion?: string;
   router: 'app' | 'pages' | 'mixed' | 'unknown';
@@ -40,7 +41,7 @@ export async function inspectProjectCompatibility(root: string, files: string[])
     } catch { return undefined; }
   };
   const [nextVersion, tailwindVersion] = await Promise.all([installed('next'), installed('tailwindcss')]);
-  const framework = deps.next ? 'Next.js' : deps.vite ? 'Vite' : deps.react ? 'React' : 'Web application';
+  const framework = deps.next ? 'Next.js' : deps['@remix-run/react'] || deps['@remix-run/dev'] ? 'Remix' : deps.astro ? 'Astro' : deps.vite ? 'Vite' : deps.react ? 'React' : 'Web application';
   const app = files.some(file => /^(?:src\/)?app\/(?:.*\/)?page\.[jt]sx?$/.test(file));
   const pages = files.some(file => /^(?:src\/)?pages\/(?!api\/|_app\.|_document\.|_error\.).*\.[jt]sx?$/.test(file));
   const router = app && pages ? 'mixed' : app ? 'app' : pages ? 'pages' : 'unknown';
@@ -63,5 +64,6 @@ export async function inspectProjectCompatibility(root: string, files: string[])
     : tailwindVersion ? `Tailwind ${tailwindVersion} is outside the supported compiler versions (3 and 4). Style editing is limited.`
     : 'No installed Tailwind compiler was found. Static text can be edited; CSS modules, CSS-in-JS and arbitrary styles are not rewritten.' });
   checks.push({ id: 'content', label: 'Editable content', state: 'limited', detail: 'Static JSX text and literal classes are supported. Prop-driven labels, repeated elements and dynamic expressions are checked individually and may require source changes.' });
-  return { framework, nextVersion, tailwindVersion, router, sourceMapping, checks };
+  const editingBeta = ['Vite', 'Remix', 'Astro'].includes(framework) || framework === 'Next.js' && (router === 'pages' || router === 'mixed');
+  return { framework, editingBeta, nextVersion, tailwindVersion, router, sourceMapping, checks };
 }
