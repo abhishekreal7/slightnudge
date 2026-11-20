@@ -9,6 +9,7 @@ import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from
 import { EditorSurface, type EditorMode } from './EditorSurface';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
 import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
+import { admitGesture, readGestureLayout, type CommitGesture } from '@/lib/editor/geometry/gesture-admission';
 import { EditorSectionBoundary } from './EditorSectionBoundary';
 import { useWindowDock } from '@/components/slightnudge/useWindowDock';
 import { ChangeHistory } from '@/components/slightnudge/ChangeHistory';
@@ -815,6 +816,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     return () => clearTimeout(timer);
   }, [saveFeedback]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [gestureHandoff, setGestureHandoff] = useState<{ reason: string; prompt: string } | null>(null);
+  useEffect(() => { setGestureHandoff(null); }, [selectedLayer]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = (msg: string) => {
@@ -1493,6 +1496,37 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       const activeKey = layerKeyOverride || selectedLayer;
       if (!activeKey) return;
       const renderedElement = latestElementsRef.current[activeKey] || elements[activeKey] || activeElement;
+      const selection = sourceSelections.current[activeKey];
+      const doc = sourceCanvas.current?.getDocument?.();
+      const target = findSourceElementInDocument(doc, selection);
+      let commitGesture: CommitGesture | undefined;
+      if (kind === 'move' && typeof payload.x === 'number' && typeof payload.y === 'number') {
+        const base = readTranslation(renderedElement.classes);
+        commitGesture = { kind: 'move', x: payload.x - base.x, y: payload.y - base.y };
+      } else if (kind === 'reorder' && typeof payload.targetIndex === 'number') {
+        commitGesture = { kind: 'reorder', index: payload.targetIndex };
+      } else if (kind === 'reparent') {
+        const destination = sourceLayers.find(layer => layer.path === payload.destination?.path && layer.line === payload.destination?.line && layer.column === payload.destination?.column);
+        const element = findSourceElementInDocument(doc, destination);
+        commitGesture = { kind: 'reparent', destination: target && element && target !== element && !target.contains(element) ? element : undefined };
+      } else if (kind === 'style' && typeof payload.gestureWidth === 'number') {
+        commitGesture = { kind: 'resize', width: payload.gestureWidth, startWidth: payload.gestureStartWidth };
+      }
+      if (commitGesture) {
+        const layout = target && readGestureLayout(target, commitGesture);
+        const decision = layout && admitGesture(layout, commitGesture);
+        if (!decision?.ok) {
+          const description = renderedElement.name || renderedElement.tag;
+          const wanted = commitGesture.kind === 'move' ? 'move by ' + commitGesture.x + ' pixels horizontally and ' + commitGesture.y + ' pixels vertically'
+            : commitGesture.kind === 'resize' ? 'resize to ' + commitGesture.width + ' pixels wide'
+            : commitGesture.kind === 'reorder' ? 'reorder to sibling position ' + (commitGesture.index + 1)
+            : 'move into the container at ' + String(payload.destination?.path || '') + ':' + String(payload.destination?.line || '');
+          setGestureHandoff({ reason: decision?.reason || 'The source layout could not be verified. Nothing was changed.',
+            prompt: 'In ' + renderedElement.filePath + ':' + renderedElement.line + ', ' + wanted + ' for ' + description + ' (' + renderedElement.tag + ') in the ' + (layout?.parent.display || selection?.computed.parentDisplay || 'unverified') + ' container. Preserve unrelated elements and states.' });
+          return false;
+        }
+        setGestureHandoff(null);
+      }
       const owner = kind==='component' ? payload.owner as import('@/lib/slightnudge/component-ownership').ComponentOwner|undefined : undefined;
       let targetElem = owner ? {...renderedElement,filePath:owner.filePath,line:owner.line,column:owner.column,tag:owner.tagName,id:''} : renderedElement;
       const fileHead = draftHeads(reviewRef.current)[targetElem.filePath];
@@ -1642,7 +1676,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
       }
     },
-    [activeBreakpoint, activeVariant, activeElement, elements, selectedLayer, childOrder, repositoryId, usesDrafts, responsiveScopes, definitionStyleKey]
+    [activeBreakpoint, activeVariant, activeElement, elements, selectedLayer, childOrder, repositoryId, usesDrafts, responsiveScopes, definitionStyleKey, sourceLayers]
   );
   const triggerBackendPreviewRef = useRef(triggerBackendPreview);
   triggerBackendPreviewRef.current = triggerBackendPreview;
@@ -2043,7 +2077,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             async () => {
               const ok = await triggerBackendPreviewRef.current(
                 'style',
-                { property: 'maxWidth', value: token },
+                { property: 'maxWidth', value: token, gestureWidth: gesture.nextWidth, gestureStartWidth: gesture.startWidth },
                 gesture.key,
                 undefined,
                 true,
@@ -2271,7 +2305,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     enqueueFileOperation(
       targetElem.filePath,
       async () => {
-        return triggerBackendPreview('style', { property: 'maxWidth', value: next.token }, key, undefined, true);
+        return triggerBackendPreview('style', { property: 'maxWidth', value: next.token, gestureWidth: nextWidth, gestureStartWidth: current }, key, undefined, true);
       },
       {
         onRollback: () => {
@@ -3463,6 +3497,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   role="slider"
                   aria-label={h.label}
                   title={h.title}
+                  data-resizing={isResizing && resizeHandle === h.dir}
                   aria-valuemin={0}
                   aria-valuemax={Math.max(2048, Math.round(Math.max(currentW, currentH)))}
                   aria-valuenow={Math.round(h.dir === 's' || h.dir === 'n' ? currentH : liveWidth ?? currentW)}
@@ -3602,6 +3637,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         <div style={{ display: 'contents' }} inert={recoveryBooting || Boolean(restoredOperation) || Boolean(recoveryError)}>
         
         {/* Toast Notification */}
+        {gestureHandoff && <div role="status" className="fixed top-16 left-1/2 -translate-x-1/2 z-[115] rounded-lg border bg-white p-3 text-slate-800 shadow-lg">
+          <p>{gestureHandoff.reason}</p>
+          <button type="button" className="underline mr-4" onClick={() => {
+            void navigator.clipboard.writeText(gestureHandoff.prompt).then(() => showToast('Prompt copied.')).catch(() => showToast('Could not copy the prompt.'));
+          }}>Copy prompt for your AI tool</button>
+          <button type="button" className="underline" onClick={() => setGestureHandoff(null)}>Dismiss</button>
+        </div>}
         {toastMessage && (
           <div role="status" aria-label="Editor notice" className="fixed top-4 left-1/2 -translate-x-1/2 z-[115] bg-[#14221c]/95 backdrop-blur-md text-slate-50 text-xs font-medium px-4 py-2 rounded-full shadow-2xl flex items-center space-x-2 border border-white/10 animate-fade-in">
             <span>{toastMessage}</span>
