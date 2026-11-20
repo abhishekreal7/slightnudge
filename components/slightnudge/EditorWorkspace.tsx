@@ -4100,12 +4100,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 <ArrowUpDown size={12} style={{ transform: 'rotate(90deg)' }} />
                                 <span>Resize</span><span className={reviewStyles.resizeValue}>{liveWidth || elementDimensions[selectedLayer]?.w || 0}px</span>
                               </button>
-                              <select aria-label="Maximum width" disabled={isResizing || busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                                value={scopeTokens(activeElement.classes).find(token => token.startsWith('max-w-')) || ''}
-                                onChange={event => { const value = event.target.value; const key = selectedLayer; void triggerBackendPreview('style', { property: 'maxWidth', value }, key, () => setElements(previous => ({ ...previous, [key]: { ...previous[key], maxWidth: value } }))); }}>
-                                <option value="" disabled>Set max width</option>
-                                {['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl'].map(size => <option key={size} value={`max-w-${size}`}>Max {size}</option>)}
-                              </select>
                             </div>}
                           </div>
                         )}
