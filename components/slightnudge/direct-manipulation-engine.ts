@@ -611,7 +611,7 @@ export function computeZoomAnchorScroll(params: {
   anchor: { x: number; y: number; worldX: number; worldY: number };
 } {
   const minScale = params.minScale ?? 0.1;
-  const maxScale = params.maxScale ?? 2;
+  const maxScale = params.maxScale ?? 4;
   const nextScale = Math.max(
     minScale,
     Math.min(maxScale, roundValue(params.currentScale * params.scaleMultiplier, 'nearest', 0.01))

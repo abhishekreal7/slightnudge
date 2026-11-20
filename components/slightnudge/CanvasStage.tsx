@@ -59,7 +59,7 @@ export function CanvasStage({ width, zoom, reset, pan, disabled, onZoom, childre
           currentScale: current.scale,
           scaleMultiplier: Math.exp(-dy * .003),
           minScale: .1,
-          maxScale: 2,
+          maxScale: 4,
         });
         anchor.current = zoomStep.anchor;
         current.onZoom(zoomStep.nextScale);

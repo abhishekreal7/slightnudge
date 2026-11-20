@@ -588,8 +588,8 @@
   justify-content: center;
   width: calc(22px / var(--canvas-zoom, 1));
   height: calc(22px / var(--canvas-zoom, 1));
-  min-width: 20px;
-  min-height: 20px;
+  min-width: calc(16px / var(--canvas-zoom, 1));
+  min-height: calc(16px / var(--canvas-zoom, 1));
   transform: translate(-50%, -50%);
   transform-origin: center center;
 }
@@ -713,8 +713,8 @@
 .handleHitArea {
   width: calc(22px / var(--canvas-zoom, 1));
   height: calc(22px / var(--canvas-zoom, 1));
-  min-width: 20px;
-  min-height: 20px;
+  min-width: calc(16px / var(--canvas-zoom, 1));
+  min-height: calc(16px / var(--canvas-zoom, 1));
   pointer-events: auto;
 }
 
@@ -765,8 +765,8 @@
   justify-content: center;
   width: calc(22px / var(--canvas-zoom, 1));
   height: calc(22px / var(--canvas-zoom, 1));
-  min-width: 20px;
-  min-height: 20px;
+  min-width: calc(16px / var(--canvas-zoom, 1));
+  min-height: calc(16px / var(--canvas-zoom, 1));
   transform: translate(-50%, -50%);
   cursor: crosshair;
 }

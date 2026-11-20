@@ -3813,7 +3813,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               {unified && <div className={reviewStyles.unifiedViewTools}>
                 <label><select aria-label="Editor view" value={view} disabled={busy || isApplying || isInlineEditing || isResizing || Boolean(liveMove)} onChange={event=>changeView(event.target.value as EditorView)}><option value="full">Full page</option><option value="fit">Fit canvas</option></select></label>
                 {view === 'fit' && <select aria-label="Canvas zoom" title="Fit starts with automatic scaling; zoom can also be adjusted manually." value={canvasZoom} disabled={busy || isApplying || isInlineEditing || isResizing || Boolean(liveMove)} onChange={event => setCanvasZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}>
-                  <option value="fit">Fit page</option>{[.1,.25,.5,.75,1,1.5,2].map(value=><option key={value} value={value}>{Math.round(value*100)}%</option>)}{typeof canvasZoom==='number'&&![.1,.25,.5,.75,1,1.5,2].includes(canvasZoom)&&<option value={canvasZoom}>{Math.round(canvasZoom*100)}%</option>}
+                  <option value="fit">Fit page</option>{[.1,.25,.5,.75,1,1.5,2,3,4].map(value=><option key={value} value={value}>{Math.round(value*100)}%</option>)}{typeof canvasZoom==='number'&&![.1,.25,.5,.75,1,1.5,2,3,4].includes(canvasZoom)&&<option value={canvasZoom}>{Math.round(canvasZoom*100)}%</option>}
                 </select>}
                 <button
                   type="button"
@@ -3904,8 +3904,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               <button type="button" aria-label="Pan canvas" title="Pan canvas · drag to move the view" aria-pressed={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onClick={() => setCanvasPan(value => !value)}><Hand size={16}/></button>
               <select aria-label="Canvas zoom" value={canvasZoom} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onChange={event => setCanvasZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}>
                 <option value="fit">Fit page</option>
-                {[.1,.25,.5,.75,1,1.5,2].map(value => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
-                {typeof canvasZoom === 'number' && ![.1,.25,.5,.75,1,1.5,2].includes(canvasZoom) && <option value={canvasZoom}>{Math.round(canvasZoom * 100)}%</option>}
+                {[.1,.25,.5,.75,1,1.5,2,3,4].map(value => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
+                {typeof canvasZoom === 'number' && ![.1,.25,.5,.75,1,1.5,2,3,4].includes(canvasZoom) && <option value={canvasZoom}>{Math.round(canvasZoom * 100)}%</option>}
               </select>
               <button type="button" aria-label="Fit page to canvas" title="Fit page to canvas" disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onClick={() => { setCanvasZoom('fit'); setCanvasReset(value => value + 1); }}><Scan size={15}/></button>
               <button
