@@ -39,9 +39,10 @@ try {
   const getControl = () => page.getByRole('combobox', { name: 'Constraint maximum width', exact: true });
   const scope = page.getByRole('combobox', { name: 'Responsive edit scope' });
   const fixture = join(workspace.root,'fixtures/1-plain-static.tsx');
-  const original = readFileSync(fixture,'utf8');
+  let expectedSource = readFileSync(fixture,'utf8');
   for (const edit of [{ scope: '', utility: 'max-w-md', pixels: '448px' }, { scope:'md', utility:'max-w-xl', pixels:'576px' }]) {
-    await scopedElement.click();
+    await scopedElement.dispatchEvent('click');
+    await page.locator('[data-source-key$="#features"]').waitFor();
     await scope.selectOption(edit.scope);
     const control = getControl();
     if (!await control.isVisible()) {
@@ -62,11 +63,10 @@ try {
     await page.reload({ waitUntil:'domcontentloaded' });
     await wait();
     const effective = edit.scope ? edit.scope + ':' + edit.utility : edit.utility;
-    assert.ok((readFileSync(fixture,'utf8').match(/<section[^>]+id="features"[^>]*>/)?.[0] || '').split(/[\s"]/).includes(effective));
+    expectedSource = expectedSource.replace(/className="sn-playground-trust[^"]*"/, source => source.slice(0,-1) + ' ' + effective + '"');
+    assert.equal(readFileSync(fixture,'utf8'), expectedSource);
     assert.equal(await scopedElement.evaluate(element => getComputedStyle(element).maxWidth), edit.pixels);
   }
-  const savedText = readFileSync(fixture,'utf8');
-  assert.notEqual(savedText,original);
   console.log('PASS base and responsive maximum width persisted through reload');
   }
 } catch (error) {

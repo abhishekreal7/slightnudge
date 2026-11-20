@@ -357,10 +357,29 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
           return affected.find((name, index) => index === 0 ? !equivalent(actual) : computed.getPropertyValue(cssName(name)) !== expectedValues[index]);
         };
         while (mismatch() && performance.now() < deadline && element.isConnected) { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); actual = getComputedStyle(element)[property as any]; }
-        const blockedProperty = mismatch() || (!message.css && actual === previousValue ? property : undefined);
+        let blockedProperty = mismatch();
+        if (blockedProperty && !property.startsWith('transition') && element.getAnimations().some(animation =>
+          animation instanceof CSSTransition && affected.some(name => cssName(name) === animation.transitionProperty)
+        )) {
+          // Verify the final cascade when a running transition has not reached
+          // its endpoint. Restore the authored inline style before publishing.
+          const inline = element.getAttribute('style');
+          try {
+            element.style.setProperty('transition-property', 'none', 'important');
+            actual = getComputedStyle(element).getPropertyValue(cssName(property));
+            blockedProperty = mismatch();
+          } finally {
+            if (inline === null) element.removeAttribute('style'); else element.setAttribute('style', inline);
+          }
+        }
+        blockedProperty ||= !message.css && actual === previousValue ? property : undefined;
         if (blockedProperty) {
           const label = cssName(blockedProperty).replaceAll('-', ' ');
           throw new Error(`Another rule in the project overrides ${label}, or the utility is unavailable. The source was not changed.`);
+        }
+        if (property === 'maxWidth' && typeof message.gestureTargetWidth === 'number' &&
+          Math.abs(element.getBoundingClientRect().width - message.gestureTargetWidth) > 1) {
+          throw new Error('This layout cannot reach the intended width using its maximum width. No source was changed.');
         }
         value.checks.add(property); if (property === 'fontSize') value.checks.add('lineHeight');
       } else {

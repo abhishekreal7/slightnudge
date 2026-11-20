@@ -19,6 +19,7 @@ try {
     ['important', '.project{font-weight:500!important}', '', false],
     ['inline', '', 'font-weight:500', false],
     ['valid', '', '', true],
+    ['valid slow transition', 'h1{transition:font-weight 5s}', '', true],
   ] as const) {
     context = rules; inline = style;
     await page.goto(origin);

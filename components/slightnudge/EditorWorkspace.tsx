@@ -1501,21 +1501,26 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       } else if (kind === 'style' && typeof payload.gestureWidth === 'number') {
         commitGesture = { kind: 'resize', width: payload.gestureWidth, startWidth: payload.gestureStartWidth };
       }
+      let gesturePrompt = '';
       if (commitGesture) {
         const layout = target && readGestureLayout(target, commitGesture);
         const decision = layout && admitGesture(layout, commitGesture);
+        const description = renderedElement.name || renderedElement.tag;
+        const wanted = commitGesture.kind === 'move' ? 'move by ' + commitGesture.x + ' pixels horizontally and ' + commitGesture.y + ' pixels vertically'
+          : commitGesture.kind === 'resize' ? 'resize to ' + commitGesture.width + ' pixels wide'
+          : commitGesture.kind === 'reorder' ? 'reorder to sibling position ' + (commitGesture.index + 1)
+          : 'move into the container at ' + String(payload.destination?.path || '') + ':' + String(payload.destination?.line || '');
+        gesturePrompt = 'In ' + renderedElement.filePath + ':' + renderedElement.line + ', ' + wanted + ' for ' + description + ' (' + renderedElement.tag + ') in the ' + (layout?.parent.display || selection?.computed.parentDisplay || 'unverified') + ' container. Preserve unrelated elements and states.';
         if (!decision?.ok) {
-          const description = renderedElement.name || renderedElement.tag;
-          const wanted = commitGesture.kind === 'move' ? 'move by ' + commitGesture.x + ' pixels horizontally and ' + commitGesture.y + ' pixels vertically'
-            : commitGesture.kind === 'resize' ? 'resize to ' + commitGesture.width + ' pixels wide'
-            : commitGesture.kind === 'reorder' ? 'reorder to sibling position ' + (commitGesture.index + 1)
-            : 'move into the container at ' + String(payload.destination?.path || '') + ':' + String(payload.destination?.line || '');
-          setGestureHandoff({ reason: decision?.reason || 'The source layout could not be verified. Nothing was changed.',
-            prompt: 'In ' + renderedElement.filePath + ':' + renderedElement.line + ', ' + wanted + ' for ' + description + ' (' + renderedElement.tag + ') in the ' + (layout?.parent.display || selection?.computed.parentDisplay || 'unverified') + ' container. Preserve unrelated elements and states.' });
+          setGestureHandoff({ reason: decision?.reason || 'The source layout could not be verified. Nothing was changed.', prompt: gesturePrompt });
           return false;
         }
         setGestureHandoff(null);
       }
+      const refusePreview = (reason: string) => {
+        if (gesturePrompt) setGestureHandoff({ reason, prompt: gesturePrompt });
+        else showToast(reason);
+      };
       const owner = kind==='component' ? payload.owner as import('@/lib/slightnudge/component-ownership').ComponentOwner|undefined : undefined;
       let targetElem = owner ? {...renderedElement,filePath:owner.filePath,line:owner.line,column:owner.column,tag:owner.tagName,id:''} : renderedElement;
       const fileHead = draftHeads(reviewRef.current)[targetElem.filePath];
@@ -1596,7 +1601,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               kind, property: kind === 'nudge' ? (payload.direction === 'left' || payload.direction === 'right' ? 'marginLeft' : 'marginTop') : payload.property,
               utility: kind === 'nudge' || kind === 'style' ? result.newValue || payload.value : payload.value,
               value: kind === 'text' ? payload.value : result.newClassName,
-              x: payload.x, y: payload.y, css: usesDrafts && result.renderPatches ? composedPatches.map(patch => patch.css || '').join('\n') : result.css,
+              x: payload.x, y: payload.y, gestureTargetWidth: payload.gestureTargetWidth, css: usesDrafts && result.renderPatches ? composedPatches.map(patch => patch.css || '').join('\n') : result.css,
               probeCss: result.css,
               replaceCss: usesDrafts && Boolean(result.renderPatches),
               responsiveMedia: result.responsiveMedia,
@@ -1649,10 +1654,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           setReview(usesDrafts ? composeDraft(reviewRef.current, targetElem.filePath, nextHead) : nextHead);
           return true;
         } else {
-          showToast(`⚠️ ${result.refusalReason || result.error || 'Edit refused'}`);
+          refusePreview(result.refusalReason || result.error || 'Edit refused.');
         }
-      } catch (err: any) {
-        showToast(`⚠️ ${err?.message || 'Could not prepare preview'}`);
+      } catch (err) {
+        refusePreview(err instanceof Error ? err.message : 'Could not prepare preview.');
       } finally {
         if (!background) {
           setBusy(false);
@@ -2066,7 +2071,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             async () => {
               const ok = await triggerBackendPreviewRef.current(
                 'style',
-                { property: 'maxWidth', value: token, gestureWidth: gesture.nextWidth, gestureStartWidth: gesture.startWidth },
+                { property: 'maxWidth', value: token, gestureWidth: gesture.nextWidth, gestureTargetWidth: snapped.width, gestureStartWidth: gesture.startWidth },
                 gesture.key,
                 undefined,
                 true,
@@ -2291,7 +2296,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     enqueueFileOperation(
       targetElem.filePath,
       async () => {
-        return triggerBackendPreview('style', { property: 'maxWidth', value: next.token, gestureWidth: nextWidth, gestureStartWidth: current }, key, undefined, true);
+        return triggerBackendPreview('style', { property: 'maxWidth', value: next.token, gestureWidth: nextWidth, gestureTargetWidth: next.width, gestureStartWidth: current }, key, undefined, true);
       },
       {
         onRollback: () => {
