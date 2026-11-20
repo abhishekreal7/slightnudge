@@ -15,13 +15,15 @@ async function ready(page: Page, timeout = 45_000) {
   await page.locator('[aria-label="Visual editing workspace"][aria-busy="false"]').waitFor({ timeout });
 }
 
-const workspace = await startFidelityServer();
+const production = process.argv.includes('--production');
+const commands = production ? ['select', 'edit', 'save', 'reload', 'undo'] as const : prefix;
+const workspace = await startFidelityServer(production);
 let browser: Browser | undefined;
 try {
   browser = await chromium.launch();
   const fixture = join(workspace.root, 'fixtures/1-plain-static.tsx');
   const original = readFileSync(fixture);
-  for (const view of ['full', 'fit']) {
+  for (const view of production ? ['full'] : ['full', 'fit']) {
     for (let trial = 1; trial <= 3; trial++) {
       const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, serviceWorkers: 'block' });
       await context.route('**/*', route => new URL(route.request().url()).origin === workspace.url ? route.continue() : route.abort());
@@ -39,7 +41,7 @@ try {
         await page.goto(`${workspace.url}/editor?view=${view}`, { waitUntil: 'domcontentloaded' });
         await ready(page);
         let saved = false;
-        for (const [index, command] of prefix.entries()) {
+        for (const [index, command] of commands.entries()) {
           const before = readFileSync(fixture);
           try {
             switch (command) {
@@ -80,6 +82,7 @@ try {
               }
             }
             await ready(page, 45_000);
+            if (production && command === 'reload') await frame.locator('#target.text-4xl').waitFor({ timeout: 10_000 });
             const after = readFileSync(fixture);
             if (command !== 'save' && command !== 'undo') assert.deepEqual(after, before);
             if (!saved) assert.deepEqual(after, original);

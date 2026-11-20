@@ -3,30 +3,22 @@ import { Project, SyntaxKind, ts } from 'ts-morph';
 
 const project = new Project({ skipAddingFilesFromTsConfig: true });
 const source = project.addSourceFileAtPath('components/slightnudge/EditorWorkspace.tsx');
-const effect = source.getDescendantsOfKind(SyntaxKind.CallExpression).find(call =>
-  call.getExpression().getText() === 'useEffect' &&
-  call.getText().includes('setElementDimensions(')
-);
-assert.ok(effect, 'actual measurement effect must be present');
-
+assert.equal(source.getDescendantsOfKind(SyntaxKind.CallExpression).some(call =>
+  call.getExpression().getText() === 'useEffect' && call.getText().includes('setElementDimensions(')
+), false, 'recovery must not trigger a render-driven measurement effect');
+const callback = source.getDescendantsOfKind(SyntaxKind.VariableDeclaration).find(declaration => declaration.getName() === 'recordSourceDimensions');
+assert.ok(callback, 'source bridge must provide dimensions');
 type Dimensions = Record<string, { w: number; h: number }>;
 const state = { heading: { w: 160, h: 48 }, paragraph: { w: 250, h: 24 } };
 let current: Dimensions = state;
-const measure = new Function('useEffect', 'elementRefs', 'setElementDimensions', 'selectedLayer', 'elements', 'childOrder', ts.transpileModule(effect.getText(), {}).outputText);
-const refs = { current: { heading: { offsetWidth: 160.1, offsetHeight: 48 } } };
-const run = () => measure((callback: () => void) => callback(), refs, (update: (previous: Dimensions) => Dimensions) => {
-  current = update(current);
-}, 'heading', {}, []);
-
-run();
-assert.strictEqual(current, state, 'same dimensions must not schedule another render on draft recovery');
-refs.current.heading.offsetWidth = 180;
-run();
+const evaluate = new Function('setElementDimensions', ts.transpileModule('const ' + callback.getText() + '; return recordSourceDimensions;', {}).outputText);
+const record: (key: string, rect: { width: number; height: number }) => void = evaluate((update: (previous: Dimensions) => Dimensions) => { current = update(current); });
+record('heading', { width: 160.1, height: 48 });
+assert.strictEqual(current, state);
+record('heading', { width: 180, height: 48 });
 assert.deepEqual(current, { heading: { w: 180, h: 48 }, paragraph: state.paragraph });
 assert.strictEqual(current.paragraph, state.paragraph);
 const changed = current;
-run();
+record('heading', { width: 180, height: 48 });
 assert.strictEqual(current, changed);
-console.log('PASS geometry measurement only updates state when the observed dimensions change');
-
-
+console.log('PASS dimensions come from source events and repeated values preserve the state reference');

@@ -966,8 +966,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const meaningful = valid.filter(layer => /^(main|section|nav|header|footer|article|aside|h[1-6]|p|a|button|input|img|form)$/.test(layer.tagName) || layer.className.includes('sn-playground-content') || layer.key === selectedLayer);
     setElements(previous => ({ ...previous, ...Object.fromEntries(meaningful.map(layer => [layer.key, { ...elementFromSource(layer), ...(inlineSessionRef.current === layer.key && previous[layer.key] ? { text: previous[layer.key].text } : {}) }])) }));
   };
+  const recordSourceDimensions = (key: string, rect: SourceSelection['rect']) => {
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    setElementDimensions(previous =>
+      previous[key]?.w === w && previous[key]?.h === h ? previous : { ...previous, [key]: { w, h } }
+    );
+  };
   const receiveSourceSelection = (selection: SourceSelection) => {
     const key = sourceKey(selection); sourceSelections.current[key] = selection;
+    recordSourceDimensions(key, selection.rect);
     setElements(previous => ({ ...previous, [key]: elementFromSource(selection) }));
     if (operationRef.current || draftReplayPromise.current) { if (usesDrafts) queuedSelectionRef.current = key; return; }
     if (blocksReview() || undoRecoveryRef.current) return;
@@ -976,7 +984,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const receiveSourceGeometry = (selection: SourceSelection) => {
     const key = sourceKey(selection); sourceSelections.current[key] = selection;
     if (selectedLayer === key) sourceSelection.current = selection;
-    setElementDimensions(previous => ({ ...previous, [key]: { w: Math.round(selection.rect.width), h: Math.round(selection.rect.height) } }));
+    recordSourceDimensions(key, selection.rect);
     if (pendingOverlayResetKeyRef.current === key) {
       setOverlayResetTick(tick => tick + 1);
     }
@@ -1020,26 +1028,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       void sourceCanvas.current?.command('select', sourceSelections.current[key]).catch(() => setSelectedLayerState(null));
     }
   }, [busy, isApplying, repositoryId]);
-
-  // Keep dimensions up-to-date
-  useEffect(() => {
-    const nextDims: Record<string, { w: number; h: number }> = {};
-    for (const key of Object.keys(elementRefs.current)) {
-      const el = elementRefs.current[key];
-      if (el) {
-        nextDims[key] = {
-          w: Math.round(el.offsetWidth),
-          h: Math.round(el.offsetHeight),
-        };
-      }
-    }
-    setElementDimensions(previous => {
-      const changed = Object.entries(nextDims).filter(([key, size]) =>
-        previous[key]?.w !== size.w || previous[key]?.h !== size.h
-      );
-      return changed.length ? { ...previous, ...Object.fromEntries(changed) } : previous;
-    });
-  }, [selectedLayer, elements, childOrder]);
 
   useLayoutEffect(() => {
     if (!selectedLayer || liveMove || isResizing) return;
