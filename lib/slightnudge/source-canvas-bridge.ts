@@ -217,6 +217,16 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     const axes = style.translate.split(/\s+/).map(Number.parseFloat);
     return close(axes[0], x) && close(axes[1] || 0, y) && close(matrix.e, 0) && close(matrix.f, 0);
   };
+  const syncDraftCss = () => {
+    const css = [...cssRules].join('\n');
+    // Unlayered draft utilities must not win merely because the editor
+    // added their copy after the project's styles. Layered compiler output
+    // must keep the order already declared by the project.
+    if (/@layer\b/.test(css)) {
+      if (document.head.lastElementChild !== sheet) document.head.append(sheet);
+    } else if (document.head.firstElementChild !== sheet) document.head.prepend(sheet);
+    sheet.textContent = css;
+  };
   const applyCss = (css: unknown) => {
     if (typeof css !== 'string' || css.length >= 500000 || cssRules.has(css)) return;
     if (css.includes('/*slightnudge-theme*/')) {
@@ -231,7 +241,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       }
       css = [...compiled.cssRules].map(rule => rule.cssText).join('\n');
     }
-    if (!cssRules.has(css as string)) { cssRules.add(css as string); sheet.textContent = [...cssRules].join('\n'); }
+    if (!cssRules.has(css as string)) { cssRules.add(css as string); syncDraftCss(); }
   };
   const orderIntact = () => [...orders].every(([parent, value]) => parent.isConnected && parent.childNodes.length === value.expected.length && [...parent.childNodes].every((child, index) => child === value.expected[index]));
   const orderedChildren = (parent: HTMLElement, locations: any[]) => {
@@ -330,14 +340,28 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
         }
         if (property === 'gridTemplateColumns') { const style = getComputedStyle(element); probe.style.display = 'grid'; probe.style.boxSizing = 'content-box'; probe.style.width = `${element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)}px`; probe.style.columnGap = style.columnGap; }
         if (probeContainer) { probeContainer.append(probe); document.body.append(probeContainer); } else element.parentElement!.append(probe);
-        const expected = getComputedStyle(probe)[property as any]; probe.remove(); probeContainer?.remove(); probeSheet.remove();
+        const affected = message.property === 'padding' ? ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']
+          : property === 'fontSize' && /line-height\s*:/.test(probeSheet.textContent || '') ? ['fontSize', 'lineHeight'] : [property];
+        const cssName = (name: string) => name.replace(/[A-Z]/g, char => '-' + char.toLowerCase());
+        const probed = getComputedStyle(probe);
+        const expectedValues = affected.map(name => probed.getPropertyValue(cssName(name)));
+        const expected = expectedValues[0];
+        probe.remove(); probeContainer?.remove(); probeSheet.remove();
         const transition = getComputedStyle(element);
         const milliseconds = (values: string) => values.split(',').map(value => Number.parseFloat(value) * (value.trim().endsWith('ms') ? 1 : 1000));
         const deadline = performance.now() + Math.min(1500, Math.max(0, ...milliseconds(transition.transitionDuration)) + Math.max(0, ...milliseconds(transition.transitionDelay)) + 75);
         let actual = getComputedStyle(element)[property as any];
         const equivalent = (value: string) => { if (property === 'width' && /^\d+(?:\.\d+)?px$/.test(value) && /^\d+(?:\.\d+)?px$/.test(expected)) return Math.abs(parseFloat(value) - parseFloat(expected)) < .75; if (property !== 'gridTemplateColumns') return value === expected; const tracks = value.split(/\s+/), wanted = expected.split(/\s+/); return tracks.length === wanted.length && tracks.every((track, index) => /^\d+(?:\.\d+)?px$/.test(track) && Math.abs(parseFloat(track) - parseFloat(wanted[index])) < .75); };
-        while (!equivalent(actual) && performance.now() < deadline && element.isConnected) { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); actual = getComputedStyle(element)[property as any]; }
-        if (!equivalent(actual) || !message.css && actual === previousValue) { if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass); throw new Error('Project CSS overrides this utility, or the utility is unavailable. The source was not changed.'); }
+        const mismatch = () => {
+          const computed = getComputedStyle(element);
+          return affected.find((name, index) => index === 0 ? !equivalent(actual) : computed.getPropertyValue(cssName(name)) !== expectedValues[index]);
+        };
+        while (mismatch() && performance.now() < deadline && element.isConnected) { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); actual = getComputedStyle(element)[property as any]; }
+        const blockedProperty = mismatch() || (!message.css && actual === previousValue ? property : undefined);
+        if (blockedProperty) {
+          const label = cssName(blockedProperty).replaceAll('-', ' ');
+          throw new Error(`Another rule in the project overrides ${label}, or the utility is unavailable. The source was not changed.`);
+        }
         value.checks.add(property); if (property === 'fontSize') value.checks.add('lineHeight');
       } else {
         if (!positionMatches(element, message.x, message.y)) { if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass); throw new Error('This position could not be rendered by the project CSS.'); }
@@ -348,7 +372,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     if (message.kind === 'text') value.afterText = readText(element);
     return { beforeClass, beforeText };
     } catch (error) {
-      cssRules.clear(); for (const rule of previousRules) cssRules.add(rule); sheet.textContent = previousRules.join('\n');
+      cssRules.clear(); for (const rule of previousRules) cssRules.add(rule); syncDraftCss();
       if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass);
       throw error;
     }
