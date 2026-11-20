@@ -1022,7 +1022,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         };
       }
     }
-    setElementDimensions((prev) => ({ ...prev, ...nextDims }));
+    setElementDimensions(previous => {
+      const changed = Object.entries(nextDims).filter(([key, size]) =>
+        previous[key]?.w !== size.w || previous[key]?.h !== size.h
+      );
+      return changed.length ? { ...previous, ...Object.fromEntries(changed) } : previous;
+    });
   }, [selectedLayer, elements, childOrder]);
 
   useLayoutEffect(() => {
