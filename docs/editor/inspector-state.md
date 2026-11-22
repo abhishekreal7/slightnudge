@@ -11,9 +11,10 @@
 - Part A1: Pixel to token resolution, scale vs arbitrary values (`resolveProjectDimension`, `w-[193px]`, never `w-193`).
 - Part A2: Quantization grammar (`quantizeLength`, `isDimensionLength`: px integers, rem 0.25 steps, % 1 decimal).
 - Part A3: Identity token prevention (`translatedClasses` removes editor-added zero translations; `estimateTailwindClasses` avoids identity tokens).
+- Part A4: Draft model (`draft-view-model.ts`: carries element identity, net changes grouping, plain descriptions, net-zero cancellation, flags implausible moves > 500px and widths > 4000px).
 
 ## Next
-- Part A4: Draft model (element identity, net changes, plain descriptions, net-zero cancellation, review flags).
+- Part A5: Effective value and provenance resolution for every control.
 
 ## Resume Commands
 ```bash
