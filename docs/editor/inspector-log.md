@@ -4,3 +4,4 @@
 - Structured draft model to preserve element identity, collapse redundant edits into net changes with plain language descriptions, cancel net-zero changes, and flag implausible values.
 - Built effective value resolution resolving tokens and provenance across breakpoints, theme, and interaction states, with custom value detection.
 - Expanded AST nudger to support height, min/max height, all/per-side margins, per-side padding, opacity, blur, 9xl sizes and full weights; deferred 7 controls cleanly in inspector-roadmap.md; implemented WCAG contrast evaluation.
+- Integrated single resizable docked inspector with 10 strict sections, sticky context bar, de-duplicated properties, and grouped Review and Save panel replacing popovers.

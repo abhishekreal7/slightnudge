@@ -10,15 +10,15 @@ export function EditorHistoryControls({ historyDisabled, undoDisabled, redoDisab
   onHistory(): void; onUndo(): void; onRedo(): void;
 }) {
   return <div className={styles.historyTools} role="group" aria-label="Edit history">
-    <button type="button" aria-label="Change history" title="Change history" disabled={historyDisabled} onClick={onHistory}><History size={15} strokeWidth={1.7}/></button>
-    <button type="button" aria-label={undoLabel} title="Undo · Ctrl+Z" disabled={undoDisabled} onClick={onUndo}><Undo2 size={15} strokeWidth={1.7}/></button>
+    <button type="button" aria-label="Change history" title="Change history · Ctrl+H" disabled={historyDisabled} onClick={onHistory}><History size={15} strokeWidth={1.7}/></button>
+    <button type="button" aria-label={undoLabel} title={`${undoLabel} · Ctrl+Z`} disabled={undoDisabled} onClick={onUndo}><Undo2 size={15} strokeWidth={1.7}/></button>
     {showRedo && <button type="button" aria-label="Redo" title="Redo · Ctrl+Shift+Z" disabled={redoDisabled} onClick={onRedo}><Redo2 size={15} strokeWidth={1.7}/></button>}
   </div>;
 }
 
 export function EditorDraftStatus({ status }: { status: string }) {
   const idle = status === 'No pending changes';
-  return <span role="status" aria-label="Draft status" className={idle ? 'sr-only' : styles.canvasDraftStatus}>
+  return <span role="status" aria-label="Draft status" title="Kept in this browser tab until you save" className={idle ? 'sr-only' : styles.canvasDraftStatus}>
     {status}
   </span>;
 }

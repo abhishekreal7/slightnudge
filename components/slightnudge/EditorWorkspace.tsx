@@ -1,11 +1,13 @@
 'use client';
 import { readApiJson } from '@/lib/slightnudge/api-response';
 
+import { DockedInspector } from './DockedInspector';
+import type { DraftEntry } from '@/lib/slightnudge/draft-view-model';
 import { AppearanceControls } from './AppearanceControls';
 import { ConstraintControls } from './ConstraintControls';
 
 
-import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { EditorSurface, type EditorMode } from './EditorSurface';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
 import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
@@ -534,8 +536,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   }, [outlineDrag]);
   const [canvasReset, setCanvasReset] = useState(0);
   const [canvasPan, setCanvasPan] = useState(false);
-  const [inspectorWidth, setInspectorWidth] = useState(288);
+  const [inspectorWidth, setInspectorWidth] = useState(320);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [previewTheme, setPreviewTheme] = useState<'light' | 'dark'>('light');
   const [focusMode, setFocusMode] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
   const workspaceMenuRef = useRef<HTMLDetailsElement>(null);
@@ -554,19 +557,24 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   }, []);
   useEffect(() => {
     try {
+      const savedWidth = localStorage.getItem('slightnudge:inspector-width');
       const saved = JSON.parse(localStorage.getItem('slightnudge:workspace-layout') || 'null');
-      if (saved && Number.isFinite(saved.width)) setInspectorWidth(Math.min(360, Math.max(272, saved.width)));
+      const rawWidth = savedWidth ? Number(savedWidth) : saved && Number.isFinite(saved.width) ? saved.width : 320;
+      if (Number.isFinite(rawWidth)) setInspectorWidth(Math.min(480, Math.max(280, rawWidth)));
       if (saved?.collapsed === true) setInspectorCollapsed(true);
     } catch { /* Layout preferences are optional. */ }
     setLayoutReady(true);
   }, []);
   useEffect(() => {
-    if (layoutReady) try { localStorage.setItem('slightnudge:workspace-layout', JSON.stringify({ width: inspectorWidth, collapsed: inspectorCollapsed })); } catch { /* Editing works without storage. */ }
+    if (layoutReady) try {
+      localStorage.setItem('slightnudge:inspector-width', String(inspectorWidth));
+      localStorage.setItem('slightnudge:workspace-layout', JSON.stringify({ width: inspectorWidth, collapsed: inspectorCollapsed }));
+    } catch { /* Editing works without storage. */ }
   }, [layoutReady, inspectorWidth, inspectorCollapsed]);
   const inspectorResize = useRef<{ x: number; width: number } | null>(null);
   const resizeInspector = (clientX: number) => {
     const gesture = inspectorResize.current;
-    if (gesture) setInspectorWidth(Math.max(272, Math.min(360, gesture.width + gesture.x - clientX)));
+    if (gesture) setInspectorWidth(Math.max(280, Math.min(480, gesture.width + gesture.x - clientX)));
   };
   const sourceCanvas = useRef<SourceCanvasHandle>(null);
   const sourceSelection = useRef<SourceSelection | null>(null);
@@ -827,6 +835,77 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     toastTimer.current = setTimeout(() => setToastMessage(null), 3000);
   };
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+
+  const ancestors = useMemo(() => {
+    if (!selectedLayer) return [];
+    const list: { key: string; name: string; tag: string }[] = [];
+    let currKey: string | undefined = selectedLayer;
+    let depth = 0;
+    while (currKey && depth < 10) {
+      const layer = sourceLayers.find(l => l.key === currKey);
+      const parentKey: string | undefined = layer?.parentKey || sourceSelections.current[currKey]?.parentKey;
+      if (parentKey && parentKey !== currKey) {
+        const parentLayer = sourceLayers.find(l => l.key === parentKey);
+        const parentMeta = elements[parentKey];
+        list.unshift({
+          key: parentKey,
+          name: parentLayer?.name || parentMeta?.name || parentKey,
+          tag: parentLayer?.tagName || parentMeta?.tag || 'div',
+        });
+        currKey = parentKey;
+      } else {
+        break;
+      }
+      depth++;
+    }
+    return list;
+  }, [selectedLayer, sourceLayers, elements]);
+
+  const activeDraftEntries: DraftEntry[] = useMemo(() => {
+    if (draft && draft.frames && draft.cursor > 0) {
+      const entries: DraftEntry[] = [];
+      for (let i = 1; i <= draft.cursor; i++) {
+        const edit = draft.frames[i]?.edit;
+        if (!edit) continue;
+        const elem = edit.snapshot?.element || (edit.layerKey && elements[edit.layerKey]);
+        const prop = edit.summary?.split(':')[0]?.trim() || 'style';
+        entries.push({
+          id: edit.id || `draft-${i}`,
+          layerKey: edit.layerKey || '',
+          layerName: elem?.name || edit.layerKey || 'Element',
+          tagName: elem?.tag || 'div',
+          filePath: edit.filePath || '',
+          line: edit.line || 1,
+          propertyGroup: prop,
+          propertyName: prop,
+          beforeValue: edit.oldValue || '',
+          afterValue: edit.newValue || '',
+          beforeClasses: edit.oldValue || '',
+          afterClasses: edit.newValue || '',
+        });
+      }
+      if (entries.length > 0) return entries;
+    }
+    if (pendingEdit) {
+      const elem = pendingEdit.snapshot?.element || (pendingEdit.layerKey && elements[pendingEdit.layerKey]);
+      const prop = pendingEdit.summary?.split(':')[0]?.trim() || 'style';
+      return [{
+        id: pendingEdit.id,
+        layerKey: pendingEdit.layerKey || '',
+        layerName: elem?.name || pendingEdit.layerKey || 'Element',
+        tagName: elem?.tag || 'div',
+        filePath: pendingEdit.filePath || '',
+        line: pendingEdit.line || 1,
+        propertyGroup: prop,
+        propertyName: prop,
+        beforeValue: pendingEdit.oldValue || '',
+        afterValue: pendingEdit.newValue || '',
+        beforeClasses: pendingEdit.oldValue || '',
+        afterClasses: pendingEdit.newValue || '',
+      }];
+    }
+    return [];
+  }, [draft, pendingEdit, elements]);
 
   // Child layer ordering on artboard canvas (iOS style direct reordering)
   const [childOrder, setChildOrder] = useState<string[]>(['text', 'paragraph', 'button']);
@@ -3906,637 +3985,69 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               </button>
             </div>}
             {renderCanvasControls()}
-            <button type="button" className={reviewStyles.panelToggle} aria-label={inspectorCollapsed || focusMode ? 'Show design panel' : 'Hide design panel'} aria-expanded={!inspectorCollapsed && !focusMode} title={inspectorCollapsed || focusMode ? 'Show design panel' : 'Hide design panel'} onClick={() => { if (focusMode) { setFocusMode(false); setInspectorCollapsed(false); } else setInspectorCollapsed(value => !value); }}><Pencil size={14}/></button>
+            <button type="button" className={reviewStyles.panelToggle} aria-label={inspectorCollapsed || focusMode ? 'Show design panel' : 'Hide design panel'} aria-expanded={!inspectorCollapsed && !focusMode} title={inspectorCollapsed || focusMode ? 'Show design panel · Alt+I' : 'Hide design panel · Alt+I'} onClick={() => { if (focusMode) { setFocusMode(false); setInspectorCollapsed(false); } else setInspectorCollapsed(value => !value); }}><Pencil size={14}/></button>
             {(inspectorCollapsed || focusMode) && <div className={reviewStyles.collapsedActions}>{renderHistoryControls()}{renderDraftControls()}</div>}
           </div>}
         </div>
 
           {/* ======================================================== */}
-          {/* RIGHT INSPECTOR PANEL: SlightNudge Visual Editor         */}
+          {/* RIGHT INSPECTOR PANEL: SlightNudge Docked Inspector      */}
           {/* ======================================================== */}
-          <EditorSectionBoundary name="Design panel"><aside data-editor-panel="inspector" style={windowMode ? undefined : { width: inspectorWidth }} className="w-[288px] bg-white border-l border-[#E5E7EB] flex flex-col shrink-0 z-20 overflow-hidden shadow-xs">
-            {!windowMode && <div role="separator" aria-label="Resize design panel" aria-orientation="vertical" aria-valuemin={272} aria-valuemax={360} aria-valuenow={inspectorWidth} tabIndex={0} className={reviewStyles.inspectorDivider}
-              onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); inspectorResize.current = { x: event.clientX, width: inspectorWidth }; event.currentTarget.setPointerCapture(event.pointerId); }}
-              onPointerMove={event => resizeInspector(event.clientX)} onPointerUp={event => { if (!inspectorResize.current) return; resizeInspector(event.clientX); inspectorResize.current = null; event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => { inspectorResize.current = null; }} onLostPointerCapture={() => { inspectorResize.current = null; }}
-              onDoubleClick={() => setInspectorWidth(288)} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); setInspectorWidth(value => event.key === 'Home' ? 288 : Math.max(272, Math.min(360, value + (event.key === 'ArrowLeft' ? 8 : -8)))); } }} />}
-            {/* Visual Editor Header */}
-            <div className="h-12 px-3.5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0 bg-white">
-              <div className="flex items-center space-x-2">
-                <div className="w-5 h-5 rounded-md bg-[#EFF5F0] text-[#247253] border border-[#E1EBE4] flex items-center justify-center shrink-0">
-                  <MousePointer2 size={12} className="text-[#247253]" />
-                </div>
-                <div>
-                  <span className="font-semibold text-xs text-[#26342C] block leading-tight">Visual editor</span>
-                </div>
-                {selectedLayer && (
-                  <span className="text-[10px] font-mono text-slate-400 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200/60 truncate max-w-[85px]">
-                    &lt;{activeElement.tag.split('.')[0]}&gt;
-                  </span>
-                )}
-              </div>
-              {!windowMode && <button type="button" aria-label="Hide design panel" title="Hide design panel" onClick={() => setInspectorCollapsed(true)} className={reviewStyles.panelToggle}><ChevronRight size={14}/></button>}
-              {windowMode && <button type="button" aria-label="Close design panel" onClick={() => setWindowPanel(null)} className={reviewStyles.windowLaunch}><X size={14}/></button>}
-            </div>
-
-            {/* Inspector Content */}
-            {!restoredOperation && renderGroupProgress()}
-            {usesDrafts && draft && <div className={reviewStyles.draftSummary}>
-              <button type="button" aria-label={reviewOpen ? 'Hide changes' : 'Review changes'} onClick={() => { if (!selectedLayer && pendingEdit) setSelectedLayerState(pendingEdit.layerKey); setReviewOpen(value => !value); }} aria-expanded={reviewOpen}>{reviewOpen ? 'Hide changes' : 'Review changes'}<span>{draft.cursor}</span></button>
-              <button type="button" onClick={() => void discardPendingEdit()} disabled={busy || isApplying || Boolean(uncertainApplyId)}>Discard draft</button>
-              {reviewOpen && Object.keys(draftHeads(pendingEdit)).length > 1 && <ul aria-label="Change-set files" className={reviewStyles.changeSetFiles}>{Object.values(draftHeads(pendingEdit)).map(head => <li key={head.id}><Code2 size={12}/><span title={editPath(head)}>{editPath(head)}</span></li>)}</ul>}
-              {reviewOpen && <ol aria-label="Draft change history">{draft.frames.slice(1, draft.cursor + 1).map((frame, index) => <li key={index}>{frame.edit?.summary || 'Restored original value'}</li>)}</ol>}
-            </div>}
-            {!selectedLayer ? (
-              <div className={reviewStyles.emptyInspector}>
-                <MousePointer2 size={18} strokeWidth={1.5}/>
-                <strong>Select an element to edit</strong>
-                <p>Click the page or choose a layer.</p>
-              </div>
-            ) : (
-              /* SELECTED ELEMENT STATE (Clean SaaS Design Inspector) */
-              <div className="flex-1 flex flex-col overflow-hidden">
-                {selectedLayer && (activeElement.instance || !['svg', 'img', 'source'].includes(activeElement.tag)) && <ComponentProps key={`props:${selectedLayer}`} drafts={draftIds(pendingEdit)} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, instance:activeElement.instance, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} disabled={busy || isApplying || reviewBlocking || destinationMode || Boolean(activeBreakpoint || activeVariant) || (sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1) > 1} onChange={(property, value, owner) => triggerBackendPreview('component', { property, value, owner, ...(owner ? {definition:{filePath:activeElement.filePath,line:activeElement.line,column:activeElement.column,instance:activeElement.instance}} : {}) })}/>}
-                {selectedLayer && !activeElement.instance && activeElement.tag === 'svg' && <IconControls key={selectedLayer} selectionKey={selectedLayer} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: 'svg', repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('icon', { property, value })}/>}
-                {selectedLayer && !activeElement.instance && ['a', 'button'].includes(activeElement.tag) && <ActionControls key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('action', { property, value })}/>}
-                {activeElement.tag === 'img' && !activeElement.instance && selectedLayer && <ImageContent key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} repositoryId={repositoryId} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('image', { property, value })} />}
-                {activeElement.tag === 'img' && !activeElement.instance && <ImageFraming classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading} onChange={updateStyle} />}
-                {/* One source review, alongside the selected element's controls. */}
-                {pendingEdit && (!usesDrafts || reviewOpen || uncertainApplyId) && (
-                  <section className={reviewStyles.review} aria-label="Review source change" aria-busy={isApplying}>
-                    <div className={reviewStyles.heading}>
-                      <h2>{repositoryId ? 'Review change' : 'Draft changes'}</h2>
-                      <span className={reviewStyles.status}>{uncertainApplyId === pendingEdit.id ? 'Save status unconfirmed' : 'Not saved to source'}</span>
-                    </div>
-                    <p className={reviewStyles.summary}>{pendingEdit.summary}</p>
-                    <div className={reviewStyles.source}>
-                      <Code2 size={12} strokeWidth={1.5} aria-hidden="true" />
-                      <span title={`${pendingEdit.filePath}:${pendingEdit.line}`}>
-                        {pendingEdit.filePath}:{pendingEdit.line}
-                      </span>
-                    </div>
-                    <div className={reviewStyles.diff}>
-                      <div className={reviewStyles.diffRow}>
-                        <span>Before</span>
-                        <pre aria-label="Before change">{pendingEdit.oldValue || 'Empty value'}</pre>
-                      </div>
-                      <div className={reviewStyles.diffRow}>
-                        <span>After</span>
-                        <pre aria-label="After change">{pendingEdit.newValue || 'Empty value'}</pre>
-                      </div>
-                    </div>
-                    <div className={reviewStyles.actions}>
-                      <button type="button" onMouseDown={event => event.preventDefault()} onClick={requestSave} disabled={isApplying || busy} className={reviewStyles.apply}>
-                        <span>{isApplying ? (uncertainApplyId ? 'Checking…' : 'Saving…') : uncertainApplyId === pendingEdit.id ? 'Check save status' : repositoryId ? 'Apply to code' : 'Save changes'}</span>
-                      </button>
-                      <button type="button" onClick={discardPendingEdit} disabled={isApplying || uncertainApplyId === pendingEdit.id}>Discard</button>
-                    </div>
-                  </section>
-                )}
-
-                {/* Inspector tabs */}
-                <div className="flex border-b border-[#E5E7EB] px-3 shrink-0 bg-white sticky top-0 z-10">
-                  <button
-                    type="button"
-                    aria-pressed={activeTab === 'design'} onClick={() => setActiveTab('design')}
-                    className={`py-2 px-3 text-xs font-semibold relative transition cursor-pointer ${
-                      activeTab === 'design' ? 'text-[#2F342F]' : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    Design
-                    {activeTab === 'design' && (
-                      <span className="absolute bottom-0 left-2 right-2 h-[2px] bg-[#414A3E] rounded-full"></span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={activeTab === 'settings'} onClick={() => setActiveTab('settings')}
-                    className={`py-2 px-3 text-xs font-medium relative transition cursor-pointer ${
-                      activeTab === 'settings' ? 'text-[#2F342F]' : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    Source
-                    {activeTab === 'settings' && (
-                      <span className="absolute bottom-0 left-2 right-2 h-[2px] bg-[#414A3E] rounded-full"></span>
-                    )}
-                  </button>
-                </div>
-
-                {/* Inspector Content */}
-                <div className={`${reviewStyles.inspectorControls} flex-1 overflow-y-auto`}>
-                  {activeElement.instance && editingDefinitionStyles && <div className="border-b border-[#edf0ed] px-4 py-3 text-xs" role="note" aria-label="Definition style scope"><strong>Shared definition</strong><p className="mt-1 text-[#59675f]">Definition edits affect every use. Props above still change this instance.</p><button type="button" onClick={() => setDefinitionStyleKey(null)} className="mt-2 rounded border border-[#e6eae7] px-2 py-1">Return to instance controls</button></div>}
-                  {activeElement.instance && !editingDefinitionStyles ? (<div className="space-y-3 px-4 py-4 text-xs leading-relaxed text-[#59675f]"><p>Props above change this instance. Layout and typography belong to the shared definition.</p><button type="button" disabled={busy || isApplying || reviewBlocking || destinationMode || moveArmed || isResizing} onClick={() => void openDefinitionStyles()} className="rounded-md border border-[#e6eae7] bg-white px-3 py-2 font-medium text-[#3c4b41] disabled:opacity-50">Edit shared definition</button><p>Definition edits affect every use and must pass the source safety checks.</p></div>) : activeTab === 'design' ? (
-                    <div className="p-3.5 space-y-4 text-xs text-slate-700">
-
-                      <div className={reviewStyles.states}>
-                        <span className={reviewStyles.stateLabel}>State</span>
-                        <div className={reviewStyles.segments} role="group" aria-label="Element state">
-                          {[
-                            { id: '', label: 'Default' },
-                            { id: 'hover', label: 'Hover' },
-                            { id: 'focus-visible', label: 'Focus' },
-                            { id: 'active', label: 'Pressed' },
-                          ].map((variant) => (
-                            <button
-                              key={variant.id}
-                              type="button"
-                              disabled={Boolean(activeBreakpoint) && Boolean(variant.id)}
-                              onClick={() => {
-                                if (operationRef.current || blocksReview() || undoRecoveryRef.current) { showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice); return; }
-                                setActiveVariant(variant.id);
-                              }}
-                              aria-pressed={activeVariant === variant.id}
-                            >
-                              {variant.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <AppearanceControls key={selectedLayer} classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle}/>
-                      <ConstraintControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle}/>
-
-<section className={reviewStyles.interactions} aria-label="Transitions">
-                        <button type="button" className={reviewStyles.disclosure} aria-expanded={showInteractions} onClick={() => setShowInteractions(value => !value)}>
-                          {showInteractions ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                          <span>Transitions</span>
-                        </button>
-                        {showInteractions && (
-                        <div className={reviewStyles.controlRows}>
-                          {interactionControls.map(control => (
-                            <label key={control.property}>
-                              <span>{control.label}</span>
-                              <select
-                                aria-label={control.label}
-                                value={interactionValue(activeElement.classes, control.property, editScope)}
-                                disabled={busy || reviewBlocking}
-                                onChange={e => updateStyle(control.property, e.target.value)}
-                              >
-                                <option value="" disabled>{activeVariant ? 'Inherit default' : 'Not set in source'}</option>
-                                {control.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                              </select>
-                            </label>
-                          ))}
-                          <p>Changes apply to {activeVariant === 'focus-visible' ? 'keyboard focus' : activeVariant === 'active' ? 'the pressed state' : activeVariant || 'the default appearance'}. Your device’s reduced-motion preference is respected in this preview.</p>
-                        </div>
-                        )}
-                      </section>
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Layout                                      */}
-                      {/* ---------------------------------------------------- */}
-                      <div className="space-y-2">
-                        <button
-                          type="button"
-                          aria-expanded={openSections.layout} onClick={() => toggleSection('layout')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.layout ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Layout</span>
-                          </span>
-                        </button>
-
-{openSections.layout && <LayoutControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} disabled={busy || isApplying || reviewBlocking || destinationMode} scope={activeBreakpoint || activeVariant} onChange={updateStyle} />}
-                      </div>
-
-                      <hr className="border-[#F1F5F9]" />
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Size                                        */}
-                      {/* ---------------------------------------------------- */}
-                      <div className="space-y-2">
-                        <button
-                          type="button"
-                          aria-expanded={openSections.size} onClick={() => toggleSection('size')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.size ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Size</span>
-                          </span>
-                        </button>
-
-                        {openSections.size && (
-                          <div className="space-y-2.5 pt-0.5 text-xs">
-                            {/* Width */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Width</span>
-                              <div className="relative w-36">
-                                <select
-                                  aria-label="Width"
-                                  disabled={busy || isApplying || reviewBlocking || destinationMode}
-                                  value={activeElement.width}
-                                  onChange={(e) => updateStyle('width', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669] focus:ring-1 focus:ring-emerald-500/20"
-                                >
-                                  <option value="" disabled>Inherited / custom</option>
-                                  <option value="w-auto">Auto</option>
-                                  <option value="w-full">Full</option>
-                                  <option value="w-1/2">1/2</option>
-                                  <option value="w-fit">Fit</option>
-                                </select>
-                                <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            {!repositoryId && selectedLayer && <div className={reviewStyles.resizeBar}>
-                              <button type="button" aria-label="Drag to resize width" aria-pressed={isResizing}
-                                aria-describedby="selection-width-hint" aria-keyshortcuts="ArrowLeft ArrowRight Home End" onKeyDown={resizeWithKeyboard}
-                                disabled={busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                                onPointerDown={event => startResize('ne', event)}>
-                                <ArrowUpDown size={12} style={{ transform: 'rotate(90deg)' }} />
-                                <span>Resize</span><span className={reviewStyles.resizeValue}>{liveWidth || elementDimensions[selectedLayer]?.w || 0}px</span>
-                              </button>
-                            </div>}
-                          </div>
-                        )}
-                      </div>
-
-                      <hr className="border-[#F1F5F9]" />
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Spacing (The Box Model Diagram)             */}
-                      {/* ---------------------------------------------------- */}
-                      <div className="space-y-2">
-                        <button
-                          type="button"
-                          aria-expanded={openSections.spacing} onClick={() => toggleSection('spacing')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.spacing ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Spacing</span>
-                          </span>
-                        </button>
-
-                        {openSections.spacing && (
-                          <div className={reviewStyles.controlRows}>
-                            <label>
-                              <span>Padding</span>
-                              <select aria-label="Padding" disabled={busy || isApplying || reviewBlocking || destinationMode} value={scopeTokens(activeElement.classes).find(token => /^p-\d+$/.test(token)) || ''} onChange={e => updateStyle('padding', e.target.value)}>
-                                <option value="" disabled>Not set in source</option>
-                                {['p-0','p-1','p-2','p-3','p-4','p-6','p-8','p-10','p-12'].map(value => <option key={value} value={value}>{value.slice(2)} units</option>)}
-                              </select>
-                            </label>
-                            <p>Applies equally to all four sides.</p>
-                          </div>
-                        )}
-                      </div>
-
-                      <hr className="border-[#F1F5F9]" />
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Text                                        */}
-                      {/* ---------------------------------------------------- */}
-                      {activeElement.tag !== 'svg' && <div className="space-y-2">
-                        <button
-                          type="button"
-                          aria-expanded={openSections.text} onClick={() => toggleSection('text')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.text ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Text</span>
-                          </span>
-                        </button>
-
-                        {openSections.text && (
-                          <div className="space-y-2.5 pt-0.5 text-xs">
-                            {/* Typeface */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Typeface</span>
-                              <div className="relative w-36">
-                                <select
-                                  value={scopeTokens(activeElement.classes).find(token => ['font-sans','font-serif','font-mono'].includes(token)) || ''}
-                                  onChange={e => updateStyle('fontFamily', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  <option value="" disabled>Inherited</option>
-                                  <option value="font-sans">Project sans</option>
-                                  <option value="font-serif">Project serif</option>
-                                  <option value="font-mono">Project mono</option>
-                                </select>
-                                <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            {/* Weight - Protected: Needed by test/studio-restore.test.ts */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Weight</span>
-                              <div className="relative w-36">
-                                <select
-                                  value={scopeTokens(activeElement.classes).find(token => /^font-(normal|medium|semibold|bold|extrabold)$/.test(token)) || ''}
-                                  onChange={e => updateStyle('fontWeight', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  <option value="" disabled>Inherited</option>
-                                  <option value="font-normal">Regular</option>
-                                  <option value="font-medium">Medium</option>
-                                  <option value="font-semibold">Semibold</option>
-                                  <option value="font-bold">Bold</option>
-                                  <option value="font-extrabold">Extra bold</option>
-                                </select>
-                                <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            {/* Size */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Size</span>
-                              <div className="relative w-36">
-                                <select
-                                  value={scopeTokens(activeElement.classes).find(token => /^text-(xs|sm|base|lg|xl|[2-7]xl)$/.test(token)) || ''}
-                                  onChange={(e) => updateStyle('fontSize', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  <option value="" disabled>Inherited</option>
-                                  <option value="text-xs">Extra small</option>
-                                  <option value="text-sm">SM</option>
-                                  <option value="text-base">Base</option>
-                                  <option value="text-lg">LG</option>
-                                  <option value="text-xl">XL</option>
-                                  <option value="text-2xl">2XL</option>
-                                  <option value="text-3xl">3XL</option>
-                                  <option value="text-4xl">4XL</option>
-                                  <option value="text-5xl">5XL</option>
-                                  <option value="text-6xl">6XL</option>
-                                </select>
-                                <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            {/* Alignment */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Align</span>
-                              <div className="flex items-center space-x-1 w-36 bg-slate-50 p-0.5 rounded-md border border-slate-200">
-                                {[
-                                  { id: 'text-left', label: 'Left', icon: <AlignLeft size={12} /> },
-                                  { id: 'text-center', label: 'Center', icon: <AlignCenter size={12} /> },
-                                  { id: 'text-right', label: 'Right', icon: <AlignRight size={12} /> },
-                                ].map((al) => (
-                                  <button
-                                    key={al.id}
-                                    type="button"
-                                    onClick={() => updateStyle('textAlign', al.id)}
-                                    className={`flex-1 py-1 flex items-center justify-center rounded text-xs transition cursor-pointer ${
-                                      activeElement.classes.includes(al.id) || (al.id === 'text-left' && !activeElement.classes.includes('text-center') && !activeElement.classes.includes('text-right'))
-                                        ? 'bg-white text-emerald-700 shadow-2xs font-semibold'
-                                        : 'text-slate-400 hover:text-slate-700'
-                                    }`}
-                                    title={al.label}
-                                  >
-                                    {al.icon}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* Color */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Color</span>
-                              <select aria-label="Text color" value={scopeTokens(activeElement.classes).find(token => ['text-slate-900','text-slate-600','text-emerald-600','text-blue-600','text-rose-600','text-white','text-black'].includes(token)) || ''} onChange={e => updateStyle('textColor',e.target.value)} className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs">
-                                <option value="" disabled>Inherited / custom</option>
-                                <option value="text-slate-900">Charcoal</option><option value="text-slate-600">Gray</option>
-                                <option value="text-emerald-600">Green</option><option value="text-blue-600">Blue</option>
-                                <option value="text-rose-600">Rose</option><option value="text-white">White</option><option value="text-black">Black</option>
-                              </select>
-                            </div>
-
-                            {/* Content */}
-                            <div className="flex items-center justify-between">
-                              <span className={reviewStyles.propertyLabel}>Content</span>
-                              <input
-                                type="text"
-                                aria-label="Content"
-                                value={draftText}
-                                onChange={(e) => setDraftText(e.target.value)}
-                                onBlur={() => { if (draftText !== activeElement.text) updateText(draftText); }}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation();
-                                  if (e.key === 'Enter') e.currentTarget.blur();
-                                  if (e.key === 'Escape') setDraftText(activeElement.text || '');
-                                }}
-                                placeholder="Edit text content..."
-                                className="w-36 bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#059669]"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>}
-
-                      <hr className="border-[#F1F5F9]" />
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Background (Collapsible)                    */}
-                      {/* ---------------------------------------------------- */}
-                      <div>
-                        <button
-                          type="button"
-                          aria-expanded={openSections.background} onClick={() => toggleSection('background')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.background ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Background</span>
-                          </span>
-                        </button>
-                        {openSections.background && (
-                          <div className="pt-2 text-xs text-slate-500 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px]">Fill</span>
-                              <div className="relative w-36">
-                                <select
-                                  aria-label="Fill color" value={activeElement.bgFill}
-                                  onChange={(e) => updateStyle('backgroundColor', `bg-${e.target.value}`)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  {!['transparent', 'white', 'slate-50', 'slate-900', 'emerald-600', 'blue-600', 'rose-500'].includes(activeElement.bgFill) && <option value={activeElement.bgFill} disabled>Custom fill</option>}
-                                  <option value="transparent">Transparent</option>
-                                  <option value="white">White</option>
-                                  <option value="slate-50">Slate 50</option>
-                                  <option value="slate-900">Slate 900</option>
-                                  <option value="emerald-600">Emerald 600</option>
-                                  <option value="blue-600">Blue 600</option>
-                                  <option value="rose-500">Rose 500</option>
-                                </select>
-                                <ChevronDown size={11} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <hr className="border-[#F1F5F9]" />
-
-                      {/* ---------------------------------------------------- */}
-                      {/* Section: Borders (Collapsible)                       */}
-                      {/* ---------------------------------------------------- */}
-                      <div>
-                        <button
-                          type="button"
-                          aria-expanded={openSections.borders} onClick={() => toggleSection('borders')}
-                          className="w-full flex items-center justify-between text-left font-semibold text-xs text-slate-800 cursor-pointer select-none"
-                        >
-                          <span className="flex items-center space-x-1.5">
-                            {openSections.borders ? (
-                              <ChevronDown size={13} className="text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight size={13} className="text-slate-400 shrink-0" />
-                            )}
-                            <span>Borders</span>
-                          </span>
-                        </button>
-                        {openSections.borders && (
-                          <div className="pt-2 text-xs text-slate-500 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px]">Radius</span>
-                              <div className="relative w-36">
-                                <select
-                                  aria-label="Corner radius" value={activeElement.borderRadius || '__computed'}
-                                  onChange={(e) => updateStyle('borderRadius', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  {!activeElement.borderRadius && <option value="__computed" disabled>Custom · {activeElement.previewStyle?.borderRadius || 'inherited'}</option>}
-                                  <option value="rounded-none">Square</option>
-                                  <option value="rounded-sm">Small</option>
-                                  <option value="rounded-md">Medium</option>
-                                  <option value="rounded-lg">Large</option>
-                                  <option value="rounded-xl">Extra Large</option>
-                                  <option value="rounded-full">Pill</option>
-                                </select>
-                                <ChevronDown size={11} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px]">Width</span>
-                              <div className="relative w-36">
-                                <select
-                                  value={activeElement.classes.match(/\bborder(-[0248])?\b/)?.[0] || 'border-0'}
-                                  onChange={(e) => updateStyle('borderWidth', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  <option value="border-0">None (0px)</option>
-                                  <option value="border">Thin (1px)</option>
-                                  <option value="border-2">Medium (2px)</option>
-                                  <option value="border-4">Thick (4px)</option>
-                                </select>
-                                <ChevronDown size={11} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px]">Color</span>
-                              <div className="relative w-36">
-                                <select
-                                  value={activeElement.classes.match(/\bborder-(slate|emerald|blue|rose|transparent)-\d+\b|\bborder-(transparent|white|black)\b/)?.[0] || 'border-transparent'}
-                                  onChange={(e) => updateStyle('borderColor', e.target.value)}
-                                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                >
-                                  <option value="border-transparent">Transparent</option>
-                                  <option value="border-slate-200">Slate 200</option>
-                                  <option value="border-slate-900">Slate 900</option>
-                                  <option value="border-emerald-500">Emerald 500</option>
-                                </select>
-                                <ChevronDown size={11} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                    </div>
-                  ) : (
-                    /* SETTINGS TAB */
-                    <div className="p-3.5 space-y-3.5 text-xs text-slate-700">
-                      <div className="space-y-1">
-                        <div className="text-[11.5px] font-semibold text-slate-900">Element & Workspace Metadata</div>
-                        <div className="text-[10.5px] text-slate-500">Connected AST nudger and local source adapter.</div>
-                      </div>
-
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 font-mono text-[10.5px]">
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 font-sans">Tag / Name:</span>
-                          <span className="text-slate-900 font-semibold">{activeElement.tag}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 font-sans">Element ID:</span>
-                          <span className="text-slate-700 font-mono">{activeElement.id}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 font-sans">Source File:</span>
-                          <span className="text-slate-900 truncate max-w-[130px]">{activeElement.filePath}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 font-sans">Target Line:</span>
-                          <span className="text-emerald-700 font-bold">{activeElement.line}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 font-sans">AST Status:</span>
-                          <span className="text-emerald-600 font-semibold">Checked before preview</span>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 pt-1 text-[11px]">
-                        <div className="font-semibold text-slate-800">Element Tailwind Classes</div>
-                        <div className="p-2 rounded bg-slate-50 border border-slate-200 font-mono text-[10px] text-slate-600 break-all leading-relaxed">
-                          {activeElement.classes}
-                        </div>
-                      </div>
-
-                      <div className="pt-2">
-                        <Link
-                          href="/workspace"
-                          className="w-full flex items-center justify-center space-x-1.5 py-1.5 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition shadow-2xs"
-                        >
-                          <span>Switch Repository / Project</span>
-                          <ArrowUpRight size={12} />
-                        </Link>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Footer: Deselect action */}
-                <div className="h-10 px-3.5 border-t border-[#F1F5F9] bg-white flex items-center justify-between text-xs text-slate-500 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLayer(null)}
-                    className="flex items-center space-x-1.5 text-slate-600 hover:text-slate-900 font-medium px-1.5 py-1 rounded hover:bg-slate-50 transition cursor-pointer"
-                  >
-                    <RotateCcw size={13} />
-                    <span>Deselect</span>
-                  </button>
-                  <span className="text-[10px] text-slate-600 truncate max-w-[155px]" title="Edit freely. Save changes when ready.">
-                    {repositoryId ? 'Review before saving' : 'Ctrl+S to save changes'}
-                  </span>
-                </div>
-              </div>
+          <EditorSectionBoundary name="Design panel">
+            {!windowMode && (
+              <DockedInspector
+                activeElement={activeElement && selectedLayer ? {
+                  layerKey: selectedLayer,
+                  name: activeElement.name,
+                  tag: activeElement.tag,
+                  filePath: activeElement.filePath,
+                  line: activeElement.line,
+                  column: activeElement.column,
+                  classes: activeElement.classes,
+                  text: activeElement.text,
+                  id: activeElement.id,
+                  instance: activeElement.instance,
+                  parentDisplay: sourceSelections.current[selectedLayer]?.computed?.parentDisplay,
+                  previewStyle: activeElement.previewStyle,
+                } : null}
+                selectedLayer={selectedLayer}
+                setSelectedLayer={setSelectedLayerState}
+                ancestors={ancestors}
+                updateStyle={updateStyle}
+                updateText={updateText}
+                draftEntries={activeDraftEntries}
+                onSave={requestSave}
+                onDiscardGroup={() => void discardPendingEdit()}
+                isSaving={isApplying}
+                saveFeedback={saveFeedback}
+                activeBreakpoint={activeBreakpoint}
+                setActiveBreakpoint={setActiveBreakpoint}
+                activeVariant={activeVariant}
+                setActiveVariant={setActiveVariant}
+                previewTheme={previewTheme}
+                setPreviewTheme={setPreviewTheme}
+                viewportWidth={viewportWidth}
+                setViewportWidth={setViewportWidth}
+                breakpoint={breakpoint}
+                setBreakpoint={setBreakpoint}
+                disabled={busy || isApplying || reviewBlocking}
+                inspectorWidth={inspectorWidth}
+                setInspectorWidth={setInspectorWidth}
+                collapsed={inspectorCollapsed}
+                setCollapsed={setInspectorCollapsed}
+                statusText={sourceReady ? 'AST Synced' : isApplying ? 'Saving…' : busy ? 'Checking…' : 'Connected'}
+                extraControls={selectedLayer ? (
+                  <>
+                    {(activeElement.instance || !['svg', 'img', 'source'].includes(activeElement.tag)) && <ComponentProps key={`props:${selectedLayer}`} drafts={draftIds(pendingEdit)} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, instance:activeElement.instance, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} disabled={busy || isApplying || reviewBlocking || destinationMode || Boolean(activeBreakpoint || activeVariant) || (sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1) > 1} onChange={(property, value, owner) => triggerBackendPreview('component', { property, value, owner, ...(owner ? {definition:{filePath:activeElement.filePath,line:activeElement.line,column:activeElement.column,instance:activeElement.instance}} : {}) })}/>}
+                    {!activeElement.instance && activeElement.tag === 'svg' && <IconControls key={selectedLayer} selectionKey={selectedLayer} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: 'svg', repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('icon', { property, value })}/>}
+                    {!activeElement.instance && ['a', 'button'].includes(activeElement.tag) && <ActionControls key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('action', { property, value })}/>}
+                    {activeElement.tag === 'img' && !activeElement.instance && <ImageContent key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} repositoryId={repositoryId} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('image', { property, value })} />}
+                    {activeElement.tag === 'img' && !activeElement.instance && <ImageFraming classes={activeElement.classes} computed={sourceSelections.current[selectedLayer]?.computed || {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading} onChange={updateStyle} />}
+                  </>
+                ) : undefined}
+              />
             )}
-            {!windowMode && <footer className={reviewStyles.inspectorFooter} aria-label="Save and history">
-              {renderHistoryControls()}{renderDraftControls()}
-            </footer>}
-          </aside></EditorSectionBoundary>
+          </EditorSectionBoundary>
 
         </div>
         </div>
