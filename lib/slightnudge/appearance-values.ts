@@ -36,3 +36,21 @@ export function scopedUtilities(classes: string, scope: string) {
   const prefix = scope ? `${scope}:` : '';
   return classes.split(/\s+/).filter(Boolean).filter(token => token.startsWith(prefix)).map(token => token.slice(prefix.length).replace(/^!|!$/g, '')).filter(token => !token.split('[')[0].includes(':'));
 }
+
+export type DimensionPrefix = 'w' | 'h' | 'min-w' | 'max-w' | 'min-h' | 'max-h' | 'm' | 'mt' | 'mr' | 'mb' | 'ml' | 'mx' | 'my' | 'p' | 'pt' | 'pr' | 'pb' | 'pl' | 'px' | 'py' | 'gap';
+export type LengthUnit = 'px' | 'rem' | '%';
+
+export function quantizeLength(value: number, unit: LengthUnit): string {
+  if (!Number.isFinite(value) || Math.abs(value) > 100000) throw new Error('Enter a finite length within the supported range.');
+  const increments = { px: 1, rem: 4, '%': 10 };
+  const increment = increments[unit];
+  return String(Math.round(value * increment) / increment) + unit;
+}
+
+/** This grammar is for newly authored lengths. Existing unsupported CSS values are refused. */
+export function isDimensionLength(utility: string, prefix: DimensionPrefix): boolean {
+  if (!utility.startsWith(prefix + '-[') || !utility.endsWith(']')) return false;
+  const value = utility.slice(prefix.length + 2, -1);
+  const match = /^(\d{1,6}(?:\.\d{1,2})?)(px|rem|%)$/.exec(value);
+  return !!match && Number(match[1]) <= 100000 && value === quantizeLength(Number(match[1]), match[2] as LengthUnit);
+}

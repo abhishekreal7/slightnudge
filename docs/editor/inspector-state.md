@@ -8,9 +8,12 @@
 
 ## Done
 - Setup: branch exploration, baseline identification, worktree creation, `tsc` verification.
+- Part A1: Pixel to token resolution, scale vs arbitrary values (`resolveProjectDimension`, `w-[193px]`, never `w-193`).
+- Part A2: Quantization grammar (`quantizeLength`, `isDimensionLength`: px integers, rem 0.25 steps, % 1 decimal).
+- Part A3: Identity token prevention (`translatedClasses` removes editor-added zero translations; `estimateTailwindClasses` avoids identity tokens).
 
 ## Next
-- Part A1: Pixel to token audit and strict scale vs arbitrary value resolution.
+- Part A4: Draft model (element identity, net changes, plain descriptions, net-zero cancellation, review flags).
 
 ## Resume Commands
 ```bash

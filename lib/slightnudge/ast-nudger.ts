@@ -1,5 +1,5 @@
 import { perfSync } from './perf-stages';
-import { appearanceValue, gradientPattern, shadowPattern, parseGradient, parseShadow } from './appearance-values';
+import { isDimensionLength, type DimensionPrefix, appearanceValue, gradientPattern, shadowPattern, parseGradient, parseShadow } from './appearance-values';
 import { isNextLink } from './link-identity';
 import { isLucideIcon } from './icon-identity';
 import { isNextImage } from './image-identity';
@@ -835,7 +835,26 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   };
 }
 
-export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'maxHeight' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+
+const dimensionPrefixes: Partial<Record<EditableStyleProperty, DimensionPrefix>> = {
+  width: 'w',
+  maxWidth: 'max-w',
+  minWidth: 'min-w',
+  height: 'h',
+  maxHeight: 'max-h',
+  minHeight: 'min-h',
+};
+
+export function editableValue(property: EditableStyleProperty, value: string): boolean {
+  if (appearanceValue(property, value)) return true;
+  const prefix = dimensionPrefixes[property];
+  if (prefix) {
+    if (isDimensionLength(value, prefix)) return true;
+    if (/^(?:w|h|min-w|max-w|min-h|max-h)-(?:\d+(?:\.\d+)?|px|0)$/.test(value)) return true;
+  }
+  return false;
+}
 
 export interface ReorderOptions {
   filePath: string;
@@ -1136,7 +1155,9 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   backgroundImage: { pattern: gradientPattern, values: new Set(['bg-none']) },
   boxShadow: { pattern: shadowPattern, values: new Set(['shadow-none']) },
   minWidth: { pattern: /^min-w-.+$/, values: new Set(['min-w-0','min-w-full','min-w-min','min-w-max','min-w-fit']) },
-  minHeight: { pattern: /^min-h-.+$/, values: new Set(['min-h-0','min-h-full','min-h-screen']) },
+  minHeight: { pattern: /^min-h-.+$/, values: new Set(['min-h-0','min-h-full','min-h-screen','min-h-min','min-h-max','min-h-fit']) },
+  height: { pattern: /^h-.+$/, values: new Set(['h-auto', 'h-full', 'h-fit', 'h-screen', 'h-min', 'h-max', 'h-1/2', 'h-1/3', 'h-2/3', 'h-1/4', 'h-3/4']) },
+  maxHeight: { pattern: /^max-h-.+$/, values: new Set(['max-h-none', 'max-h-full', 'max-h-screen', 'max-h-min', 'max-h-max', 'max-h-fit']) },
   flexGrow: { pattern: /^(?:grow|flex-grow)(?:-.+)?$/, values: new Set(['grow-0','grow']) },
   flexShrink: { pattern: /^(?:shrink|flex-shrink)(?:-.+)?$/, values: new Set(['shrink-0','shrink']) },
   alignSelf: { pattern: /^self-.+$/, values: new Set(['self-auto','self-start','self-center','self-end','self-stretch']) },
@@ -1157,8 +1178,8 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   backgroundColor: { pattern: colorUtilityPattern('bg'), values: new Set(['bg-[#ffffff]', 'bg-[#f1f3f1]', 'bg-[#176b55]', 'bg-[#17211f]', 'bg-transparent', 'bg-white', 'bg-black', 'bg-slate-50', 'bg-slate-100', 'bg-slate-200', 'bg-slate-800', 'bg-slate-900', 'bg-emerald-500', 'bg-emerald-600', 'bg-emerald-700', 'bg-blue-500', 'bg-blue-600', 'bg-pink-500', 'bg-rose-500']) },
   padding: { pattern: /^p[trblxy]?-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-10', 'p-12']) },
   display: { pattern: /^(?:block|inline-block|flex|inline-flex|grid|hidden)$/, values: new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'hidden']) },
-  width: { pattern: /^w-(?:auto|full|fit|min|max|1\/2|1\/3|2\/3|1\/4|3\/4)$/, values: new Set(['w-auto', 'w-full', 'w-fit', 'w-min', 'w-max', 'w-1/2', 'w-1/3', 'w-2/3', 'w-1/4', 'w-3/4']) },
-  maxWidth: { pattern: /^max-w-(?:none|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)$/, values: new Set(['max-w-none', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl']) },
+  width: { pattern: /^w-.+$/, values: new Set(['w-auto', 'w-full', 'w-fit', 'w-min', 'w-max', 'w-1/2', 'w-1/3', 'w-2/3', 'w-1/4', 'w-3/4']) },
+  maxWidth: { pattern: /^max-w-.+$/, values: new Set(['max-w-none', 'max-w-xs', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl', 'max-w-full', 'max-w-min', 'max-w-max', 'max-w-fit', 'max-w-prose', 'max-w-screen-sm', 'max-w-screen-md', 'max-w-screen-lg', 'max-w-screen-xl', 'max-w-screen-2xl']) },
   gap: { pattern: /^gap-(?:0|1|2|3|4|6|8|10|12|16)$/, values: new Set(['gap-0', 'gap-1', 'gap-2', 'gap-3', 'gap-4', 'gap-6', 'gap-8', 'gap-10', 'gap-12', 'gap-16']) },
   borderRadius: { pattern: /^rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?$/, values: new Set(['rounded-none', 'rounded-sm', 'rounded', 'rounded-md', 'rounded-lg', 'rounded-xl', 'rounded-2xl', 'rounded-3xl', 'rounded-full']) },
   justifyContent: { pattern: /^justify-(?:start|end|center|between|around|evenly)$/, values: new Set(['justify-start', 'justify-center', 'justify-between', 'justify-end', 'justify-around', 'justify-evenly']) },
@@ -1179,7 +1200,7 @@ export const ALLOWED_UTILITY_VARIANTS = new Set(['', 'sm', 'md', 'lg', 'xl', '2x
 export function updateStaticTailwindClass(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; property: EditableStyleProperty; value: string; breakpoint?: string; verifiedResponsiveScope?: boolean; dryRun?: boolean; important?: boolean }) {
   const { filePath, line, column, elementId, property, value, breakpoint = '', dryRun = false } = options;
   const rule = editableUtilities[property];
-  if (!rule || !(rule.values.has(value) || appearanceValue(property,value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(options.verifiedResponsiveScope && /^[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) throw new Error('That style value or breakpoint is not supported.');
+  if (!rule || !(rule.values.has(value) || editableValue(property, value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(options.verifiedResponsiveScope && /^[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) throw new Error('That style value or breakpoint is not supported.');
 
   const inspected = inspectElement({ filePath, line, column, elementId, sourceText: options.sourceText });
   if (!inspected.found || !inspected.safeToEdit || !inspected.className) {
@@ -1230,7 +1251,7 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
   const effects = property === 'backgroundImage' || property === 'boxShadow';
   const matches = tokens.map((token, index) => ({ token, index })).filter(({ token }) => token.startsWith(prefix) && rule.pattern.test(baseUtility(token)));
   if (!effects && matches.length > 1) return { success: false as const, reason: 'This element has conflicting styles in this state. Resolve the conflict in code before editing.' };
-  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !rule.values.has(baseUtility(token))))) {
+  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || editableValue(property, baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !rule.values.has(baseUtility(token))))) {
     return { success: false as const, reason: 'This style uses a custom value that cannot be replaced safely. Nothing was changed.' };
   }
   if(effects){

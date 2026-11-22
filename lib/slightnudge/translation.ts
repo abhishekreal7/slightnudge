@@ -18,14 +18,21 @@ export function readTranslation(classes: string): Translation {
   return result;
 }
 
-export function translatedClasses(classes: string, position: Translation) {
+export function translatedClasses(classes: string, position: Translation, preserveAuthored = false) {
   if (!validTranslation(position)) throw new Error('Choose a position within the supported canvas range.');
   readTranslation(classes);
   const tokens = classes.split(/\s+/).filter(Boolean);
   for (const axis of ['x', 'y'] as const) {
-    const replacement = `translate-${axis}-[${position[axis]}px]`;
+    const val = position[axis];
     const index = tokens.findIndex(token => token.startsWith(`translate-${axis}-[`));
-    if (index < 0) tokens.push(replacement); else tokens[index] = replacement;
+    if (val === 0 && !preserveAuthored) {
+      if (index >= 0) {
+        tokens.splice(index, 1);
+      }
+    } else {
+      const replacement = `translate-${axis}-[${val}px]`;
+      if (index < 0) tokens.push(replacement); else tokens[index] = replacement;
+    }
   }
   return tokens.join(' ');
 }

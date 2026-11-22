@@ -1,1 +1,3 @@
 - Based worktree on fix/fidelity-batch (fa1a290), suffixed worktree as inspector-overhaul-1 and branch as feat/inspector-overhaul-1 since inspector-overhaul already existed.
+- Enforced strict spacing scale tokens matching compiler steps; non-scale pixels quantize to arbitrary tokens like w-[193px] and never w-N.
+- Quantized length grammar strictly: px integers, rem in 0.25 steps, % to 1 decimal place; stripped zero translation identity tokens.

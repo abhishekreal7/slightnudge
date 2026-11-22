@@ -1299,7 +1299,10 @@ export function estimateTailwindClasses(
   if (typeof translateX === 'number' || typeof translateY === 'number') {
     const tx = roundValue(translateX || 0, 'nearest', 1);
     const ty = roundValue(translateY || 0, 'nearest', 1);
-    result.translateClass = `translate-x-[${tx}px] translate-y-[${ty}px]`;
+    const parts: string[] = [];
+    if (tx !== 0) parts.push(`translate-x-[${tx}px]`);
+    if (ty !== 0) parts.push(`translate-y-[${ty}px]`);
+    result.translateClass = parts.join(' ');
   }
 
   return result;

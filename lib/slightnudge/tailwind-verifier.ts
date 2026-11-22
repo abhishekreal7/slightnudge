@@ -1,4 +1,5 @@
 import { perfSync, perfAsync, perfCount } from './perf-stages';
+import { quantizeLength, type DimensionPrefix } from './appearance-values';
 import { Project } from 'ts-morph';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -86,6 +87,112 @@ export async function getProjectResponsiveScopes(projectDir: string): Promise<Re
     if (minWidth > 0 && minWidth <= 3840) scopes.push({ name, minWidth, media: condition });
   }
   return scopes.sort((a, b) => a.minWidth - b.minWidth || a.name.localeCompare(b.name));
+}
+
+const dimensionThemeKeys = {
+  w: 'width', h: 'height', 'min-w': 'minWidth', 'max-w': 'maxWidth', 'min-h': 'minHeight', 'max-h': 'maxHeight',
+  m: 'margin', mt: 'margin', mr: 'margin', mb: 'margin', ml: 'margin', mx: 'margin', my: 'margin',
+  p: 'padding', pt: 'padding', pr: 'padding', pb: 'padding', pl: 'padding', px: 'padding', py: 'padding',
+  gap: 'gap',
+} as const;
+
+function lengthInPixels(value: unknown, rem: number): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (value === '0') return 0;
+  const match = /^(\d+(?:\.\d+)?)(px|rem)$/.exec(value.trim());
+  return match ? Number(match[1]) * (match[2] === 'rem' ? rem : 1) : undefined;
+}
+
+const DEFAULT_SPACING_STEPS: [number, string][] = [
+  [0, '0'],
+  [1, 'px'],
+  [2, '0.5'],
+  [4, '1'],
+  [6, '1.5'],
+  [8, '2'],
+  [10, '2.5'],
+  [12, '3'],
+  [14, '3.5'],
+  [16, '4'],
+  [20, '5'],
+  [24, '6'],
+  [28, '7'],
+  [32, '8'],
+  [36, '9'],
+  [40, '10'],
+  [44, '11'],
+  [48, '12'],
+  [56, '14'],
+  [64, '16'],
+  [80, '20'],
+  [96, '24'],
+  [112, '28'],
+  [128, '32'],
+  [144, '36'],
+  [160, '40'],
+  [176, '44'],
+  [192, '48'],
+  [200, '50'],
+  [208, '52'],
+  [224, '56'],
+  [240, '60'],
+  [256, '64'],
+  [288, '72'],
+  [320, '80'],
+  [384, '96'],
+];
+
+/** Resolve measured sizes against only the target project's installed compiler and theme. */
+export async function resolveProjectDimension(prefix: DimensionPrefix, requested: number, rem: number, projectDir: string): Promise<{ token: string; pixels: number }> {
+  if (!Number.isFinite(requested) || requested < 0 || requested > 100000 || !Number.isFinite(rem) || rem <= 0) {
+    throw new Error('The canvas dimensions could not be measured.');
+  }
+  const root = path.resolve(projectDir);
+  const installed = findInstalledPackage('tailwindcss', root);
+  const ready = await verifyTailwindClass('block', root);
+  if (!installed || !ready.verified) throw new Error(ready.error || 'The project compiler is unavailable.');
+  const candidates = new Map<string, number>();
+  const add = (name: string, value: unknown) => {
+    const pixels = lengthInPixels(value, rem);
+    if (/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/i.test(name) && pixels !== undefined && Math.abs(pixels - requested) <= 0.5) {
+      candidates.set(prefix + '-' + name, pixels);
+    }
+  };
+
+  if (installed.pkg.version?.startsWith('3')) {
+    const nativeRequire = req || createRequire(path.join(root, 'package.json'));
+    const resolveConfig = nativeRequire(path.join(installed.dir, 'resolveConfig.js'));
+    const { theme } = (resolveConfig.default || resolveConfig)(loadTailwind3Config(root, installed));
+    const themeKey = dimensionThemeKeys[prefix as keyof typeof dimensionThemeKeys] || 'spacing';
+    for (const [name, value] of Object.entries(theme?.[themeKey] || theme?.spacing || {})) add(name, value);
+  } else {
+    const system = v4DesignSystemCache.get(root)?.ds;
+    const step = lengthInPixels(system?.theme?.get?.(['--spacing']), rem) ?? 4;
+    if (step && step > 0) {
+      const multiplier = Math.round(requested / step);
+      const multiplePixels = multiplier * step;
+      if (Math.abs(multiplePixels - requested) <= 0.5) {
+        add(String(multiplier), multiplePixels + 'px');
+      }
+    }
+    for (const [px, stepName] of DEFAULT_SPACING_STEPS) {
+      if (Math.abs(px - requested) <= 0.5) {
+        add(stepName, px + 'px');
+      }
+    }
+    const namespaces = prefix.endsWith('w') ? ['--container', '--spacing'] : ['--spacing'];
+    for (const namespace of namespaces) {
+      const entries: Map<string, string> | undefined = system?.theme?.namespace?.(namespace);
+      if (entries) for (const [name, value] of entries) add(name, value);
+    }
+  }
+
+  const sorted = [...candidates].sort((a, b) => Math.abs(a[1] - requested) - Math.abs(b[1] - requested));
+  for (const [token, pixels] of sorted) {
+    if ((await verifyTailwindClass(token, root)).verified) return { token, pixels };
+  }
+  const pixels = Math.round(requested);
+  return { token: prefix + '-[' + quantizeLength(requested, 'px') + ']', pixels };
 }
 
 function verifySyntacticParseUnmeasured(filePath: string, content: string): { valid: boolean; error?: string } {
