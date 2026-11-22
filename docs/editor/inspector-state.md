@@ -56,7 +56,9 @@
 9. `test/direct-manipulation-math.test.ts` - PASS (8-handle resize math, snapping, aspect ratio)
 
 ## Next
-- All parts A, B, C, D completed and verified. Ready for review.
+- All parts A, B, C, D completed and verified.
+- Checkpoint created: `checkpoint/inspector-overhaul` (branch) and `checkpoint-inspector-overhaul` (tag).
+- Pushed to `origin/feat/inspector-overhaul-1`, `origin/checkpoint/inspector-overhaul`, `origin/checkpoint-inspector-overhaul`, and `origin/feat/visual-studio-framer`.
 
 ## Resume Commands
 ```bash
