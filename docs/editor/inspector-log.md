@@ -2,3 +2,4 @@
 - Enforced strict spacing scale tokens matching compiler steps; non-scale pixels quantize to arbitrary tokens like w-[193px] and never w-N.
 - Quantized length grammar strictly: px integers, rem in 0.25 steps, % to 1 decimal place; stripped zero translation identity tokens.
 - Structured draft model to preserve element identity, collapse redundant edits into net changes with plain language descriptions, cancel net-zero changes, and flag implausible values.
+- Built effective value resolution resolving tokens and provenance across breakpoints, theme, and interaction states, with custom value detection.
