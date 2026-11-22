@@ -3,3 +3,4 @@
 - Quantized length grammar strictly: px integers, rem in 0.25 steps, % to 1 decimal place; stripped zero translation identity tokens.
 - Structured draft model to preserve element identity, collapse redundant edits into net changes with plain language descriptions, cancel net-zero changes, and flag implausible values.
 - Built effective value resolution resolving tokens and provenance across breakpoints, theme, and interaction states, with custom value detection.
+- Expanded AST nudger to support height, min/max height, all/per-side margins, per-side padding, opacity, blur, 9xl sizes and full weights; deferred 7 controls cleanly in inspector-roadmap.md; implemented WCAG contrast evaluation.

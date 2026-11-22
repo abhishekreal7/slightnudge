@@ -835,7 +835,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   };
 }
 
-export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'maxHeight' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'maxHeight' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft' | 'margin' | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft' | 'opacity' | 'blur' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
 
 const dimensionPrefixes: Partial<Record<EditableStyleProperty, DimensionPrefix>> = {
   width: 'w',
@@ -844,6 +844,17 @@ const dimensionPrefixes: Partial<Record<EditableStyleProperty, DimensionPrefix>>
   height: 'h',
   maxHeight: 'max-h',
   minHeight: 'min-h',
+  margin: 'm',
+  marginTop: 'mt',
+  marginRight: 'mr',
+  marginBottom: 'mb',
+  marginLeft: 'ml',
+  padding: 'p',
+  paddingTop: 'pt',
+  paddingRight: 'pr',
+  paddingBottom: 'pb',
+  paddingLeft: 'pl',
+  gap: 'gap',
 };
 
 export function editableValue(property: EditableStyleProperty, value: string): boolean {
@@ -851,7 +862,7 @@ export function editableValue(property: EditableStyleProperty, value: string): b
   const prefix = dimensionPrefixes[property];
   if (prefix) {
     if (isDimensionLength(value, prefix)) return true;
-    if (/^(?:w|h|min-w|max-w|min-h|max-h)-(?:\d+(?:\.\d+)?|px|0)$/.test(value)) return true;
+    if (new RegExp(`^${prefix}-(?:\\d+(?:\\.\\d+)?|px|auto|0)$`).test(value)) return true;
   }
   return false;
 }
@@ -1167,7 +1178,7 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   transitionDuration: { pattern: /^duration-.+$/, values: new Set(['duration-75', 'duration-100', 'duration-150', 'duration-200', 'duration-300', 'duration-500', 'duration-700', 'duration-1000']) },
   transitionDelay: { pattern: /^delay-.+$/, values: new Set(['delay-0', 'delay-75', 'delay-100', 'delay-150', 'delay-200', 'delay-300', 'delay-500', 'delay-700', 'delay-1000']) },
   transitionTimingFunction: { pattern: /^ease-.+$/, values: new Set(['ease-linear', 'ease-in', 'ease-out', 'ease-in-out']) },
-  fontSize: { pattern: /^text-(?:xs|sm|base|lg|xl|[2-7]xl|\[length:)/, values: new Set(['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl']) },
+  fontSize: { pattern: /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[length:)/, values: new Set(['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl', 'text-8xl', 'text-9xl']) },
   fontWeight: { pattern: /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, values: new Set(['font-thin', 'font-extralight', 'font-light', 'font-normal', 'font-medium', 'font-semibold', 'font-bold', 'font-extrabold', 'font-black']) },
   fontFamily: { pattern: /^font-(?:sans|serif|mono)$/, values: new Set(['font-sans', 'font-serif', 'font-mono']) },
   lineHeight: { pattern: /^leading-(?:none|tight|snug|normal|relaxed|loose)$/, values: new Set(['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose']) },
@@ -1177,6 +1188,17 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   alignment: { pattern: /^text-(?:left|center|right|justify)$/, values: new Set(['text-left', 'text-center', 'text-right']) },
   backgroundColor: { pattern: colorUtilityPattern('bg'), values: new Set(['bg-[#ffffff]', 'bg-[#f1f3f1]', 'bg-[#176b55]', 'bg-[#17211f]', 'bg-transparent', 'bg-white', 'bg-black', 'bg-slate-50', 'bg-slate-100', 'bg-slate-200', 'bg-slate-800', 'bg-slate-900', 'bg-emerald-500', 'bg-emerald-600', 'bg-emerald-700', 'bg-blue-500', 'bg-blue-600', 'bg-pink-500', 'bg-rose-500']) },
   padding: { pattern: /^p[trblxy]?-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-10', 'p-12']) },
+  paddingTop: { pattern: /^pt-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['pt-0', 'pt-1', 'pt-2', 'pt-3', 'pt-4', 'pt-6', 'pt-8', 'pt-10', 'pt-12']) },
+  paddingRight: { pattern: /^pr-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['pr-0', 'pr-1', 'pr-2', 'pr-3', 'pr-4', 'pr-6', 'pr-8', 'pr-10', 'pr-12']) },
+  paddingBottom: { pattern: /^pb-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['pb-0', 'pb-1', 'pb-2', 'pb-3', 'pb-4', 'pb-6', 'pb-8', 'pb-10', 'pb-12']) },
+  paddingLeft: { pattern: /^pl-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['pl-0', 'pl-1', 'pl-2', 'pl-3', 'pl-4', 'pl-6', 'pl-8', 'pl-10', 'pl-12']) },
+  margin: { pattern: /^m-(?:\d+(?:\.\d+)?|\[|auto)/, values: new Set(['m-0', 'm-1', 'm-2', 'm-3', 'm-4', 'm-6', 'm-8', 'm-10', 'm-12', 'm-auto']) },
+  marginTop: { pattern: /^mt-(?:\d+(?:\.\d+)?|\[|auto)/, values: new Set(['mt-0', 'mt-1', 'mt-2', 'mt-3', 'mt-4', 'mt-6', 'mt-8', 'mt-10', 'mt-12', 'mt-auto']) },
+  marginRight: { pattern: /^mr-(?:\d+(?:\.\d+)?|\[|auto)/, values: new Set(['mr-0', 'mr-1', 'mr-2', 'mr-3', 'mr-4', 'mr-6', 'mr-8', 'mr-10', 'mr-12', 'mr-auto']) },
+  marginBottom: { pattern: /^mb-(?:\d+(?:\.\d+)?|\[|auto)/, values: new Set(['mb-0', 'mb-1', 'mb-2', 'mb-3', 'mb-4', 'mb-6', 'mb-8', 'mb-10', 'mb-12', 'mb-auto']) },
+  marginLeft: { pattern: /^ml-(?:\d+(?:\.\d+)?|\[|auto)/, values: new Set(['ml-0', 'ml-1', 'ml-2', 'ml-3', 'ml-4', 'ml-6', 'ml-8', 'ml-10', 'ml-12', 'ml-auto']) },
+  opacity: { pattern: /^opacity-(?:\d+|\[)/, values: new Set(['opacity-0', 'opacity-5', 'opacity-10', 'opacity-20', 'opacity-25', 'opacity-30', 'opacity-40', 'opacity-50', 'opacity-60', 'opacity-70', 'opacity-75', 'opacity-80', 'opacity-90', 'opacity-95', 'opacity-100']) },
+  blur: { pattern: /^blur(?:-(?:none|sm|md|lg|xl|2xl|3xl|\[))?$/, values: new Set(['blur-none', 'blur-sm', 'blur', 'blur-md', 'blur-lg', 'blur-xl', 'blur-2xl', 'blur-3xl']) },
   display: { pattern: /^(?:block|inline-block|flex|inline-flex|grid|hidden)$/, values: new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'hidden']) },
   width: { pattern: /^w-.+$/, values: new Set(['w-auto', 'w-full', 'w-fit', 'w-min', 'w-max', 'w-1/2', 'w-1/3', 'w-2/3', 'w-1/4', 'w-3/4']) },
   maxWidth: { pattern: /^max-w-.+$/, values: new Set(['max-w-none', 'max-w-xs', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl', 'max-w-full', 'max-w-min', 'max-w-max', 'max-w-fit', 'max-w-prose', 'max-w-screen-sm', 'max-w-screen-md', 'max-w-screen-lg', 'max-w-screen-xl', 'max-w-screen-2xl']) },
