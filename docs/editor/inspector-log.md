@@ -1,0 +1,1 @@
+- Based worktree on fix/fidelity-batch (fa1a290), suffixed worktree as inspector-overhaul-1 and branch as feat/inspector-overhaul-1 since inspector-overhaul already existed.
