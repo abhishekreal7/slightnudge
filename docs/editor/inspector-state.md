@@ -42,7 +42,7 @@
 - `adb231f` feat(inspector): implement effective value and provenance resolution
 - `674db1e` feat(inspector): implement controls C1-C3 and roadmap documentation
 - `3294597` feat(inspector): implement single docked inspector with 10 strict sections, context bar, and review panel
-- `[HEAD]` feat(inspector): add full verification and proof test battery
+- `a648619` feat(inspector): add full verification and proof test battery
 
 ## Verified Test Suites
 1. `test/inspector-a1-a3.test.ts` - PASS (A1 pixel to token, A2 quantization, A3 identity tokens)
