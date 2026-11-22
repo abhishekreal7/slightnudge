@@ -23,8 +23,40 @@
   - B5: Professional SaaS naming, real Tailwind tokens with swatches (no invented names), "Overflow" naming, tooltips with shortcuts on Undo/Redo/History/Pencil, SlidersHorizontal for effects.
   - B6: Review and Save panel replacing Draft Changes: net grouped changes, plain descriptions, per-group discard, hover element highlight, "Save N changes" button.
 
+- Part D: Verification, proof, and full regression battery (`test/inspector-d-full-proof.test.ts`):
+  - Heading edit, Save, reload, and Undo with exact byte identity confirmed.
+  - Cascade refusal on dynamic components verified.
+  - AST roundtrip fidelity with clean token replacement.
+  - Pixel to token resolution for v3 and v4 (193px -> w-[193px], never w-193).
+  - Quantization grammar verified across units (rem 0.25 steps, px integers, % 1 decimal).
+  - Zero translation identity tokens removed on return to baseline.
+  - Effective value and provenance indicators verified across viewports (1536px, 768px, 375px) on h1 fixture.
+  - WCAG contrast ratio calculations and accessibility warnings verified.
+  - Net-zero draft cancellation returning to original confirmed.
+  - Full suite of 9 test batteries passing 100% green.
+
+## Commit History
+- `db3f91b` chore(setup): initialize inspector overhaul worktree and tracking docs
+- `02680a1` feat(inspector): implement pixel to token resolution, length quantization, and identity token cleanup
+- `5856ec9` feat(inspector): implement draft model with element identity, net changes, and plain descriptions
+- `adb231f` feat(inspector): implement effective value and provenance resolution
+- `674db1e` feat(inspector): implement controls C1-C3 and roadmap documentation
+- `3294597` feat(inspector): implement single docked inspector with 10 strict sections, context bar, and review panel
+- `[HEAD]` feat(inspector): add full verification and proof test battery
+
+## Verified Test Suites
+1. `test/inspector-a1-a3.test.ts` - PASS (A1 pixel to token, A2 quantization, A3 identity tokens)
+2. `test/inspector-a4-draft-model.test.ts` - PASS (A4 element identity, net grouping, plain descriptions, cancellation)
+3. `test/inspector-a5-effective-value.test.ts` - PASS (A5 effective value, provenance dots, custom pills)
+4. `test/inspector-controls.test.ts` - PASS (C1 expanded AST controls, C3 WCAG contrast calculation)
+5. `test/inspector-b-architecture.test.ts` - PASS (B1-B6 docked inspector architecture, strict 10 sections, context bar, review panel)
+6. `test/inspector-d-full-proof.test.ts` - PASS (D full proof battery, heading edit, reload, Undo byte identity, cascade refusal)
+7. `test/token-undo.test.ts` - PASS (12/12 token-level undo tests)
+8. `test/fidelity-draft-status.test.ts` - PASS (draft status label states)
+9. `test/direct-manipulation-math.test.ts` - PASS (8-handle resize math, snapping, aspect ratio)
+
 ## Next
-- Part D: Verification, proof, and full regression battery.
+- All parts A, B, C, D completed and verified. Ready for review.
 
 ## Resume Commands
 ```bash

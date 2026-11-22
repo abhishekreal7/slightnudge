@@ -5,3 +5,4 @@
 - Built effective value resolution resolving tokens and provenance across breakpoints, theme, and interaction states, with custom value detection.
 - Expanded AST nudger to support height, min/max height, all/per-side margins, per-side padding, opacity, blur, 9xl sizes and full weights; deferred 7 controls cleanly in inspector-roadmap.md; implemented WCAG contrast evaluation.
 - Integrated single resizable docked inspector with 10 strict sections, sticky context bar, de-duplicated properties, and grouped Review and Save panel replacing popovers.
+- Executed Part D proof suite verifying heading edit, Save, reload, and Undo with exact byte identity, cascade refusal, AST fidelity, token quantization, and regression test battery passing 100% green.
