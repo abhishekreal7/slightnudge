@@ -189,20 +189,26 @@ function junctionDir(target: string, linkPath: string) {
   }
 }
 
-async function waitForHttp200(url: string, timeoutMs = 120000, proc?: ChildProcess, logs?: string[]): Promise<void> {
+async function waitForHttp200(url: string, timeoutMs = 150000, proc?: ChildProcess, logs?: string[]): Promise<void> {
   const started = Date.now();
+  let lastStatus: number | string = 'no-response';
   while (Date.now() - started < timeoutMs) {
     if (proc && proc.exitCode !== null) {
       throw new Error(`Process for ${url} exited early (${proc.exitCode}): ${(logs || []).slice(-12).join(' | ')}`);
     }
     try {
       const ok = await new Promise<boolean>((resolve) => {
-        const req = http.get(url, { timeout: 10000 }, (res) => {
+        const req = http.get(url, { timeout: 45000 }, (res) => {
+          lastStatus = res.statusCode ?? 'none';
           res.resume();
           resolve(res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 400);
         });
-        req.on('error', () => resolve(false));
+        req.on('error', (err) => {
+          lastStatus = err.message;
+          resolve(false);
+        });
         req.on('timeout', () => {
+          lastStatus = 'socket-timeout';
           req.destroy();
           resolve(false);
         });
@@ -211,7 +217,7 @@ async function waitForHttp200(url: string, timeoutMs = 120000, proc?: ChildProce
     } catch {}
     await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error(`Timed out waiting for ${url} within ${timeoutMs}ms. Logs: ${(logs || []).slice(-15).join(' | ')}`);
+  throw new Error(`Timed out waiting for ${url} within ${timeoutMs}ms (lastStatus=${lastStatus}). Logs: ${(logs || []).slice(-15).join(' | ')}`);
 }
 
 function killProcTree(proc: ChildProcess | undefined) {
