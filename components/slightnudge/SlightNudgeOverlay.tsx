@@ -5,6 +5,7 @@ import { readApiJson } from '@/lib/slightnudge/api-response';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronsDown, ChevronsUp, CircleAlert, Code2, Columns2, GripVertical, Laptop2, LayoutGrid, Layers, LoaderCircle, MoreHorizontal, MousePointer2, Pencil, Play, RotateCcw, Sparkles, Trash2, Type, Undo2, X } from 'lucide-react';
 import { getClientSessionToken, undoEditAPI, type UndoContext } from '@/lib/slightnudge/client';
+import { capabilitiesFor } from '@/lib/editor/capabilities';
 import { classifyOverlayFlowIntent } from './direct-manipulation-engine';
 import type {
   ChildLayoutDescriptor,
@@ -46,10 +47,6 @@ interface PendingEdit {
   previewType?: 'className' | 'textContent' | 'imageSource' | 'reorder';
   originalDomValue?: string;
   targetIndex?: number;
-}
-
-function isTextElement(tagName?: string) {
-  return ['p', 'span', 'a', 'button', 'label', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tagName || '');
 }
 
 const styleOptions = {
@@ -890,7 +887,7 @@ export function SlightNudgeOverlay({
       setHoveredRect(null);
       setNotice(null);
       setButtonMode('shell');
-      setOpenSection(['p', 'span', 'a', 'button', 'label', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(info.tagName) ? 'type' : 'layout');
+      setOpenSection(capabilitiesFor({ tag: info.tagName }).isText ? 'type' : 'layout');
       window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: { filePath: info.filePath, line: info.line, column: info.column, tagName: info.tagName } }));
       void inspect(sourceNode, info);
     };
@@ -954,14 +951,14 @@ export function SlightNudgeOverlay({
       setPendingEdit(null); setSelected(info); setHoveredRect(null); setNotice(null);
       window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: { filePath: info.filePath, line: info.line, column: info.column, tagName: info.tagName } }));
       setButtonMode('shell');
-      setOpenSection(['p', 'span', 'a', 'button', 'label', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(info.tagName) ? 'type' : 'layout');
+      setOpenSection(capabilitiesFor({ tag: info.tagName }).isText ? 'type' : 'layout');
       void inspect(sourceNode, info);
     };
     const onDoubleClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target || target.closest('#slightnudge-ui') || !target.closest('.sn-preview-content')) return;
       const sourceNode = target.closest<HTMLElement>('[data-source-file]') || target;
-      if (sourceNode === selectedNodeRef.current && isTextElement(selected?.tagName)) {
+      if (sourceNode === selectedNodeRef.current && capabilitiesFor({ tag: selected?.tagName || '' }).isText) {
         event.preventDefault();
         event.stopPropagation();
         startInlineEditing();
@@ -981,7 +978,7 @@ export function SlightNudgeOverlay({
         }
         return;
       }
-      if (event.key === 'Enter' && selected && isTextElement(selected.tagName) && selected.textEditable !== false) {
+      if (event.key === 'Enter' && selected && capabilitiesFor({ tag: selected.tagName, textEditable: selected.textEditable }).toolbar.controls.editText.visible) {
         event.preventDefault();
         startInlineEditing();
         return;
@@ -1134,7 +1131,7 @@ export function SlightNudgeOverlay({
     const startX = e.clientX;
     const startY = e.clientY;
     let accumulatedSteps = 0;
-    const isText = isTextElement(selected.tagName);
+    const isText = capabilitiesFor({ tag: selected.tagName }).isText;
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       const dx = moveEvent.clientX - startX;
@@ -2132,7 +2129,7 @@ export function SlightNudgeOverlay({
               </>
             ) : (
               <>
-                {isTextElement(selected.tagName) && selected.textEditable !== false && (
+                {capabilitiesFor({ tag: selected.tagName, textEditable: selected.textEditable }).toolbar.controls.editText.visible && (
                   <>
                     <button
                       type="button"
@@ -2148,7 +2145,7 @@ export function SlightNudgeOverlay({
                     <div className="sn-hud-divider" />
                   </>
                 )}
-                {isTextElement(selected.tagName) ? (
+                {capabilitiesFor({ tag: selected.tagName }).isText ? (
                   <>
                     <div className="sn-hud-stepper" title="Font size">
                       <span className="sn-hud-stepper-label">SIZE</span>

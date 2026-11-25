@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { capabilitiesFor, type ElementCapabilities } from '@/lib/editor/capabilities';
 import {
   AlignLeft,
   AlignCenter,
@@ -376,18 +377,23 @@ export function LayoutMatrix({
   computed,
   disabled = false,
   scope = '',
+  capabilities,
   onChange,
 }: {
   classes: string;
   computed?: Record<string, string>;
   disabled?: boolean;
   scope?: string;
+  capabilities?: ElementCapabilities;
   onChange: (property: string, value: string) => void;
 }) {
+  const caps = capabilities ?? capabilitiesFor({ tag: 'div', classes, computed }, { activeBreakpoint: scope, activeVariant: scope, locked: disabled });
   const tokens = unscopedTokens(classes, scope);
-  const isFlex = tokens.includes('flex') || tokens.includes('inline-flex') || computed?.display?.includes('flex');
-  const isGrid = tokens.includes('grid') || tokens.includes('inline-grid') || computed?.display?.includes('grid');
-  const displayVal = isFlex ? 'flex' : isGrid ? 'grid' : 'block';
+  const displayVal = caps.isFlexContainer ? 'flex' : caps.isGridContainer ? 'grid' : 'block';
+  const showFlexDir = caps.inspector.controls.flexDirection.visible;
+  const showGroupControls = caps.inspector.controls.gap.visible;
+  const showAlignSelf = caps.inspector.controls.alignSelf.visible;
+  const showOverflow = caps.inspector.controls.overflow.visible;
 
   const flexDir = tokens.find((t) => t === 'flex-row' || t === 'flex-col') || 'flex-row';
   const alignVal = tokens.find((t) => /^items-(start|center|end|stretch)$/.test(t)) || 'items-start';
@@ -415,9 +421,9 @@ export function LayoutMatrix({
         />
       </div>
 
-      {(isFlex || isGrid) && (
+      {showGroupControls && (
         <>
-          {isFlex && (
+          {showFlexDir && (
             <div>
               <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">
                 Direction
@@ -495,43 +501,53 @@ export function LayoutMatrix({
         </>
       )}
 
-      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8EEEA]">
-        <div>
-          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block" title="Control whether this element aligns independently or stretches with neighbours">
-            Align Self
-          </label>
-          <select
-            disabled={disabled}
-            value={selfAlignVal}
-            onChange={(e) => onChange('alignSelf', e.target.value)}
-            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer"
-          >
-            <option value="self-auto" className="bg-white text-slate-900">Auto</option>
-            <option value="self-start" className="bg-white text-slate-900">Start (Independent)</option>
-            <option value="self-center" className="bg-white text-slate-900">Center</option>
-            <option value="self-end" className="bg-white text-slate-900">End</option>
-            <option value="self-stretch" className="bg-white text-slate-900">Stretch</option>
-          </select>
-        </div>
+      {(showAlignSelf || showOverflow) && (
+        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E8EEEA]">
+          {showAlignSelf && (
+            <div>
+              <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block" title={caps.inspector.controls.alignSelf.reason || 'Control whether this element aligns independently or stretches with neighbours'}>
+                Align Self
+              </label>
+              <select
+                aria-label="Align Self"
+                disabled={disabled || !caps.inspector.controls.alignSelf.enabled}
+                title={!caps.inspector.controls.alignSelf.enabled ? caps.inspector.controls.alignSelf.reason : undefined}
+                value={selfAlignVal}
+                onChange={(e) => onChange('alignSelf', e.target.value)}
+                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
+              >
+                <option value="self-auto" className="bg-white text-slate-900">Auto</option>
+                <option value="self-start" className="bg-white text-slate-900">Start (Independent)</option>
+                <option value="self-center" className="bg-white text-slate-900">Center</option>
+                <option value="self-end" className="bg-white text-slate-900">End</option>
+                <option value="self-stretch" className="bg-white text-slate-900">Stretch</option>
+              </select>
+            </div>
+          )}
 
-        <div>
-          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block" title="Control whether overflow is cropped or visible">
-            Crop / Overflow
-          </label>
-          <select
-            disabled={disabled}
-            value={overflowVal}
-            onChange={(e) => onChange('overflow', e.target.value)}
-            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer"
-          >
-            <option value="overflow-visible" className="bg-white text-slate-900">Visible</option>
-            <option value="overflow-hidden" className="bg-white text-slate-900">Crop (Hidden)</option>
-            <option value="overflow-clip" className="bg-white text-slate-900">Clip</option>
-            <option value="overflow-scroll" className="bg-white text-slate-900">Scroll</option>
-            <option value="overflow-auto" className="bg-white text-slate-900">Auto</option>
-          </select>
+          {showOverflow && (
+            <div>
+              <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block" title={caps.inspector.controls.overflow.reason || 'Control whether overflow is cropped or visible'}>
+                Crop / Overflow
+              </label>
+              <select
+                aria-label="Crop and Overflow"
+                disabled={disabled || !caps.inspector.controls.overflow.enabled}
+                title={!caps.inspector.controls.overflow.enabled ? caps.inspector.controls.overflow.reason : undefined}
+                value={overflowVal}
+                onChange={(e) => onChange('overflow', e.target.value)}
+                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
+              >
+                <option value="overflow-visible" className="bg-white text-slate-900">Visible</option>
+                <option value="overflow-hidden" className="bg-white text-slate-900">Crop (Hidden)</option>
+                <option value="overflow-clip" className="bg-white text-slate-900">Clip</option>
+                <option value="overflow-scroll" className="bg-white text-slate-900">Scroll</option>
+                <option value="overflow-auto" className="bg-white text-slate-900">Auto</option>
+              </select>
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

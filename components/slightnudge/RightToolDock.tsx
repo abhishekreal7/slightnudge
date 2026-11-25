@@ -26,6 +26,7 @@ import {
   appleTypographyStyle,
 } from './FramerControls';
 import { AppearanceControls } from './AppearanceControls';
+import { capabilitiesFor, type ElementCapabilities } from '@/lib/editor/capabilities';
 
 export type DockTool =
   | 'inspect'
@@ -65,6 +66,7 @@ export interface RightToolDockProps {
   viewportChanging?: boolean;
   activeVariant: string;
   activeBreakpoint: string;
+  capabilities?: ElementCapabilities;
   repositoryId?: string;
   pendingEdit?: any;
   sourceSelections?: Record<string, any>;
@@ -98,6 +100,8 @@ export function RightToolDock({
   viewportChanging = false,
   activeVariant,
   activeBreakpoint,
+  capabilities,
+  repositoryId,
   overviewControls,
   layoutExtraControls,
   canvasControls,
@@ -118,6 +122,10 @@ export function RightToolDock({
   };
   const disabled = busy || reviewBlocking || destinationMode || viewportChanging;
   const scope = activeBreakpoint || activeVariant;
+  const caps = capabilities ?? capabilitiesFor(
+    { tag: activeElement.tag || 'div', classes: activeElement.classes || '', computed, instance: activeElement.instance },
+    { usesDrafts, activeBreakpoint, activeVariant, busy, reviewBlocking, destinationMode, viewportChanging }
+  );
   const prevSelectedRef = useRef(selectedLayer);
 
   useEffect(() => {
@@ -270,11 +278,12 @@ export function RightToolDock({
           </div>
 
           {/* 4. Typography */}
+          {(!selectedLayer || caps.inspector.tools.type.visible) && (
           <div className="relative group flex items-center justify-center">
             <button
               type="button"
               aria-label="Typography"
-              title="Typography (Typeface, Size, Weight, Align)"
+              title={caps.inspector.tools.type.reason || 'Typography (Typeface, Size, Weight, Align)'}
               onClick={() => toggleTool('type')}
               className={railBtnClass(activeTool === 'type')}
             >
@@ -287,6 +296,7 @@ export function RightToolDock({
               </div>
             )}
           </div>
+          )}
 
           {/* 5. Colors & Fills */}
           <div className="relative group flex items-center justify-center">
@@ -563,7 +573,7 @@ export function RightToolDock({
                       </div>
                     </div>
 
-                    {(/\bgrid\b|\binline-grid\b/.test(activeElement.classes) || computed?.display?.includes('grid')) && (
+                    {caps.inspector.controls.gridTemplateColumns.visible && (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between">
                           <label className="text-[11.5px] text-[#627168] font-medium tracking-[-0.01em]">Layout columns</label>
@@ -574,10 +584,11 @@ export function RightToolDock({
                         <div className="relative">
                           <select
                             aria-label="Layout columns"
-                            disabled={disabled}
+                            disabled={disabled || !caps.inspector.controls.gridTemplateColumns.enabled}
+                            title={!caps.inspector.controls.gridTemplateColumns.enabled ? caps.inspector.controls.gridTemplateColumns.reason : undefined}
                             value={colsVal}
-                            onChange={(e) => onUpdateStyle('gridColumns', e.target.value)}
-                            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition"
+                            onChange={(e) => onUpdateStyle('gridTemplateColumns', e.target.value)}
+                            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
                           >
                             <option value="" disabled className="bg-white text-slate-900">Columns</option>
                             <option value="grid-cols-1" className="bg-white text-slate-900">1 Col</option>
@@ -594,6 +605,7 @@ export function RightToolDock({
                       classes={activeElement.classes}
                       computed={computed}
                       scope={scope}
+                      capabilities={caps}
                       disabled={disabled}
                       onChange={onUpdateStyle}
                     />
@@ -602,12 +614,16 @@ export function RightToolDock({
                 )}
 
                 {activeTool === 'type' && (
-                  <TypographyStudio
-                    classes={activeElement.classes}
-                    scope={scope}
-                    disabled={disabled}
-                    onChange={onUpdateStyle}
-                  />
+                  caps.inspector.sections.typography.visible ? (
+                    <TypographyStudio
+                      classes={activeElement.classes}
+                      scope={scope}
+                      disabled={disabled || !caps.inspector.sections.typography.enabled}
+                      onChange={onUpdateStyle}
+                    />
+                  ) : (
+                    <p className="py-3 text-[11px] text-[#64746C]">Typography controls apply only to text-capable elements.</p>
+                  )
                 )}
 
                 {activeTool === 'spacing' && (
@@ -649,6 +665,7 @@ export function RightToolDock({
                       </div>
                     </div>
 
+                    {caps.inspector.controls.textColor.visible && (
                     <div>
                       <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1.5 block">Text Color</label>
                       <div className="grid grid-cols-2 gap-1.5">
@@ -665,10 +682,10 @@ export function RightToolDock({
                           <button
                             key={tc.class}
                             type="button"
-                            disabled={disabled}
-                            title={tc.label}
+                            disabled={disabled || !caps.inspector.controls.textColor.enabled}
+                            title={!caps.inspector.controls.textColor.enabled ? caps.inspector.controls.textColor.reason : tc.label}
                             onClick={() => onUpdateStyle('textColor', tc.class)}
-                            className="h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[11px] font-medium tracking-[-0.015em] text-[#2E3C35] hover:text-[#14221B] transition cursor-pointer"
+                            className="h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[11px] font-medium tracking-[-0.015em] text-[#2E3C35] hover:text-[#14221B] transition cursor-pointer disabled:opacity-40"
                           >
                             <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${tc.bg} ring-1 ring-black/15`} />
                             <span className="truncate">{tc.label}</span>
@@ -676,6 +693,7 @@ export function RightToolDock({
                         ))}
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 

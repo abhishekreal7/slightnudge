@@ -97,6 +97,12 @@ import {
   type FontSizeStep,
 } from '@/components/slightnudge/text-size-scrubber';
 import {
+  capabilitiesFor,
+  isCoreInspectableTag,
+  type CapabilityElementInfo,
+  type ElementCapabilities,
+} from '@/lib/editor/capabilities';
+import {
   changeSetAPI,
   previewEditAPI,
   applyEditAPI,
@@ -1060,11 +1066,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const valid = layers.filter(layer => layer && typeof layer.key === 'string' && typeof layer.path === 'string' && typeof layer.className === 'string' && typeof layer.tagName === 'string' && layer.computed && Number.isSafeInteger(layer.line) && Number.isSafeInteger(layer.column));
     setSourceLayers(valid);
     for (const layer of valid) sourceSelections.current[layer.key] = layer;
-    const meaningful = valid.filter(layer => /^(main|section|nav|header|footer|article|aside|h[1-6]|p|a|button|input|img|form)$/.test(layer.tagName) || layer.className.includes('sn-playground-content') || layer.key === selectedLayer);
+    const meaningful = valid.filter(layer => isCoreInspectableTag(layer.tagName) || layer.className.includes('sn-playground-content') || layer.key === selectedLayer);
     setElements(previous => ({ ...previous, ...Object.fromEntries(meaningful.map(layer => [layer.key, { ...elementFromSource(layer), ...(inlineSessionRef.current === layer.key && previous[layer.key] ? { text: previous[layer.key].text } : {}) }])) }));
   };
   const prefetchTextInspection = (selection: SourceSelection) => {
-    if (!usesDrafts || !/^(h[1-6]|p|a|button|span|label)$/.test(selection.tagName)) return;
+    if (!usesDrafts || !capabilitiesFor({ tag: selection.tagName, computed: selection.computed }).isText) return;
     const key = sourceKey(selection);
     if (textInspectionCache.current[key]) return;
     const stableLocalId = !repositoryId ? selection.elementId : undefined;
@@ -1525,7 +1531,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const startDragMove = (layerKey: string, e: React.PointerEvent<HTMLElement>) => {
     e.stopPropagation();
     if (e.button !== 0 || blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
-    if (!usesDrafts || !/^(h[1-6]|p|section|div|article|aside|header|footer|nav|main|a|button|img)$/.test(elements[layerKey]?.tag || '') || activeVariant || activeBreakpoint) {
+    if (!capabilitiesFor({ tag: elements[layerKey]?.tag || 'div' }, { usesDrafts, activeVariant, activeBreakpoint }).move.dragEnabled) {
       showToast('To move an element, choose All sizes and the Default state.');
       return;
     }
@@ -1768,7 +1774,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         (typeof targetEl?.className === 'string' && /\b(mx-auto|m-auto)\b/.test(targetEl.className)) ||
         (targetEl && targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl).marginLeft === 'auto')
       ),
-      widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || /^(h[1-6]|p|span|a|label|strong|em|b|i|small)$/i.test(renderedElement.tag || actualSelection?.tagName || '')),
+      widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || capabilitiesFor({ tag: renderedElement.tag || actualSelection?.tagName || 'div', computed: actualSelection?.computed }).archetype === 'text'),
       lockedAspect: aspectLockOverrides.current[key] ?? /^(img|video|svg|canvas)$/i.test(renderedElement.tag || actualSelection?.tagName || ''),
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
@@ -4110,7 +4116,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   const updateText = (newVal?: string) => {
     const entered = newVal !== undefined ? newVal : draftText;
-    const textVal = ['a', 'button'].includes(activeElement.tag) ? entered.trim() : entered;
+    const textVal = activeCapabilities.isActionElement ? entered.trim() : entered;
     if (!selectedLayer || !textVal.trim() || textVal === activeElement.text) return;
     const key = selectedLayer;
     return triggerBackendPreview('text', { value: textVal }, key, () => {
@@ -4120,7 +4126,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   const beginInlineText = (key: string) => {
     if (!usesDrafts || operationRef.current || draftReplayPromise.current || busy || blocksReview() || undoRecoveryRef.current) return;
-    const selection = sourceSelections.current[key]; if (!selection || !/^(h[1-6]|p|a|button|span|label)$/.test(selection.tagName)) return;
+    const selection = sourceSelections.current[key]; if (!selection || !capabilitiesFor({ tag: selection.tagName, computed: selection.computed }).isText) return;
 
     // Immediately enter inline text editing mode with zero latency (0ms)
     inlineSessionRef.current = key;
@@ -4244,7 +4250,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       queuedNudgeRef.current = { dir: direction, step };
       return;
     }
-    if (!usesDrafts || !/^(h[1-6]|p|section|div|article|aside|header|footer|nav|main|a|button|img)$/.test(activeElement.tag) || activeVariant || activeBreakpoint) { showToast('To move an element, choose All sizes and the Default state.'); return; }
+    if (!activeCapabilities.move.dragEnabled) { showToast(activeCapabilities.move.dragReason || 'To move an element, choose All sizes and the Default state.'); return; }
 
     const computed = selectedLayer ? sourceSelections.current[selectedLayer]?.computed : undefined;
     const isOutOfFlow = computed?.position === 'absolute' || computed?.position === 'fixed';
@@ -4320,7 +4326,42 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     updateStyle('textDecoration', nextVal);
   };
 
-  const isTextElement = ['a', 'span', 'label'].includes(activeElement.tag) || ['text', 'paragraph', 'button', 'waitlist'].includes(selectedLayer || '') || activeElement.tag.startsWith('h') || activeElement.tag.startsWith('p') || activeElement.tag.startsWith('button');
+  const activeCapabilities: ElementCapabilities = useMemo(() => {
+    const sel = selectedLayer ? sourceSelections.current[selectedLayer] : undefined;
+    const parentLayer = sel?.parentKey ? sourceLayers.find(l => l.key === sel.parentKey) : undefined;
+    return capabilitiesFor(
+      {
+        tag: activeElement.tag || 'div',
+        layerKey: selectedLayer || undefined,
+        elementId: activeElement.id || undefined,
+        classes: activeElement.classes || '',
+        rect: sel?.rect,
+        computed: sel?.computed || {},
+        instance: activeElement.instance,
+        editingDefinitionStyles: Boolean(editingDefinitionStyles),
+        componentInstancesCount: selectedLayer ? sourceLayers.find(l => l.key === selectedLayer)?.instances : undefined,
+        parentLayout: parentLayer ? { display: parentLayer.computed?.display, flexDirection: parentLayer.computed?.flexDirection, rect: parentLayer.rect } : undefined,
+      },
+      {
+        zoom: selectedLayer ? resolveStageScale(selectedLayer) : (typeof canvasZoom === 'number' ? canvasZoom : 1),
+        viewportWidth: actualViewportWidth ?? viewportWidth ?? 1280,
+        activeBreakpoint,
+        activeVariant,
+        usesDrafts,
+        repositoryId,
+        inlineEditing: isInlineEditing,
+        draggingMove: isDraggingMove,
+        resizing: isResizing,
+        busy: busy || isApplying,
+        reviewBlocking,
+        destinationMode,
+        viewportChanging,
+        scopeLoading,
+        aspectLockOverride: selectedLayer ? aspectLockOverrides.current[selectedLayer] : undefined,
+        currentVariant: selectedLayer ? previousVariantRef.current[selectedLayer] : undefined,
+      }
+    );
+  }, [selectedLayer, activeElement, activeBreakpoint, activeVariant, usesDrafts, repositoryId, isInlineEditing, isDraggingMove, isResizing, busy, isApplying, reviewBlocking, destinationMode, viewportChanging, scopeLoading, actualViewportWidth, viewportWidth, canvasZoom, editingDefinitionStyles, sourceLayers]);
   const openDefinitionStyles = async () => {
     const key = selectedLayer, selection = key ? sourceSelections.current[key] : undefined;
     if (!key || !selection?.instance || operationRef.current || busy || isApplying || blocksReview() || moveGesture.current || resizeGesture.current) return;
@@ -4343,7 +4384,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   // Contextual formatting controls share the inspector's neutral surfaces.
   const renderMoveControl = () => {
-    const supported = usesDrafts && /^(h[1-6]|p|section|div|article|aside|header|footer|nav|main|a|button|img)$/.test(activeElement.tag) && !activeVariant && !activeBreakpoint;
+    const supported = activeCapabilities.move.dragEnabled;
     const disabled = busy || isApplying || isResizing || reviewBlocking || Boolean(uncertainUndoId) || !supported;
     return (
       <div ref={moveControlRef} className={reviewStyles.moveControl} onClick={event => event.stopPropagation()}
@@ -4378,10 +4419,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   };
 
   const renderHUDBar = () => {
-    if (!selectedLayer || activeElement.tag === 'svg') return null;
+    if (!selectedLayer || !activeCapabilities.toolbar.visible) return null;
     const locked = busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading;
-    if (activeElement.instance && !editingDefinitionStyles) return createPortal(<div ref={formattingRef} role="toolbar" aria-label="Selection formatting" className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign} style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }} onClick={event => event.stopPropagation()}><div className={reviewStyles.formattingBar}>
-      {isTextElement && <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => beginInlineText(selectedLayer)}><Pencil size={13} /><span>Edit text</span></button>}
+    if (activeCapabilities.ownership === 'shared-instance') return createPortal(<div ref={formattingRef} role="toolbar" aria-label="Selection formatting" className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign} style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }} onClick={event => event.stopPropagation()}><div className={reviewStyles.formattingBar}>
+      {activeCapabilities.toolbar.controls.editText.visible && <button type="button" className={reviewStyles.editTextControl} disabled={locked || !activeCapabilities.toolbar.controls.editText.enabled} title={activeCapabilities.toolbar.controls.editText.reason} onClick={() => beginInlineText(selectedLayer)}><Pencil size={13} /><span>Edit text</span></button>}
       <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => { setWindowPanel('inspector'); setRightDockVisible(true); setRightDockTool('inspect'); requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-label="Component properties"] textarea, [aria-label="Component properties"] select')?.focus()) }}><SlidersHorizontal size={13} /><span>Instance props</span></button>
     </div></div>, document.body);
     const parentKey = sourceSelections.current[selectedLayer]?.parentKey;
@@ -4409,10 +4450,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       ['Rose', 'bg-rose-500', '#f43f5e'], ['Pink', 'bg-pink-500', '#ec4899'],
     ];
     const colorSections: { label: string; property: string; colors: string[][] }[] = [
-      ...(isTextElement ? [{ label: 'Text color', property: 'textColor', colors: textColors }] : []),
-      { label: 'Fill', property: 'backgroundColor', colors: fills },
+      ...(activeCapabilities.toolbar.controls.textColor.visible ? [{ label: 'Text color', property: 'textColor', colors: textColors }] : []),
+      ...(activeCapabilities.toolbar.controls.backgroundColor.visible ? [{ label: 'Fill', property: 'backgroundColor', colors: fills }] : []),
     ];
-    const isActionElement = ['button', 'a'].includes(activeElement.tag.toLowerCase());
+    const isActionElement = activeCapabilities.isActionElement;
     const hud = (
       <div ref={formattingRef} role="toolbar" aria-label="Selection formatting"
         className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign}
@@ -4432,7 +4473,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 });
               }
             }}><Pencil size={13} strokeWidth={1.7} /><span>Edit text</span></button>
-          ) : isTextElement ? <>
+          ) : activeCapabilities.isText ? <>
             <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => {
               setShowQuickActions(false);
               if (usesDrafts && selectedLayer) beginInlineText(selectedLayer);
@@ -4493,10 +4534,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           data-formatting-details className={`${reviewStyles.formatDetails} ${windowMode ? reviewStyles.compactDetails : ''}`}>
           {!windowMode && (
             <>
-              <div className={reviewStyles.formatDetailsHeading}><span>{isTextElement ? 'Text options' : 'Element options'}</span>
+              <div className={reviewStyles.formatDetailsHeading}><span>{activeCapabilities.isText ? 'Text options' : 'Element options'}</span>
                 <button type="button" aria-label="Close formatting options" onClick={() => { setShowQuickActions(false); formattingMoreRef.current?.focus(); }}><X size={13} /></button>
               </div>
-              {isTextElement && (
+              {activeCapabilities.toolbar.controls.fontStyle.visible && (
                 <div className={reviewStyles.formatOptionRow}><span>Style</span><div className={reviewStyles.formatButtonGroup}>
                   <button type="button" aria-label="Toggle italic" aria-pressed={isItalic} disabled={locked} onClick={toggleItalic}><i>I</i><span>Italic</span></button>
                   <button type="button" aria-label="Toggle underline" aria-pressed={isUnderline} disabled={locked} onClick={toggleUnderline}><u>U</u><span>Underline</span></button>
@@ -4607,36 +4648,55 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const boxW = lastFrame && lastFrame.width > 0 ? lastFrame.width : currentW;
     const boxH = lastFrame && lastFrame.height > 0 ? lastFrame.height : currentH;
 
-    const isMediaEl = /^(img|video|svg|canvas|picture)$/i.test(renderedElem.tag || selection.tagName);
-    const aspectLocked = aspectLockOverrides.current[layerKey] ?? isMediaEl;
-
-    const tagLower = (renderedElem.tag || selection.tagName).toLowerCase();
-    const isAct =
-      ['button', 'input', 'select'].includes(tagLower) ||
-      (tagLower === 'a' &&
-        Boolean(
-          (selection.computed.backgroundColor &&
-            selection.computed.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-            selection.computed.backgroundColor !== 'transparent') ||
-          selection.attributes?.role === 'button' ||
-          /\b(btn|button|bg-|rounded-)\b/.test(renderedElem.classes || '')
-        ));
-
+    const parentLayer = selection.parentKey ? sourceLayers.find(l => l.key === selection.parentKey) : undefined;
+    const elInfo: CapabilityElementInfo = {
+      tag: renderedElem.tag || selection.tagName,
+      layerKey,
+      elementId: renderedElem.id || selection.elementId,
+      classes: renderedElem.classes || selection.className || '',
+      role: selection.attributes?.role || undefined,
+      rect: { width: boxW, height: boxH, left: selection.rect.left, top: selection.rect.top },
+      computed: selection.computed,
+      hasNonTextChildren: targetEl ? Array.from(targetEl.children).some(ch => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(ch.tagName)) : undefined,
+      instance: selection.instance,
+      editingDefinitionStyles: definitionStyleKey === layerKey,
+      attributes: selection.attributes,
+      parentLayout: parentLayer ? { display: parentLayer.computed?.display, flexDirection: parentLayer.computed?.flexDirection, rect: parentLayer.rect } : undefined,
+    };
+    const elCaps = capabilitiesFor(elInfo, {
+      zoom: zoomVal,
+      viewportWidth: actualViewportWidth ?? viewportWidth ?? 1280,
+      activeBreakpoint,
+      activeVariant,
+      usesDrafts,
+      repositoryId,
+      inlineEditing: isInlineEditing && inlineSessionRef.current === layerKey,
+      draggingMove: isDraggingMove,
+      resizing: isResizing,
+      busy: busy || isApplying,
+      reviewBlocking,
+      destinationMode,
+      viewportChanging,
+      scopeLoading,
+      aspectLockOverride: aspectLockOverrides.current[layerKey],
+      currentVariant: previousVariantRef.current[layerKey],
+    });
+    const aspectLocked = elCaps.handles.aspectRatioLocked;
     const chrome = selectionStyleFor({
       tag: renderedElem.tag || selection.tagName,
-      role: undefined,
-      display: undefined,
+      role: elInfo.role,
+      display: selection.computed.display,
       width: boxW,
       height: boxH,
       borderRadius: currentRadius,
-      isText: !isAct && /^(h[1-6]|p|span|a|label|strong|em|b|i|small)$/i.test(tagLower),
-      isMedia: isMediaEl,
-      isControl: isAct,
+      isText: elCaps.archetype === 'text',
+      isMedia: elCaps.isMedia,
+      isControl: elCaps.isActionElement && elCaps.archetype !== 'text',
       zoom: zoomVal,
       lockedAspect: aspectLocked,
       currentVariant: previousVariantRef.current[layerKey],
     });
-    previousVariantRef.current[layerKey] = chrome.variant;
+    previousVariantRef.current[layerKey] = elCaps.selection.variant;
     radiusGripInsetRef.current[layerKey] = chrome.radiusGrip.inset;
 
     const chromeGeom: SelectionChromeGeometry | null =
@@ -4644,13 +4704,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         ? computeSelectionChromeGeometry(
           transformChain,
           { originX: 0, originY: 0, panX: 0, panY: 0, zoom: 1 },
-          chrome.visibleHandles
+          elCaps.handles.visible
         )
         : null;
     const isOriented = Boolean(chromeGeom?.isNonTrivialTransform);
 
     // SVG outline path offset outside
-    const isTextSelection = chrome.variant === 'text';
+    const isTextSelection = elCaps.archetype === 'text';
     const fontSizePx = parseFloat(selection.computed?.fontSize || '16') || 16;
     const padX = isTextSelection ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
     const padY = isTextSelection ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
@@ -4685,12 +4745,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         ref={element => { elementRefs.current[layerKey] = element; }}
         className={`${reviewStyles.sourceSelection} ${outlineDrag ? reviewStyles.sourceSelectionOutline : ''}`}
         aria-label="Selected source element"
-        data-selection-variant={chrome.variant}
+        data-selection-variant={elCaps.selection.variant}
+        data-selection-archetype={elCaps.archetype}
+        data-aspect-locked={elCaps.handles.aspectRatioLocked ? 'true' : undefined}
         data-selection-oriented={isOriented ? 'true' : undefined}
         onDoubleClick={e => {
           e.stopPropagation();
-          const tag = (renderedElem.tag || selection.tagName || '').toLowerCase();
-          if (isTextSelection || /^(h[1-6]|p|a|button|span|label|strong|em|small)$/i.test(tag)) {
+          if (elCaps.isText) {
             beginInlineText(layerKey);
           }
         }}
@@ -4722,49 +4783,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             d={outlinePath}
             className={`${reviewStyles.outlineAccent} ${outlineDrag ? reviewStyles.outlineDashed : ''}`}
           />
-
-          {/* Corner arcs for circle variant (buttons use clean Figma-style handle dots) */}
-          {!isOriented &&
-            chrome.variant === 'circle' &&
-            (['nw', 'ne', 'se', 'sw'] as const).map(corner => {
-              if (!chrome.visibleHandles.includes(corner)) return null;
-              const arc = buildCircleArcPath(corner, currentW, zoomVal);
-              return (
-                <g key={`arc-group-${corner}`}>
-                  <path
-                    ref={el => {
-                      if (!cornerArcRefs.current[layerKey]) cornerArcRefs.current[layerKey] = {};
-                      cornerArcRefs.current[layerKey][corner] = {
-                        halo: el,
-                        accent: cornerArcRefs.current[layerKey][corner]?.accent ?? null,
-                      };
-                    }}
-                    d={arc.path}
-                    className={reviewStyles.handleArcHalo}
-                  />
-                  <path
-                    ref={el => {
-                      if (!cornerArcRefs.current[layerKey]) cornerArcRefs.current[layerKey] = {};
-                      cornerArcRefs.current[layerKey][corner] = {
-                        halo: cornerArcRefs.current[layerKey][corner]?.halo ?? null,
-                        accent: el,
-                      };
-                    }}
-                    d={arc.path}
-                    className={`${reviewStyles.handleArc} ${isResizing && resizeHandle === corner ? reviewStyles.handleArcActive : ''}`}
-                  />
-                </g>
-              );
-            })}
         </svg>
 
         {/* Move anchor */}
-        {usesDrafts && (!selection.instance || definitionStyleKey === layerKey) && !isInlineEditing && (
+        {elCaps.move.anchorVisible && (
           <div className={reviewStyles.moveAnchor}>{renderMoveControl()}</div>
         )}
 
         {/* Media Aspect Lock Toggle Badge */}
-        {chrome.variant === 'media' && !isInlineEditing && !isDraggingMove && (
+        {elCaps.isMedia && !isInlineEditing && !isDraggingMove && (
           <button
             type="button"
             role="button"
@@ -4778,8 +4805,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           </button>
         )}
 
-        {/* Radius Grip */}
-        {chrome.radiusGrip.visible && !isInlineEditing && !isDraggingMove && (() => {
+        {/* Radius Grip (only rendered when element has visible background or border) */}
+        {elCaps.handles.radiusGrip.visible && !isInlineEditing && !isDraggingMove && (() => {
           let gripLeft = chrome.radiusGrip.inset;
           let gripTop = chrome.radiusGrip.inset;
           if (isOriented && chromeGeom) {
@@ -4821,7 +4848,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         })()}
 
         {/* Vertical Text Size Scrub Zone (press and drag up/down to scale text size) */}
-        {isTextSelection && usesDrafts && !isInlineEditing && !isDraggingMove && currentW >= 40 && currentH >= 18 && (
+        {elCaps.handles.textSizeScrubber.visible && usesDrafts && (
           <div
             role="slider"
             tabIndex={0}
@@ -4848,13 +4875,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           />
         )}
 
-        {/* Interactive Resize Handles */}
-        {!isInlineEditing && !isDraggingMove && (
+        {/* Interactive Resize Handles (rendered strictly from capabilitiesFor with single handle family) */}
+        {elCaps.handles.visible.length > 0 && !isInlineEditing && !isDraggingMove && (
           <>
             {ALL_8_HANDLES.map(h => {
-              if (!chrome.visibleHandles.includes(h.dir)) return null;
+              if (!elCaps.handles.visible.includes(h.dir)) return null;
               const isCorner = ['nw', 'ne', 'se', 'sw'].includes(h.dir);
-              const isArc = !isOriented && chrome.variant === 'circle' && isCorner;
 
               let customStyle: React.CSSProperties | undefined = undefined;
               const orientedPt = isOriented ? chromeGeom?.handleScreenPoints[h.dir] : undefined;
@@ -4864,14 +4890,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   top: `${orientedPt.y - selection.rect.top}px`,
                   transform: 'translate(-50%, -50%)',
                   cursor: chromeGeom?.edgeCursors[h.dir],
-                };
-              } else if (isArc) {
-                const corner = h.dir as 'nw' | 'ne' | 'se' | 'sw';
-                const arc = buildCircleArcPath(corner, currentW, zoomVal);
-                customStyle = {
-                  left: `${arc.center.x}px`,
-                  top: `${arc.center.y}px`,
-                  transform: 'translate(-50%, -50%)',
                 };
               }
 
@@ -4887,6 +4905,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 <button
                   key={h.dir}
                   data-resize-handle={h.dir}
+                  data-aspect-locked={isCorner && elCaps.handles.aspectRatioLocked ? 'true' : undefined}
                   data-base-left={customStyle?.left !== undefined ? String(customStyle.left) : ''}
                   data-base-top={customStyle?.top !== undefined ? String(customStyle.top) : ''}
                   ref={el => {
@@ -4895,8 +4914,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   }}
                   type="button"
                   role="slider"
-                  aria-label={h.label}
-                  title={h.title}
+                  aria-label={isCorner && elCaps.handles.aspectRatioLocked ? `${h.label} (aspect ratio locked)` : h.label}
+                  title={isCorner && elCaps.handles.aspectRatioLocked ? `${h.title} (aspect ratio locked; hold Shift for freeform)` : h.title}
                   aria-valuemin={1}
                   aria-valuemax={2048}
                   aria-valuenow={Math.round(boxW)}
@@ -4908,13 +4927,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   onKeyDown={resizeWithKeyboard}
                   onClick={e => e.stopPropagation()}
                 >
-                  {isArc ? (
-                    <span className={reviewStyles.handleHitArea} />
-                  ) : isCorner ? (
-                    <span className={reviewStyles.handleDot} />
-                  ) : (
-                    <span className={reviewStyles.handleEdge} />
-                  )}
+                  <span className={reviewStyles.handleDot} />
                 </button>
               );
             })}
@@ -5500,6 +5513,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 viewportChanging={viewportChanging}
                 activeVariant={activeVariant}
                 activeBreakpoint={activeBreakpoint}
+                capabilities={activeCapabilities}
                 repositoryId={repositoryId}
                 pendingEdit={pendingEdit}
                 sourceSelections={sourceSelections.current}
@@ -5517,17 +5531,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 onTriggerBackendPreview={triggerBackendPreview}
                 overviewControls={selectedLayer ? (
                   <div className="space-y-2.5">
-                    {(activeElement.instance || !['svg', 'img', 'source'].includes(activeElement.tag)) && (
+                    {activeCapabilities.inspector.sections.componentProps.visible && (
                       <ComponentProps
                         key={`props:${selectedLayer}`}
                         drafts={draftIds(pendingEdit)}
                         source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, instance: activeElement.instance, tagName: activeElement.tag, repositoryId }}
                         parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id}
-                        disabled={busy || isApplying || reviewBlocking || destinationMode || Boolean(activeBreakpoint || activeVariant) || (sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1) > 1}
+                        disabled={!activeCapabilities.inspector.sections.componentProps.enabled}
                         onChange={(property, value, owner) => triggerBackendPreview('component', { property, value, owner, ...(owner ? { definition: { filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, instance: activeElement.instance } } : {}) })}
                       />
                     )}
-                    {!activeElement.instance && activeElement.tag === 'svg' && (
+                    {activeCapabilities.inspector.sections.icon.visible && (
                       <IconControls
                         key={selectedLayer}
                         selectionKey={selectedLayer}
@@ -5535,11 +5549,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                         parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id}
                         instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1}
                         scoped={Boolean(activeBreakpoint || activeVariant)}
-                        disabled={busy || isApplying || reviewBlocking || destinationMode}
+                        disabled={!activeCapabilities.inspector.sections.icon.enabled}
                         onChange={(property, value) => triggerBackendPreview('icon', { property, value })}
                       />
                     )}
-                    {!activeElement.instance && ['a', 'button'].includes(activeElement.tag) && (
+                    {activeCapabilities.inspector.sections.action.visible && (
                       <ActionControls
                         key={selectedLayer}
                         selectionKey={selectedLayer}
@@ -5548,11 +5562,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                         parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id}
                         instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1}
                         scoped={Boolean(activeBreakpoint || activeVariant)}
-                        disabled={busy || isApplying || reviewBlocking || destinationMode}
+                        disabled={!activeCapabilities.inspector.sections.action.enabled}
                         onChange={(property, value) => triggerBackendPreview('action', { property, value })}
                       />
                     )}
-                    {activeElement.tag === 'img' && !activeElement.instance && (
+                    {activeCapabilities.inspector.sections.imageContent.visible && (
                       <>
                         <ImageContent
                           key={selectedLayer}
@@ -5560,14 +5574,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           attributes={sourceSelections.current[selectedLayer]?.attributes}
                           repositoryId={repositoryId}
                           scoped={Boolean(activeBreakpoint || activeVariant)}
-                          disabled={busy || isApplying || reviewBlocking || destinationMode}
+                          disabled={!activeCapabilities.inspector.sections.imageContent.enabled}
                           onChange={(property, value) => triggerBackendPreview('image', { property, value })}
                         />
                         <ImageFraming
                           classes={activeElement.classes}
                           computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}}
                           scope={activeBreakpoint || activeVariant}
-                          disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading}
+                          disabled={!activeCapabilities.inspector.sections.imageFraming.enabled}
                           onChange={updateStyle}
                         />
                       </>
@@ -5744,6 +5758,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       classes={activeElement.classes}
                       computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}}
                       scope={activeBreakpoint || activeVariant}
+                      capabilities={activeCapabilities}
                       disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging}
                       onChange={updateStyle}
                     />
@@ -5792,11 +5807,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 ) : (
                   /* SELECTED ELEMENT STATE (Clean SaaS Design Inspector) */
                   <div className="flex-1 flex flex-col overflow-hidden">
-                    {selectedLayer && (activeElement.instance || !['svg', 'img', 'source'].includes(activeElement.tag)) && <ComponentProps key={`props:${selectedLayer}`} drafts={draftIds(pendingEdit)} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, instance: activeElement.instance, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} disabled={busy || isApplying || reviewBlocking || destinationMode || Boolean(activeBreakpoint || activeVariant) || (sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1) > 1} onChange={(property, value, owner) => triggerBackendPreview('component', { property, value, owner, ...(owner ? { definition: { filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, instance: activeElement.instance } } : {}) })} />}
-                    {selectedLayer && !activeElement.instance && activeElement.tag === 'svg' && <IconControls key={selectedLayer} selectionKey={selectedLayer} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: 'svg', repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('icon', { property, value })} />}
-                    {selectedLayer && !activeElement.instance && ['a', 'button'].includes(activeElement.tag) && <ActionControls key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('action', { property, value })} />}
-                    {activeElement.tag === 'img' && !activeElement.instance && selectedLayer && <ImageContent key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} repositoryId={repositoryId} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={busy || isApplying || reviewBlocking || destinationMode} onChange={(property, value) => triggerBackendPreview('image', { property, value })} />}
-                    {activeElement.tag === 'img' && !activeElement.instance && <ImageFraming classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading} onChange={updateStyle} />}
+                    {selectedLayer && activeCapabilities.inspector.sections.componentProps.visible && <ComponentProps key={`props:${selectedLayer}`} drafts={draftIds(pendingEdit)} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, instance: activeElement.instance, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} disabled={!activeCapabilities.inspector.sections.componentProps.enabled} onChange={(property, value, owner) => triggerBackendPreview('component', { property, value, owner, ...(owner ? { definition: { filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, instance: activeElement.instance } } : {}) })} />}
+                    {selectedLayer && activeCapabilities.inspector.sections.icon.visible && <IconControls key={selectedLayer} selectionKey={selectedLayer} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: 'svg', repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={!activeCapabilities.inspector.sections.icon.enabled} onChange={(property, value) => triggerBackendPreview('icon', { property, value })} />}
+                    {selectedLayer && activeCapabilities.inspector.sections.action.visible && <ActionControls key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} source={{ filePath: activeElement.filePath, line: activeElement.line, column: activeElement.column, elementId: activeElement.id, tagName: activeElement.tag, repositoryId }} parentPreviewId={draftHeads(pendingEdit)[activeElement.filePath]?.id} instances={sourceLayers.find(layer => layer.key === selectedLayer)?.instances || 1} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={!activeCapabilities.inspector.sections.action.enabled} onChange={(property, value) => triggerBackendPreview('action', { property, value })} />}
+                    {selectedLayer && activeCapabilities.inspector.sections.imageContent.visible && <ImageContent key={selectedLayer} selectionKey={selectedLayer} attributes={sourceSelections.current[selectedLayer]?.attributes} repositoryId={repositoryId} scoped={Boolean(activeBreakpoint || activeVariant)} disabled={!activeCapabilities.inspector.sections.imageContent.enabled} onChange={(property, value) => triggerBackendPreview('image', { property, value })} />}
+                    {activeCapabilities.inspector.sections.imageFraming.visible && <ImageFraming classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={!activeCapabilities.inspector.sections.imageFraming.enabled} onChange={updateStyle} />}
                     {/* One source review, alongside the selected element's controls. */}
                     {pendingEdit && (!usesDrafts || reviewOpen || uncertainApplyId) && (
                       <section className={reviewStyles.review} aria-label="Review source change" aria-busy={isApplying}>
@@ -5889,7 +5904,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           </div>
 
                           <AppearanceControls key={selectedLayer} classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
-                          <ConstraintControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
+                          <ConstraintControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} capabilities={activeCapabilities} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
 
                           <section className={reviewStyles.interactions} aria-label="Transitions">
                             <button type="button" className={reviewStyles.disclosure} aria-expanded={showInteractions} onClick={() => setShowInteractions(value => !value)}>
@@ -5936,7 +5951,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                               </span>
                             </button>
 
-                            {openSections.layout && <LayoutControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} disabled={busy || isApplying || reviewBlocking || destinationMode} scope={activeBreakpoint || activeVariant} onChange={updateStyle} />}
+                            {openSections.layout && <LayoutControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} disabled={busy || isApplying || reviewBlocking || destinationMode} scope={activeBreakpoint || activeVariant} capabilities={activeCapabilities} onChange={updateStyle} />}
                           </div>
 
                           <hr className="border-[#F1F5F9]" />
@@ -6042,7 +6057,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           {/* ---------------------------------------------------- */}
                           {/* Section: Text                                        */}
                           {/* ---------------------------------------------------- */}
-                          {activeElement.tag !== 'svg' && <div className="space-y-2">
+                          {activeCapabilities.inspector.sections.typography.visible && <div className="space-y-2">
                             <button
                               type="button"
                               aria-expanded={openSections.text} onClick={() => toggleSection('text')}

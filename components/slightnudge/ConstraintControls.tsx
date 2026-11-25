@@ -1,5 +1,6 @@
 'use client';
 import { ChevronRight } from 'lucide-react';
+import { capabilitiesFor, type ElementCapabilities } from '@/lib/editor/capabilities';
 import { scopedUtilities } from '@/lib/slightnudge/appearance-values';
 import styles from './appearance-controls.module.css';
 const controls = [
@@ -10,14 +11,16 @@ const controls = [
   ['flexShrink','Shrink',['shrink-0','shrink'],['Off · preserve size','Allow shrinking']],
   ['alignSelf','Self alignment',['self-auto','self-start','self-center','self-end','self-stretch'],['Auto','Start','Center','End','Stretch']],
 ] as const;
-export function ConstraintControls({classes,computed,scope,disabled,onChange}:{classes:string;computed:Record<string,string>;scope:string;disabled:boolean;onChange(property:string,value:string):void}){
-  const interaction=['hover','focus','focus-visible','active'].includes(scope);
-  const tokens=scopedUtilities(classes,scope),flex=computed.parentDisplay?.includes('flex'),item=/flex|grid/.test(computed.parentDisplay||'');
+export function ConstraintControls({classes,computed,scope,disabled,capabilities,onChange}:{classes:string;computed:Record<string,string>;scope:string;disabled:boolean;capabilities?:ElementCapabilities;onChange(property:string,value:string):void}){
+  const caps = capabilities ?? capabilitiesFor({ tag: 'div', classes, computed }, { activeBreakpoint: scope, activeVariant: scope, locked: disabled });
+  const interaction = ['hover', 'focus', 'focus-visible', 'active'].includes(scope);
+  const tokens = scopedUtilities(classes, scope);
   return <details className={styles.section}><summary><ChevronRight size={13} className={styles.chevron}/>Constraints</summary><div className={styles.content}>
     <p className={styles.note}>{interaction?'Choose Default state or a responsive breakpoint to edit constraints.':`${scope?`${scope} and larger sizes`:'All sizes, unless a breakpoint overrides them'}. Missing source values show the rendered value.`}</p>
-    {controls.filter(([property])=>property==='alignSelf'?item:!['flexGrow','flexShrink'].includes(property)||flex).map(([property,label,values,labels])=>{
+    {controls.filter(([property]) => caps.inspector.controls[property].visible).map(([property,label,values,labels])=>{
+      const status = caps.inspector.controls[property];
       const authored=values.filter(value=>tokens.includes(value));const value=authored.length===1?authored[0]:'';
-      return <label key={property} className={styles.row}><span>{label}</span><select aria-label={`Constraint ${label.toLowerCase()}`} value={value} disabled={disabled||interaction} onChange={event=>onChange(property,event.target.value)}>{!value&&<option value="" disabled>{authored.length>1?'Conflicting values':`Computed · ${computed[property]||'not set'}`}</option>}{values.map((value,index)=><option key={value} value={value}>{labels[index]}</option>)}</select></label>;
+      return <label key={property} className={styles.row} title={!status.enabled ? status.reason : undefined}><span>{label}</span><select aria-label={`Constraint ${label.toLowerCase()}`} value={value} disabled={disabled || !status.enabled} title={!status.enabled ? status.reason : undefined} onChange={event=>onChange(property,event.target.value)}>{!value&&<option value="" disabled>{authored.length>1?'Conflicting values':`Computed · ${computed[property]||'not set'}`}</option>}{values.map((value,index)=><option key={value} value={value}>{labels[index]}</option>)}</select></label>;
     })}
     <p className={styles.note}>Percentages depend on the parent’s size. Grow and shrink appear for flex items. Existing custom constraints stay in source.</p>
   </div></details>;
