@@ -1694,9 +1694,29 @@ async function run(): Promise<void> {
         await ensureLayersOpen(page);
         await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
         await waitForUiSettle(page, 60);
+        // Collapse open floating panels back to their rails so handles cannot be occluded during drags.
+        const collapseLeft = page.locator('[data-editor-panel="layers"][data-dock-visible="true"] button[aria-label="Collapse to rail"]');
+        if (await collapseLeft.count()) await collapseLeft.first().click();
+        const closeRight = page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] button[aria-label="Close panel"]');
+        if (await closeRight.count()) await closeRight.first().click();
+        await waitForUiSettle(page, 60);
+
         const handles = page.locator('[data-sn-selection-box="true"] button[data-handle-dir]');
         const hCount = await handles.count();
         for (let h = 0; h < hCount; h++) {
+          const liveCount = await handles.count();
+          if (liveCount <= h) {
+            await recorder.record(page, {
+              invariantId: 'INV-21',
+              fingerprint: 'overlays.escape-dropped-handles',
+              target: target.name,
+              route: target.url,
+              matrix: `handle-index=${h} escape-probe`,
+              elementSummary: `layer ${idx}`,
+              message: `Expected >= ${h + 1} handles after prior Escape cancel, found ${liveCount} (selection/handles dropped)`,
+            });
+            break;
+          }
           const handleEl = handles.nth(h);
           const dir = (await handleEl.getAttribute('data-handle-dir')) || 'e';
           const box = await handleEl.boundingBox();
