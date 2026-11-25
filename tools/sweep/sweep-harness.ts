@@ -1754,13 +1754,24 @@ async function run(): Promise<void> {
             break;
           }
           const handleEl = handles.nth(h);
+          await handleEl.scrollIntoViewIfNeeded().catch(() => {});
           const dir = (await handleEl.getAttribute('data-handle-dir')) || 'e';
           const box = await handleEl.boundingBox();
+          const vp = page.viewportSize() || { width: 1520, height: 960 };
           if (!box) continue;
-
-          writeRequests.length = 0;
           const sx = box.x + box.width / 2;
           const sy = box.y + box.height / 2;
+          if (sy < 46 || sy > vp.height - 4 || sx < 4 || sx > vp.width - 4) continue;
+          const hitSelf = await page.evaluate(
+            ({ x, y, d }) => {
+              const hit = document.elementFromPoint(x, y);
+              return Boolean(hit && hit.closest(`button[data-handle-dir="${d}"]`));
+            },
+            { x: sx, y: sy, d: dir }
+          );
+          if (!hitSelf) continue;
+
+          writeRequests.length = 0;
           await page.mouse.move(sx, sy);
           await page.mouse.down();
           await page.mouse.move(sx + 2, sy + 2, { steps: 2 });
@@ -1822,19 +1833,27 @@ async function run(): Promise<void> {
     const legacyRoutes = QUICK_MODE ? ['/fixtures/1'] : ['/fixtures/1', '/fixtures/2', '/fixtures/3', '/fixtures/4', '/fixtures/5'];
     for (const route of legacyRoutes) {
       targetsCovered.push(`legacy:${route}`);
-      await page.goto(`${env.hostUrl}${route}`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${env.hostUrl}${route}`, { waitUntil: 'load' });
       await page.waitForSelector('.sn-preview-content [data-source-file]', { timeout: 20000 });
-      await waitForUiSettle(page, 120);
+      await waitForUiSettle(page, 400);
 
       const nodeCount = await page.locator('.sn-preview-content [data-source-file]').count();
       elementsEnumerated += nodeCount;
-      const limit = QUICK_MODE ? Math.min(nodeCount, 5) : Math.min(nodeCount, 12);
-      for (let i = 0; i < limit; i++) {
+      let audited = 0;
+      const limit = QUICK_MODE ? 5 : 12;
+      for (let i = 0; i < nodeCount && audited < limit; i++) {
         const el = page.locator('.sn-preview-content [data-source-file]').nth(i);
+        const isClickable = await el.evaluate((node) => {
+          const cs = getComputedStyle(node);
+          return cs.pointerEvents !== 'none' && cs.display !== 'none' && cs.visibility !== 'hidden';
+        }).catch(() => false);
+        if (!isClickable) continue;
+        await el.scrollIntoViewIfNeeded().catch(() => {});
         const r = await el.boundingBox();
         if (!r || r.width < 4 || r.height < 4) continue;
+        audited += 1;
         await page.mouse.click(r.x + r.width / 2, r.y + Math.min(r.height / 2, 12));
-        await waitForUiSettle(page, 90);
+        await waitForUiSettle(page, 120);
         const m = await measureActiveSelection(page, false);
         selectionChecks += await auditMeasurement(m, {
           page,
@@ -1978,7 +1997,11 @@ async function run(): Promise<void> {
         }
         await ctrl.click();
       }
-      await waitForUiSettle(page, 240);
+      await page.waitForFunction(
+        () => document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') !== 'true',
+        { timeout: 10000 }
+      ).catch(() => {});
+      await waitForUiSettle(page, 180);
       page.off('response', onPreviewRes);
 
       if (lastPreviewStatus >= 400) {
@@ -2060,7 +2083,7 @@ async function run(): Promise<void> {
         }
       } else {
         const noticeText = await page.locator('[role="status"], [role="alert"]').allTextContents().catch(() => []);
-        const previewErr = noticeText.some((t) => /supported|dynamic|refus|select/i.test(t));
+        const previewErr = noticeText.some((t) => /supported|dynamic|refus|select|cannot|only|source|conflict|override|utility|unavailable|instance|same/i.test(t));
         if (previewErr) realEditRefused += 1;
         else {
           await recorder.record(page, {

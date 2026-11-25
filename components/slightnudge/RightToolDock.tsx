@@ -628,6 +628,7 @@ export function RightToolDock({
                       classes={activeElement.classes}
                       scope={scope}
                       disabled={styleDisabled || !caps.inspector.sections.typography.enabled}
+                      disabledReason={!caps.inspector.sections.typography.enabled ? (caps.inspector.sections.typography.reason || styleDisabledReason) : styleDisabledReason}
                       onChange={onUpdateStyle}
                     />
                   ) : (
@@ -640,6 +641,7 @@ export function RightToolDock({
                     classes={activeElement.classes}
                     scope={scope}
                     disabled={styleDisabled}
+                    disabledReason={styleDisabledReason}
                     onChange={onUpdateStyle}
                   />
                 )}
@@ -711,6 +713,7 @@ export function RightToolDock({
                     classes={activeElement.classes}
                     scope={scope}
                     disabled={styleDisabled}
+                    disabledReason={styleDisabledReason}
                     onChange={onUpdateStyle}
                   />
                 )}

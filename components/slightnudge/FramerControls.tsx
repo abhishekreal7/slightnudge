@@ -50,12 +50,14 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   disabled = false,
+  disabledReason = 'Control is currently unavailable.',
   fullWidth = true,
 }: {
   options: SegmentOption<T>[];
   value: T;
   onChange: (val: T) => void;
   disabled?: boolean;
+  disabledReason?: string;
   fullWidth?: boolean;
 }) {
   return (
@@ -85,7 +87,7 @@ export function SegmentedControl<T extends string>({
                   ? 'bg-white text-[#14221B] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.1),0_1px_2px_rgba(15,23,42,0.05)]'
                   : 'text-[#64746C] hover:text-[#1D2B24] font-medium'
               } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
-              title={opt.label}
+              title={disabled ? disabledReason : opt.label}
             >
               {opt.icon && <span className="shrink-0">{opt.icon}</span>}
               <span className="truncate leading-none pt-[0.5px] tabular-nums">{opt.label}</span>
@@ -106,11 +108,13 @@ export function SegmentedControl<T extends string>({
 export function BoxModelControl({
   classes,
   disabled = false,
+  disabledReason = 'Spacing controls are currently unavailable.',
   scope = '',
   onChange,
 }: {
   classes: string;
   disabled?: boolean;
+  disabledReason?: string;
   scope?: string;
   onChange: (property: string, value: string) => void;
 }) {
@@ -146,8 +150,9 @@ export function BoxModelControl({
               key={p.id}
               type="button"
               disabled={disabled}
+              title={disabled ? disabledReason : `Padding ${p.label}`}
               onClick={() => onChange('padding', `p-${p.id}`)}
-              className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center ${
+              className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
                 active
                   ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
                   : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
@@ -168,11 +173,13 @@ export function BoxModelControl({
 export function TypographyStudio({
   classes,
   disabled = false,
+  disabledReason = 'Typography controls are currently unavailable.',
   scope = '',
   onChange,
 }: {
   classes: string;
   disabled?: boolean;
+  disabledReason?: string;
   scope?: string;
   onChange: (property: string, value: string) => void;
 }) {
@@ -221,6 +228,7 @@ export function TypographyStudio({
         <SegmentedControl
           value={currentFont}
           disabled={disabled}
+          disabledReason={disabledReason}
           onChange={(v) => onChange('fontFamily', v)}
           options={[
             { id: 'font-sans', label: 'Sans' },
@@ -242,8 +250,9 @@ export function TypographyStudio({
               key={s.id}
               type="button"
               disabled={disabled}
+              title={disabled ? disabledReason : `Font size ${s.label}`}
               onClick={() => onChange('fontSize', s.id)}
-              className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center ${
+              className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
                 currentSize === s.id
                   ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
                   : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
@@ -264,8 +273,9 @@ export function TypographyStudio({
               key={w.id}
               type="button"
               disabled={disabled}
+              title={disabled ? disabledReason : `Font weight ${w.label}`}
               onClick={() => onChange('fontWeight', w.id)}
-              className={`h-[30px] rounded-[8px] text-[11px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center ${
+              className={`h-[30px] rounded-[8px] text-[11px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
                 currentWeight === w.id
                   ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
                   : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
@@ -297,12 +307,12 @@ export function TypographyStudio({
                     type="button"
                     disabled={disabled}
                     onClick={() => onChange('alignment', al.id)}
-                    className={`flex-1 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer ${
+                    className={`flex-1 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                       active
                         ? 'bg-white text-[#14221B] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.1),0_1px_2px_rgba(15,23,42,0.05)]'
                         : 'text-[#64746C] hover:text-[#1D2B24]'
                     }`}
-                    title={al.label}
+                    title={disabled ? disabledReason : al.label}
                   >
                     {al.icon}
                   </button>
@@ -322,12 +332,12 @@ export function TypographyStudio({
               type="button"
               disabled={disabled}
               onClick={() => onChange('fontStyle', isItalic ? 'not-italic' : 'italic')}
-              className={`w-7 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer ${
+              className={`w-7 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 isItalic
                   ? 'bg-white text-[#14221B] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.1),0_1px_2px_rgba(15,23,42,0.05)]'
                   : 'text-[#64746C] hover:text-[#1D2B24]'
               }`}
-              title="Italic"
+              title={disabled ? disabledReason : 'Italic'}
             >
               <Italic size={13} />
             </button>
@@ -336,12 +346,12 @@ export function TypographyStudio({
               type="button"
               disabled={disabled}
               onClick={() => onChange('textDecoration', isUnderline ? 'no-underline' : 'underline')}
-              className={`w-7 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer ${
+              className={`w-7 h-[24px] flex items-center justify-center rounded-[7px] text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 isUnderline
                   ? 'bg-white text-[#14221B] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.1),0_1px_2px_rgba(15,23,42,0.05)]'
                   : 'text-[#64746C] hover:text-[#1D2B24]'
               }`}
-              title="Underline"
+              title={disabled ? disabledReason : 'Underline'}
             >
               <Underline size={13} />
             </button>
@@ -358,9 +368,9 @@ export function TypographyStudio({
               key={tc.class}
               type="button"
               disabled={disabled}
-              title={tc.label}
+              title={disabled ? disabledReason : tc.label}
               onClick={() => onChange('textColor', tc.class)}
-              className={`w-5 h-5 rounded-full ${tc.bg} ring-1 ring-black/15 hover:scale-120 active:scale-95 transition-all cursor-pointer shadow-xs`}
+              className={`w-5 h-5 rounded-full ${tc.bg} ring-1 ring-black/15 hover:scale-120 active:scale-95 transition-all cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-default`}
             />
           ))}
         </div>
@@ -414,6 +424,7 @@ export function LayoutMatrix({
         <SegmentedControl
           value={displayVal}
           disabled={disabled}
+          disabledReason={disabledReason}
           onChange={(v) => onChange('display', v)}
           options={[
             { id: 'block', label: 'Block', icon: <Box size={12} /> },
@@ -433,6 +444,7 @@ export function LayoutMatrix({
               <SegmentedControl
                 value={flexDir}
                 disabled={disabled}
+                disabledReason={disabledReason}
                 onChange={(v) => onChange('flexDirection', v)}
                 options={[
                   { id: 'flex-row', label: 'Row', icon: <ArrowRight size={12} /> },
@@ -492,8 +504,9 @@ export function LayoutMatrix({
                   key={g}
                   type="button"
                   disabled={disabled}
+                  title={disabled ? disabledReason : `Gap ${Number(g) * 4}px`}
                   onClick={() => onChange('gap', `gap-${g}`)}
-                  className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center ${
+                  className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
                     gapVal === g
                       ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
                       : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
@@ -564,11 +577,13 @@ export function LayoutMatrix({
 export function AppearanceStudio({
   classes,
   disabled = false,
+  disabledReason = 'Border and radius controls are currently unavailable.',
   scope = '',
   onChange,
 }: {
   classes: string;
   disabled?: boolean;
+  disabledReason?: string;
   scope?: string;
   onChange: (property: string, value: string) => void;
 }) {
@@ -615,8 +630,9 @@ export function AppearanceStudio({
               key={r.id}
               type="button"
               disabled={disabled}
+              title={disabled ? disabledReason : `Corner radius ${r.label}`}
               onClick={() => onChange('borderRadius', r.id)}
-              className={`h-[30px] text-center rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center ${
+              className={`h-[30px] text-center rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
                 currentRadius === r.id
                   ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
                   : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
@@ -634,6 +650,7 @@ export function AppearanceStudio({
         <SegmentedControl
           value={currentBorderWidth}
           disabled={disabled}
+          disabledReason={disabledReason}
           onChange={(v) => onChange('borderWidth', v)}
           options={borderPresets}
         />
@@ -648,9 +665,9 @@ export function AppearanceStudio({
               key={bc.class}
               type="button"
               disabled={disabled}
-              title={bc.label}
+              title={disabled ? disabledReason : bc.label}
               onClick={() => onChange('borderColor', bc.class)}
-              className={`h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 text-[11px] font-medium transition cursor-pointer ${
+              className={`h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 currentBorderColor === bc.class
                   ? 'bg-[#ECFDF5] border border-[#16845B] text-[#156948] font-semibold'
                   : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[#35443C]'
