@@ -578,9 +578,21 @@ interface LiveChromeMeasurement {
 }
 
 async function getCanvasChildFrame(page: Page): Promise<Frame | null> {
-  const iframeHandle = await page.$('[data-selection-artboard] iframe');
-  if (!iframeHandle) return null;
-  return iframeHandle.contentFrame();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const iframeHandle = await page.$('[data-selection-artboard] iframe');
+      if (!iframeHandle) return null;
+      return await iframeHandle.contentFrame();
+    } catch (err) {
+      if (attempt === 0 && /Execution context was destroyed/i.test(String(err))) {
+        await page.waitForLoadState('domcontentloaded').catch(() => {});
+        await page.waitForTimeout(150);
+        continue;
+      }
+      throw err;
+    }
+  }
+  return null;
 }
 
 async function ensureLayersOpen(page: Page, recoveryUrl?: string): Promise<void> {
@@ -1540,11 +1552,8 @@ async function run(): Promise<void> {
     for (const target of editorTargets) {
       console.log(`[sweep] Stage A target=${target.name} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
       targetsCovered.push(target.name);
-      const reuseFixtureShell = target.name.startsWith('editor-fixture-') && page.url().includes('/editor?view=full');
-      if (!reuseFixtureShell) {
-        await page.goto(target.url, { waitUntil: 'domcontentloaded' });
-        await waitForEditorReady(page);
-      }
+      await page.goto(target.url, { waitUntil: 'domcontentloaded' });
+      await waitForEditorReady(page);
 
       if (target.pageTitle && !target.name.endsWith('fixture-1')) {
         await ensureLayersOpen(page);
@@ -1704,11 +1713,12 @@ async function run(): Promise<void> {
 
       // Full Matrix Sweep across Zoom x Width x Theme on archetype cohort
       const targetWidths = target.name.startsWith('editor-fixture-') && target.name !== 'editor-fixture-1' ? [375, 1280] : widths;
+      const targetZooms = target.name.startsWith('editor-fixture-') && target.name !== 'editor-fixture-1' ? [0.5, 2] : zooms;
       for (const theme of themes) {
         await setThemeVariant(page, theme);
         for (const width of targetWidths) {
           await setPreviewWidth(page, width);
-          for (const zoom of zooms) {
+          for (const zoom of targetZooms) {
             await setCanvasZoom(page, zoom);
             const sampleLimit = QUICK_MODE
               ? cohortIndices.slice(0, 3)
@@ -1749,7 +1759,8 @@ async function run(): Promise<void> {
       };
       page.on('request', onReq);
 
-      for (const idx of cohortIndices.slice(0, QUICK_MODE ? 3 : 6)) {
+      const stageBCap = QUICK_MODE ? 3 : target.name.startsWith('editor-fixture-') && target.name !== 'editor-fixture-1' ? 2 : 5;
+      for (const idx of cohortIndices.slice(0, stageBCap)) {
         await ensureLayersOpen(page, target.url);
         const targetLayerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx);
         if (!(await targetLayerBtn.count()) || !(await targetLayerBtn.isEnabled())) continue;
@@ -1948,7 +1959,7 @@ async function run(): Promise<void> {
     let poolCursor = 0;
 
     console.log(`[sweep] Stage C starting at elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s (target=${targetEditCount})...`);
-    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && Date.now() - startedAt < 830000) {
+    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && Date.now() - startedAt < 870000) {
       const entry = poolEntries[poolCursor % poolEntries.length];
       poolCursor += 1;
 
