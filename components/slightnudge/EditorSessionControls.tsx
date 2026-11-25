@@ -1,7 +1,7 @@
 'use client';
 
 import type { ComponentProps, ReactNode } from 'react';
-import { Check, History, Laptop2, Redo2, Smartphone, Tablet, Undo2 } from 'lucide-react';
+import { History, Laptop2, Redo2, Smartphone, Tablet, Undo2 } from 'lucide-react';
 import { ResponsiveControls } from './ResponsiveControls';
 import styles from './editor-workspace.module.css';
 
@@ -45,9 +45,8 @@ export function EditorHistoryControls({ historyDisabled, undoDisabled, redoDisab
 }
 
 export function EditorDraftStatus({ status }: { status: string }) {
-  const idle = status === 'All changes saved';
+  const idle = status === 'No pending changes';
   return <span role="status" aria-label="Draft status" className={idle ? 'sr-only' : styles.canvasDraftStatus}>
-    {status.startsWith('Draft saved') && <Check size={12} strokeWidth={1.8} aria-hidden="true"/>}
     {status}
   </span>;
 }
@@ -64,6 +63,7 @@ export function EditorDraftControls({ saveLabel, disabled, onSave, onDiscard, ha
       {hasDraft && onDiscard && (
         <button
           type="button"
+          aria-label="Discard draft"
           onClick={onDiscard}
           className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-all cursor-pointer"
           title="Discard unsaved draft"

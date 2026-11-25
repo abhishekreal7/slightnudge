@@ -1,0 +1,353 @@
+[
+  {
+    "id": "S1-01",
+    "title": "Production build depends on Google Fonts",
+    "area": "Build",
+    "severity": "P2",
+    "file": "app/layout.tsx",
+    "line": 2,
+    "evidence": [
+      "evidence/build-offline.txt",
+      "evidence/build-font-mock.txt",
+      "evidence/source-checks.txt"
+    ],
+    "reproduction": "In a fresh archive of b72ad9d, set the HTTP and HTTPS proxy to the offline loopback proxy described in phase-1.md and run npm run build.",
+    "impact": "A clean build on a restricted network stops before deployment. The connected build was outside the allowed network scope.",
+    "cause": "CONFIRMED: the root layout imports four remote Next font families. The same build completed with Next's synthetic font responses.",
+    "suggestedFix": "Use locally distributed font assets with the appropriate notices, or provision a controlled build-time font source.",
+    "effort": "M",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S1-02",
+    "title": "Webpack cannot statically resolve Tailwind verifier require calls",
+    "area": "Build",
+    "severity": "P2",
+    "file": "lib/slightnudge/tailwind-verifier.ts",
+    "line": 139,
+    "evidence": [
+      "evidence/build-font-mock.txt",
+      "evidence/source-checks.txt"
+    ],
+    "reproduction": "Run the isolated production webpack build with the font mock from phase-1.md. Inspect the verifier import trace.",
+    "impact": "Build logs contain nine parsing warnings. Runtime impact in packaged builds remains unverified.",
+    "cause": "CONFIRMED: webpack reports dynamic createRequire analysis warnings in the verifier module. The log does not identify which call produced each warning.",
+    "suggestedFix": "Give the runtime package loader an explicit bundling boundary and exercise Tailwind resolution in a packaged smoke test.",
+    "effort": "M",
+    "confidence": "High for the warning",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S1-03",
+    "title": "Scanner locks an affected Zod version",
+    "area": "Dependencies",
+    "severity": "P2",
+    "file": "package-lock.json",
+    "line": 3524,
+    "evidence": [
+      "evidence/npm-audit.json",
+      "evidence/source-checks.txt",
+      "evidence/dependency-inventory.json"
+    ],
+    "reproduction": "Run npm audit --json from the unmodified archive with the npm registry. Review the affected version and scanner parsing call sites.",
+    "impact": "Availability risk in scanner validation. The advisory is High. Application severity is provisional because remote reachability and end-to-end limits remain unverified.",
+    "cause": "CONFIRMED: zod 4.6.5 is locked and used by array schemas in lib/llm/schemas.ts and the parse gateway in lib/llm/generator.ts:65.",
+    "suggestedFix": "Upgrade to a supported patched release and test bounded scanner input and model-output validation.",
+    "effort": "S",
+    "confidence": "High for dependency exposure; medium for application risk",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S1-04",
+    "title": "Editor AST dependency locks affected minimatch",
+    "area": "Dependencies",
+    "severity": "P3",
+    "file": "package-lock.json",
+    "line": 2946,
+    "evidence": [
+      "evidence/npm-audit.json",
+      "evidence/source-checks.txt",
+      "evidence/dependency-inventory.json"
+    ],
+    "reproduction": "Run npm audit --json and trace the ts-morph to @ts-morph/common to minimatch chain in package-lock.json.",
+    "impact": "An affected glob library is installed. Review of sampled editor paths found single-file AST loading. Reachability through project configuration or indirect callers remains unverified.",
+    "cause": "CONFIRMED: the registry reports one Moderate advisory behind the three flagged dependency nodes.",
+    "suggestedFix": "Choose a supported patched dependency chain, then run editor AST and project import regressions.",
+    "effort": "M",
+    "confidence": "High for dependency exposure; low for direct reachability",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S1-05",
+    "title": "Third-party inventory documents one dependency",
+    "area": "Distribution",
+    "severity": "P2",
+    "file": "docs/THIRD_PARTY.md",
+    "line": 3,
+    "evidence": [
+      "evidence/dependency-inventory.json",
+      "evidence/source-checks.txt"
+    ],
+    "reproduction": "Compare the checked-in notice with the generated license inventory from package-lock.json and installed package metadata.",
+    "impact": "The notice is incomplete as an inventory. Distribution obligations require an artifact-specific review, especially for optional Sharp/libvips binaries and Lightning CSS.",
+    "cause": "CONFIRMED: the notice promises coverage of production and development additions but lists only fast-check.",
+    "suggestedFix": "Generate a notices inventory and verify the actual deployment and desktop package contents against it.",
+    "effort": "M",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S1-06",
+    "title": "Component ownership modules form a runtime import cycle",
+    "area": "Static analysis",
+    "severity": "P3",
+    "file": "lib/slightnudge/component-ownership.ts",
+    "line": 11,
+    "evidence": [
+      "evidence/madge.txt",
+      "evidence/source-checks.txt"
+    ],
+    "reproduction": "Run Madge with the phase-1.md arguments, then check the value imports in component-ownership.ts:11 and instance-ownership.ts:3.",
+    "impact": "The cycle couples initialization and makes ownership code harder to isolate. No initialization crash was observed.",
+    "cause": "CONFIRMED: both modules import values from each other.",
+    "suggestedFix": "Extract shared pure ownership utilities after characterizing supported and refused instance edits.",
+    "effort": "M",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S2-01",
+    "title": "Non-draft style preview rejects an unchanged UTF-8 BOM file",
+    "area": "Editing engine",
+    "severity": "P2",
+    "file": "lib/slightnudge/edit-history.ts",
+    "line": 557,
+    "evidence": [
+      "evidence/s2-format.txt",
+      "evidence/s2-sol-format.txt",
+      "evidence/s2-sol-bom-route.txt"
+    ],
+    "reproduction": "In the pinned disposable archive run node --import tsx C:/dev/vibecheck-audit-tools/s2-sol-bom-route.mts. Compare BOM versus no BOM and draft false versus true for the same font-size change.",
+    "impact": "Non-draft style preview returns a misleading source-changed error and blocks that edit. Draft preview, Apply and Undo succeeded and preserved the BOM in the tested fixture.",
+    "cause": "CONFIRMED: the disk read includes the BOM, while the AST full-text snapshot used by the non-draft caller omits it, causing the exact-text comparison to fail.",
+    "suggestedFix": "Preserve the original byte prefix in the non-draft source snapshot and add a BOM round-trip test beside the no-BOM control.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-01",
+    "title": "Public and editor text falls below 4.5:1 contrast",
+    "area": "Accessibility",
+    "severity": "P2",
+    "file": "app/globals.css",
+    "line": 2266,
+    "evidence": [
+      "evidence/s3-p7-axe",
+      "evidence/s3-p7-focused.json"
+    ],
+    "reproduction": "Open Home in the isolated dev archive at 1280 CSS pixels and run the Session 3 axe sweep. Inspect the rail text “Built for a careful edit loop” and independently measure the rendered foreground and background.",
+    "impact": "Small explanatory copy is harder to read for people with low vision. The same rule also flags text in other sampled public and editor states.",
+    "cause": "CONFIRMED. The rail uses #758078 on white, measured at 4.11:1. Other affected elements have their own foreground/background pairs in the axe evidence.",
+    "suggestedFix": "Adjust the affected text tokens against their actual backgrounds and exercise the public and editor states with contrast checks.",
+    "effort": "M",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-02",
+    "title": "Layers disclosure buttons are 17 pixels wide",
+    "area": "Accessibility",
+    "severity": "P2",
+    "file": "components/slightnudge/source-layers.module.css",
+    "line": 19,
+    "evidence": [
+      "evidence/s3-p7-axe",
+      "evidence/s3-p7-focused.json"
+    ],
+    "reproduction": "Open the fit-view editor, expand Layers, run axe and measure the Collapse Page button and its adjacent layer-selection button.",
+    "impact": "The disclosure hit area is narrow and immediately adjacent to a separate action. Users can select a layer while trying to expand its children.",
+    "cause": "CONFIRMED. The CSS fixes width and flex basis at 17 px. The independent run measured 17 × 28 px with zero gap to the selection button.",
+    "suggestedFix": "Increase the interactive width or surrounding separation. Verify that the disclosure and row selection still activate independently.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-03",
+    "title": "Fixture toolbar names omit the visible brand and zoom labels",
+    "area": "Accessibility",
+    "severity": "P2",
+    "file": "components/slightnudge/StudioLayout.tsx",
+    "line": 106,
+    "evidence": [
+      "evidence/s3-p7-axe",
+      "evidence/s3-p7-focused.json"
+    ],
+    "reproduction": "Open /fixtures/1 in the isolated dev archive. Run axe label-content-name-mismatch and inspect the browser accessibility tree. Compare the visible SlightNudge and 100% text with the control names.",
+    "impact": "Voice input users may be unable to activate the controls using the text they see.",
+    "cause": "CONFIRMED. Explicit aria-label values override visible names at lines 106 and 121.",
+    "suggestedFix": "Include the visible wording in each accessible name while preserving the destination and reset semantics.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-04",
+    "title": "Fixture 1 nests two main landmarks",
+    "area": "Accessibility",
+    "severity": "P3",
+    "file": "components/slightnudge/StudioLayout.tsx",
+    "line": 143,
+    "evidence": [
+      "evidence/s3-p7-axe",
+      "evidence/s3-p7-focused.json"
+    ],
+    "reproduction": "Open /fixtures/1 and run the landmark rules. Query the number of elements exposed with the main role.",
+    "impact": "Landmark navigation on the fixture page has two main regions, one nested inside the other.",
+    "cause": "CONFIRMED. The fixture supplies a main at fixtures/1-plain-static.tsx:5 inside the StudioLayout main.",
+    "suggestedFix": "Give the editor shell and rendered fixture distinct, valid landmark boundaries and verify the exposed accessibility tree.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-05",
+    "title": "Home navigation covers the brand at 768 pixels",
+    "area": "Responsive UX",
+    "severity": "P2",
+    "file": "app/globals.css",
+    "line": 2282,
+    "evidence": [
+      "evidence/s3-p7-home-768.png",
+      "evidence/s3-p7-home-768-repeat.png",
+      "evidence/s3-p7-header.json"
+    ],
+    "reproduction": "Open Home at 768×900 under the offline build conditions. Inspect the brand, then hit-test a point three-quarters across its label. Compare with 1280 pixels.",
+    "impact": "The navigation visually obscures most of the wordmark and receives pointer events on the covered portion of the brand link.",
+    "cause": "CONFIRMED overlap. At 768 px the brand and centered navigation have overlapping rectangles and the hit test returns the Home nav link. Grid sizing before the 760 px breakpoint is a likely cause. No CSS change was tried.",
+    "suggestedFix": "Switch to the compact header before its columns overlap and test brand hit-testing around the breakpoint.",
+    "effort": "S",
+    "confidence": "High for the observed overlap",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-06",
+    "title": "Width resize sliders expose no current value",
+    "area": "Accessibility",
+    "severity": "P2",
+    "file": "components/slightnudge/EditorWorkspace.tsx",
+    "line": 3440,
+    "evidence": [
+      "evidence/s3-p7-focused.json",
+      "evidence/s3-p7-selected-aria.txt",
+      "evidence/s3-p7-resize-a11y.json"
+    ],
+    "reproduction": "Open the fit-view fixture editor, select its heading and inspect the left and right width sliders with axe. Focus the right slider and press ArrowRight. Inspect the attributes again.",
+    "impact": "The two sliders have accessible names. Assistive technology has no current slider value to announce, even after a successful keyboard resize.",
+    "cause": "CONFIRMED. The rendered slider role lacks aria-valuenow and carries aria-pressed, which axe rejects for that role. A Firefox control accepted ArrowRight, returned HTTP 200 and changed the rendered class while the ARIA attributes stayed the same.",
+    "suggestedFix": "Expose the effective value with valid slider semantics and preserve the observed keyboard resize behavior.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-07",
+    "title": "Complete absence of Next.js error boundaries across route tree",
+    "area": "Operations / Reliability",
+    "severity": "P1",
+    "file": "app/error.tsx",
+    "line": 1,
+    "evidence": [
+      "evidence/surface-inventory.txt",
+      "phase-9.md",
+      "phase-10.md"
+    ],
+    "reproduction": "Search repository for error.tsx or global-error.tsx. None exist in app/ or app/editor/. Trigger any unhandled client React render exception (e.g. malformed color hex in AppearanceControls or invalid iframe message).",
+    "impact": "Any client render error unmounts the entire React tree and displays Next.js's raw unrecoverable crash screen, losing all in-memory editor drafts with no fallback UI or recovery action.",
+    "cause": "CONFIRMED: The project implements zero Next.js error boundaries (error.tsx or global-error.tsx).",
+    "suggestedFix": "Implement app/global-error.tsx and app/editor/error.tsx with a user-friendly recovery UI, draft persistence safeguards, and an error reporting hook.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-08",
+    "title": "Dodo webhook signature verification bypassed in non-production environments",
+    "area": "Security / Billing",
+    "severity": "P1",
+    "file": "lib/payments/dodo.ts",
+    "line": 85,
+    "evidence": [
+      "lib/payments/dodo.ts",
+      "evidence/s2-security-source.txt",
+      "phase-9.md"
+    ],
+    "reproduction": "Inspect lib/payments/dodo.ts line 85. When NODE_ENV !== 'production' (e.g. staging or QA previews), verifyDodoWebhook parses raw JSON without HMAC signature verification. POST an unauthenticated fake payment.succeeded webhook to /api/webhooks/dodo.",
+    "impact": "In non-production or staging environments that do not explicitly set NODE_ENV=production, unauthenticated attackers can trigger full scan fulfillment and state modifications.",
+    "cause": "CONFIRMED: Lines 85–91 explicitly fall back to raw JSON.parse(payload) when NODE_ENV is not 'production'.",
+    "suggestedFix": "Enforce standardwebhooks HMAC verification in all environments, using a dedicated staging webhook secret in development/staging.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-09",
+    "title": "Missing container liveness and readiness probe endpoint",
+    "area": "Operations / Deployment",
+    "severity": "P2",
+    "file": "app/api",
+    "line": 1,
+    "evidence": [
+      "evidence/surface-inventory.txt",
+      "phase-9.md"
+    ],
+    "reproduction": "Query app/api for health or ping routes. None exist. Attempting to probe / or /api/slightnudge/token returns 501 in production mode.",
+    "impact": "Container orchestrators (Docker, Kubernetes, AWS ECS, Railway) cannot establish health or liveness without hitting heavy pages or guarded endpoints.",
+    "cause": "CONFIRMED: No /api/health or /healthz route is defined in the Next.js App Router.",
+    "suggestedFix": "Add a lightweight app/api/health/route.ts returning { status: 'ok', uptime: process.uptime() } with HTTP 200 without token guards.",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-10",
+    "title": "Home page horizontal layout overflow (+142px) at 768px tablet viewport",
+    "area": "Responsive UX",
+    "severity": "P2",
+    "file": "app/page.tsx",
+    "line": 1,
+    "evidence": [
+      "evidence/s3-p7-views",
+      "evidence/s3-p7-home-768.png",
+      "phase-7.md"
+    ],
+    "reproduction": "Load Home at viewport width 768px in Playwright. Query document.documentElement.scrollWidth. It returns 910px (overflow of +142px).",
+    "impact": "Causes horizontal page scrolling and broken margins on tablet screens (e.g. iPad portrait 768px).",
+    "cause": "CONFIRMED: Comparison table and feature card containers enforce min-w / fixed widths before collapsing to single column at mobile breakpoint.",
+    "suggestedFix": "Adjust tablet grid breakpoints to collapse comparison columns or apply overflow-x-hidden / responsive flex-col at md (768px).",
+    "effort": "S",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "S3-11",
+    "title": "Complete absence of automated CI/CD pipeline",
+    "area": "Operations / Quality Gate",
+    "severity": "P2",
+    "file": ".github",
+    "line": 1,
+    "evidence": [
+      "evidence/surface-inventory.txt",
+      "phase-9.md"
+    ],
+    "reproduction": "Check for .github/workflows directory. Directory is absent from repository root.",
+    "impact": "No automated tests, typechecks, or linters run on commits or pull requests, allowing regressions to enter the repository silently.",
+    "cause": "CONFIRMED: No GitHub Actions or CI configuration is tracked in Git.",
+    "suggestedFix": "Create .github/workflows/ci.yml running tsc --noEmit, npm run test:recovery, and Next.js build verification on push and PR.",
+    "effort": "M",
+    "confidence": "High",
+    "status": "CONFIRMED"
+  }
+]

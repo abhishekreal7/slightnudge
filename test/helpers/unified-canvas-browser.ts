@@ -22,13 +22,16 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
   const toolbar = page.getByRole('toolbar', { name: 'Selection formatting' });
   const status = page.getByLabel('Draft status', { exact: true });
   const sourceAction = async (operation: 'apply' | 'undo', action: () => Promise<unknown>) => {
+    await page.request.get(baseURL + '/api/slightnudge/' + operation, { timeout: 120000 });
     await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === `/api/slightnudge/${operation}` && response.request().method() === 'POST', { timeout: 90000 }), action()]);
     await idle();
   };
   if (!process.argv.includes('--unified-imported-only')) {
-  await page.goto(`${baseURL}/studio`, { waitUntil: 'domcontentloaded', timeout: 120000 });
+  await page.goto(`${baseURL}/editor?panel=layers`, { waitUntil: 'domcontentloaded', timeout: 120000 });
   await page.locator('[data-source-ready="true"]').waitFor({ timeout: 120000 });
   await frame.locator('h1').waitFor({ timeout: 120000 }); await idle();
+  await page.request.get(baseURL + '/api/slightnudge/preview', { timeout: 120000 });
+  await page.request.get(baseURL + '/api/slightnudge/inspect', { timeout: 120000 });
   const context = await page.context().browser()!.newContext({ viewport: { width: 940, height: 720 } });
   try {
     const actual = await context.newPage();
@@ -37,19 +40,23 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
     assert.equal(await frame.locator('[data-source-canvas-root]').innerHTML(), await actual.locator('[data-source-canvas-root]').innerHTML(), 'Studio renders the same source component and DOM, not a rebuilt sample');
   } finally { await context.close(); }
   assert.ok(await page.getByLabel('Source layers').getByRole('button').count() > 8);
+  await page.getByRole('button', { name: 'Close layers', exact: true }).click();
   assert.equal(await page.locator('h1').count(), 0, 'The parent editor contains no duplicate handcrafted heading');
   await frame.locator('h1').click(); await toolbar.waitFor();
-  const initialTranslation = await frame.locator('h1').evaluate(element => getComputedStyle(element).translate);
-  const initialX = parseFloat(initialTranslation) || 0;
+  const initialMargin = await frame.locator('h1').evaluate(element => getComputedStyle(element).marginLeft);
+  const initialX = parseFloat(initialMargin) || 0;
   assert.equal(await frame.locator('h1').evaluate(element => getComputedStyle(element).fontSize), '24px');
   await toolbar.getByRole('combobox', { name: 'Font size', exact: true }).selectOption('text-4xl');
   await status.filter({ hasText: '1 change' }).waitFor();
   assert.equal(await frame.locator('h1').evaluate(element => getComputedStyle(element).fontSize), '36px');
   await page.getByRole('button', { name: 'Move element', exact: true }).focus(); await page.keyboard.press('ArrowRight');
   await status.filter({ hasText: '2 changes' }).waitFor();
-  assert.equal(await frame.locator('h1').evaluate(element => parseFloat(getComputedStyle(element).translate) || 0), initialX + 4);
+  assert.equal(await frame.locator('h1').evaluate(element => parseFloat(getComputedStyle(element).marginLeft) || 0), initialX + 2);
   await page.getByRole('button', { name: 'Undo', exact: true }).click(); await idle();
-  assert.equal(await frame.locator('h1').evaluate(element => getComputedStyle(element).translate), initialTranslation);
+  await page.waitForFunction(expected => {
+    const heading = document.querySelector('iframe')?.contentDocument?.querySelector('h1');
+    return heading && getComputedStyle(heading).marginLeft === expected;
+  }, initialMargin);
   await page.getByRole('button', { name: 'Redo', exact: true }).click(); await idle();
   await page.getByRole('button', { name: 'Mobile', exact: true }).click();
   await page.waitForTimeout(150);
@@ -59,7 +66,7 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
   await page.waitForFunction(() => [...document.querySelectorAll<HTMLSelectElement>('[role="toolbar"] select')].some(select => select.value === '__computed'));
   assert.equal(await toolbar.getByRole('combobox', { name: 'Font size', exact: true }).inputValue(), '__computed', 'Project CSS overrides are reported as a computed value');
   await toolbar.getByRole('combobox', { name: 'Font size', exact: true }).selectOption('text-3xl');
-  await page.getByLabel('Editor notice', { exact: true }).filter({ hasText: 'Project CSS overrides' }).waitFor();
+  await page.getByLabel('Editor notice', { exact: true }).filter({ hasText: /project overrides|project css overrides/i }).waitFor();
   assert.equal(await frame.locator('.sn-playground-description').evaluate(element => getComputedStyle(element).fontSize), '13px');
   assert.match(await status.innerText(), /2 changes/);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
@@ -68,11 +75,11 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
 
   await sourceAction('apply', () => page.getByRole('button', { name: 'Save changes', exact: true }).click());
   await page.locator('[data-source-ready="true"]').waitFor({ timeout: 120000 });
-  assert.equal(await status.innerText(), 'All changes saved');
+  assert.equal(await status.innerText(), 'Saved');
   assert.equal(await frame.locator('h1').evaluate(element => getComputedStyle(element).fontSize), '36px');
-  assert.equal(await frame.locator('h1').evaluate(element => parseFloat(getComputedStyle(element).translate) || 0), initialX + 4);
+  assert.equal(await frame.locator('h1').evaluate(element => parseFloat(getComputedStyle(element).marginLeft) || 0), initialX + 2);
   await frame.locator('h1').click(); await toolbar.waitFor();
-  await page.screenshot({ path: path.join(process.cwd(), 'docs/unified-source-canvas.png') });
+  await page.screenshot({ path: path.join(workspace, 'unified-source-canvas.png') });
   assert.equal(navigations, 1, 'Saving and refreshing the source iframe must not reload the editor');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.locator('[data-source-ready="true"]').waitFor({ timeout: 120000 });
@@ -86,7 +93,7 @@ export async function checkUnifiedCanvas(page: Page, baseURL: string, workspace:
   // Save while the typography request is still in flight: finishing text must
   // queue its own draft revision instead of dropping it or saving stale copy.
   await sourceAction('apply', () => editor.press('Control+s'));
-  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent?.trim() === 'All changes saved', undefined, { timeout: 60000 });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Draft status"]')?.textContent?.trim() === 'Saved', undefined, { timeout: 60000 });
   await idle();
   assert.ok(fs.readFileSync(file, 'utf8').includes('Editing the actual source document'));
   assert.equal(await frame.locator('h1').textContent(), 'Editing the actual source document');

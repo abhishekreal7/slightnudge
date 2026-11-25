@@ -366,13 +366,22 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     const element = editing, host = editingHost || element, text = /^(A|BUTTON)$/.test(element.tagName) ? (host.textContent || '').trim() : host.textContent || '', original = editingMeta?.text || '';
     const attributes = { contenteditable: editingMeta?.editable, role: editingMeta?.role, 'aria-label': editingMeta?.label };
     for (const [name, value] of Object.entries(attributes)) { if (value == null) host.removeAttribute(name); else host.setAttribute(name, value); }
+    if (host.getAttribute('contenteditable') === 'plaintext-only' || host.getAttribute('contenteditable') === 'true') {
+      host.removeAttribute('contenteditable');
+    }
+    if (host instanceof HTMLElement) {
+      host.contentEditable = 'false';
+      try { host.blur(); } catch {}
+    }
+    const sel = window.getSelection();
+    try { sel?.removeAllRanges(); } catch {}
     if (host !== element) { const node = document.createTextNode((editingMeta?.prefix || '') + text + (editingMeta?.suffix || '')); host.replaceWith(node); labelNodes.set(element, node); }
     editing = null; editingHost = null; editingMeta = null;
     if (cancel) writeText(element, original);
     else if (text !== original) stagedText.set(element, { before: original, text });
     else stagedText.delete(element);
     send(cancel ? 'text-cancel' : 'text-commit', { selection: describe(element), text });
-    if (cancel) catalog(); geometry();
+    catalog(); geometry();
   };
   document.addEventListener('submit', event => { if (inspectEnabled) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
   const destinationAt = (target: Element) => {
@@ -427,6 +436,9 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
   document.addEventListener('pointerdown', event => {
     if (!inspectEnabled || destinationMode || !(event.target instanceof Element)) return;
     if (event.button !== 0) return;
+    if (editing && event.target !== editingHost && !editingHost?.contains(event.target)) {
+      finishText();
+    }
     if (editing && (event.target === editingHost || editingHost?.contains(event.target))) return;
 
     const element = sourceElement(event.target);

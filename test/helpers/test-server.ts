@@ -109,12 +109,13 @@ export function createTempWorkspace(prefix = 'sn-ws', options?: TempWorkspaceOpt
 
   const projectRoot = process.cwd();
 
-  // Copy tracked files
-  const trackedFiles = execSync('git ls-files', { cwd: projectRoot, encoding: 'utf8' })
+  // Copy tracked and untracked files (excluding gitignored)
+  const trackedFiles = execSync('git ls-files -c -o --exclude-standard', { cwd: projectRoot, encoding: 'utf8' })
     .split(/\r?\n/)
     .filter(Boolean);
 
   for (const file of trackedFiles) {
+    if (file.split('/').some(part => /^\.env(?:\.|$)/i.test(part) || part === '.slightnudge')) continue;
     const src = path.join(projectRoot, file);
     const dest = path.join(wsDir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });

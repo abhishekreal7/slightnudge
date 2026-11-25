@@ -33,6 +33,7 @@ export function Header() {
           <Link href="/#principles" onClick={() => setOpen(false)}>Product</Link>
           <Link href="/pricing" aria-current={pathname === '/pricing' ? 'page' : undefined} onClick={() => setOpen(false)}>Pricing</Link>
           <Link href="/how-it-works" aria-current={pathname.startsWith('/how-it-works') ? 'page' : undefined} onClick={() => setOpen(false)}>Guide</Link>
+          <Link href="/workspace" onClick={() => setOpen(false)}>Workspace</Link>
         </> : workspace ? <>
           <Link href="/" onClick={() => setOpen(false)}>Home</Link>
           <Link href="/workspace" aria-current="page" onClick={() => setOpen(false)}>Projects</Link>

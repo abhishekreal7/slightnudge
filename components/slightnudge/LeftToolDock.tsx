@@ -8,7 +8,6 @@ import {
   Code2,
   Undo2,
   Boxes,
-  Plus,
   ChevronLeft,
 } from 'lucide-react';
 import { SourceLayers } from './SourceLayers';
@@ -253,7 +252,10 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
 
             {activeTool === 'assets' && (
               <div className="flex-1 overflow-y-auto space-y-2 pr-1 py-1">
-                <p className="text-[11px] text-[#64746C] mb-2">Standard section patterns & blocks:</p>
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-[11px] text-[#64746C]">Section patterns & blocks</p>
+                  <span className="text-[9.5px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-semibold">Reference</span>
+                </div>
                 {[
                   { name: 'Hero Banner', tag: 'section', desc: 'Display headline + primary CTA' },
                   { name: 'Feature Grid', tag: 'div', desc: '3-column responsive card layout' },
@@ -263,15 +265,15 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
                 ].map((item) => (
                   <div
                     key={item.name}
-                    className="p-2.5 rounded-xl bg-[#F7F9F8] hover:bg-[#EFF4F1] border border-[#E3E8E5] flex items-center justify-between transition cursor-pointer group"
+                    className="p-2.5 rounded-xl bg-[#F7F9F8] border border-[#E3E8E5] flex items-center justify-between transition"
                   >
                     <div>
-                      <p className="text-[12px] font-medium text-[#1D2B24]">{item.name}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-[12px] font-medium text-[#1D2B24]">{item.name}</p>
+                        <span className="text-[9.5px] font-mono text-[#6C7B72] px-1 rounded bg-[#EAEFEA]">&lt;{item.tag}&gt;</span>
+                      </div>
                       <p className="text-[10px] text-[#6C7B72] font-mono mt-0.5">{item.desc}</p>
                     </div>
-                    <span className="w-6 h-6 rounded-lg bg-white border border-[#E1E7E3] text-[#64746C] group-hover:text-[#16845B] group-hover:border-[#A7F3D0] flex items-center justify-center transition">
-                      <Plus size={13} />
-                    </span>
                   </div>
                 ))}
               </div>

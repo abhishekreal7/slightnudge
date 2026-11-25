@@ -1,0 +1,13 @@
+# Contracts
+
+| Operation family | Implemented precondition and transformation | Required postcondition and refusal |
+|---|---|---|
+| Selection and hover | Instrumented host DOM reports file, line, column, instance and rectangle over an origin/session-checked bridge. Selection and hover change shell state. | Resolve to one AST owner. Selection and geometry must follow the live page and cause no source write. Refuse ambiguous targets. |
+| Class and state edit | Inspect a static literal at a verified owner, change the matched utility spans in the requested scope, run verifier and bridge computed checks. | Preview and saved computed values match. Preserve whitespace, quote syntax, BOM and unrelated tokens. Repeating the same value must create no write. Outside scope stays unchanged apart from declared layout effects. |
+| Move, resize and order | Classifier gates mapped layout gestures. Width gestures may commit a verified max-width token. Node operations draft a reorder or a move between source containers. | Rendered result matches the intended geometry, with no unintended translation or source mutation. Restore transient geometry on refusal. A neutral cancellation indication, if needed, belongs in existing chrome without opening a popup or changing viewport. |
+| Copy, wrap and delete | AST helpers propose local JSX structure edits. Undo uses recorded source revisions. | Match exactly the intended nodes and retain neighboring JSX and trivia. No unrelated writes when wrappers, conditional owners or references are unresolved. |
+| Text, images, links, props and icons | Route dispatch maps an editable literal, supported attribute, component owner, or icon import. Image asset operations can also create local files. | Restrict changes to the intended property, source node and any explicitly required asset or import. Preserve unrelated attributes and restore exact source bytes on inverse where supported. |
+| Apply, undo and recovery | Source preview ID binds before/after revisions. Save and Undo check current bytes and use reviewed operations. | Draft leaves disk untouched. Conflict preserves the intervening revision. Exactly one receipt per accepted write. Exact Undo, equal rendered output, and no silent second write after reload. |
+| Navigation and page fit | Full view routes around CanvasStage, selects the actual rendered page, and computes responsive layout in its iframe. | Host and iframe widths match in normal editing. Keep CSS breakpoints native and the site usable when the window changes. View-only controls must describe what they actually change. |
+
+The [source dispatch](evidence/preview-dispatch.json) and [targeted tests](evidence/targeted-tests.txt) are scoped evidence. They do not establish all browser postconditions.

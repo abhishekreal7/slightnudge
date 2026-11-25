@@ -1,17 +1,17 @@
-.controls { display:flex; align-items:center; gap:8px; color:#4b5563; font-family:inherit; font-size:11px; line-height:1.4; }
-.width { display:flex; align-items:center; gap:3px; height:30px; box-sizing:border-box; padding:0 8px; border:1px solid rgba(0, 0, 0, 0.08); border-radius:8px; background:#ffffff; box-shadow:0 1px 2px rgba(0, 0, 0, 0.03); font-variant-numeric:tabular-nums; transition:border-color 140ms ease, box-shadow 140ms ease; }
-.width:hover { border-color: rgba(0, 0, 0, 0.16); }
-.width input { width:40px; padding:0; border:0; outline:none; background:transparent; color:#111827; font:inherit; font-weight:500; appearance:textfield; }
+.controls { display:flex; align-items:center; gap:6px; color:#475569; font-family:inherit; font-size:11px; line-height:1.4; }
+.width { display:flex; align-items:center; gap:2px; height:28px; box-sizing:border-box; padding:0 6px; border:1px solid #e2e8f0; border-radius:6px; background:#ffffff; box-shadow:0 1px 2px rgba(0, 0, 0, 0.02); font-variant-numeric:tabular-nums; transition:border-color 140ms ease, box-shadow 140ms ease; }
+.width:hover { border-color: #cbd5e1; }
+.width input { width:38px; padding:0; border:0; outline:none; background:transparent; color:#1e293b; font:inherit; font-size:11px; font-weight:500; text-align:right; appearance:textfield; }
 .width input::-webkit-inner-spin-button { appearance:none; }
-.width:focus-within { border-color:#10b981; box-shadow:0 0 0 2px rgba(16, 185, 129, 0.14); }
-.width span { color:#9ca3af; font-size:10px; font-weight:500; }
-.widthLabel, .scope { display:flex; align-items:center; gap:6px; }
-.fieldLabel { color:#64748b; font-size:11px; font-weight:500; white-space:nowrap; }
-.scope select { max-width:165px; height:30px; min-height:30px; box-sizing:border-box; padding:0 20px 0 8px; border:1px solid rgba(0, 0, 0, 0.08); border-radius:8px; background-color:#ffffff; box-shadow:0 1px 2px rgba(0, 0, 0, 0.03); color:#111827; font:inherit; font-weight:500; cursor:pointer; transition:border-color 140ms ease, box-shadow 140ms ease; }
-.scope select:hover:not(:disabled) { border-color: rgba(0, 0, 0, 0.16); }
-.scope select:focus-visible { outline:none; border-color:#10b981; box-shadow:0 0 0 2px rgba(16, 185, 129, 0.14); }
-.match { border:1px solid rgba(16, 185, 129, 0.2); border-radius:7px; height:30px; padding:0 9px; background:#ecfdf5; color:#047857; font:inherit; font-weight:500; cursor:pointer; white-space:nowrap; transition:background 140ms ease, border-color 140ms ease; }
+.width:focus-within { border-color:#059669; box-shadow:0 0 0 2px rgba(5, 150, 105, 0.15); }
+.width span { color:#94a3b8; font-size:10px; font-weight:500; }
+.widthLabel, .scope { display:flex; align-items:center; margin:0; }
+.fieldLabel { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0, 0, 0, 0); white-space:nowrap; border-width:0; }
+.scope select { max-width:130px; height:28px; min-height:28px; box-sizing:border-box; padding:0 18px 0 8px; border:1px solid #e2e8f0; border-radius:6px; background-color:#ffffff; box-shadow:0 1px 2px rgba(0, 0, 0, 0.02); color:#1e293b; font:inherit; font-size:11px; font-weight:500; cursor:pointer; transition:border-color 140ms ease, box-shadow 140ms ease; }
+.scope select:hover:not(:disabled) { border-color: #cbd5e1; }
+.scope select:focus-visible { outline:none; border-color:#059669; box-shadow:0 0 0 2px rgba(5, 150, 105, 0.15); }
+.match { border:1px solid rgba(16, 185, 129, 0.2); border-radius:6px; height:28px; padding:0 8px; background:#ecfdf5; color:#047857; font:inherit; font-size:11px; font-weight:500; cursor:pointer; white-space:nowrap; transition:background 140ms ease, border-color 140ms ease; }
 .match:hover:not(:disabled) { background:#d1fae5; border-color:rgba(16, 185, 129, 0.3); }
 .error { color:#96754d; font-size:10px; white-space:nowrap; }
-@media(max-width:700px) { .fieldLabel { display:none; } .controls { gap:5px; } .scope select { max-width:125px; } }
-@container editor-column (max-width:480px) { .fieldLabel { display:none; } .controls { gap:5px; } .scope select { max-width:120px; } .match { padding:0 6px; font-size:10px; } }
+@media(max-width:700px) { .controls { gap:4px; } .scope select { max-width:110px; } }
+@container editor-column (max-width:480px) { .controls { gap:4px; } .scope select { max-width:100px; } .match { padding:0 6px; font-size:10px; } }

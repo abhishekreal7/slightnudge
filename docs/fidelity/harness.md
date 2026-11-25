@@ -1,0 +1,24 @@
+# Phase 2 differential oracle
+
+The standalone [tooling README](../../../../../vibecheck-fidelity-tools/README.md) documents the harness. Tooling path on disk is `C:/dev/vibecheck-fidelity-tools`. It uses a disposable project copy and a fresh loopback port for each run. The corpus matrix starts in Phase 3.
+
+| Property | Observation | Raw evidence |
+|---|---|---|
+| P1 — Preview equals Save and reload | CONFIRMED for the heading fixture in Full and Fit. Both measured 36 px with zero project computed-style differences and zero changed pixels above tolerance. | [Full](evidence/smoke-3/font-size-heading/results.json), [Fit](evidence/smoke-2/font-size-heading-fit/results.json) |
+| P2 — Only intended properties and element change | Strict check failed in both modes. One expected JSX token and no surrounding source bytes changed. The target reflow changed its containing block's computed height, logical block size and geometry-related origins. The target's logical block size also changed. The reflow was identical in preview and saved rendering. | Same results, including exact Babel source spans and all differences |
+| P3 — Undo restores bytes and computed style | CONFIRMED for the single heading edit. The later reload-recovery sequence reproduced FID-004 and remains a distinct failure. | Same results and [defect FID-004](defects.md) |
+| P4 — Other viewport/state contexts stay consistent | The base font-size change correctly reached narrow/dark and wide with a hovered and focused navigation link. Strict collateral checking recorded 18 and 5 computed differences from reflow, including the target's logical block size. Scoped edit isolation remains UNVERIFIED. | Same results and the narrow/wide snapshots next to each |
+| P5 — Repeating the same value is a no-op | CONFIRMED for the heading size. The repeated request returned `changed:false` and Save stayed disabled. Bytes and computed styles matched. | Same results and [mutation responses](evidence/trace-mutation-summary.txt) |
+| P6 — Independent operations commute | CONFIRMED for heading size plus paragraph bold in Full. Each order started from original bytes in a fresh page. Both committed source results matched the two expected Babel spans, and bytes and computed styles matched each other. | [Order check](evidence/smoke-5/font-size-heading/results.json), [trace](evidence/smoke-5/font-size-heading/trace.zip) |
+| P7 — Operation followed by its inverse restores original | CONFIRMED for the existing single-space heading utility in Full and Fit. The mixed-whitespace source counterexample is FID-001. | Full and Fit results and [engine probe](evidence/contract-probes.txt) |
+
+## Method
+
+- Capture every element in the canvas document and open shadow roots at baseline, preview, Save and reload, and saved Undo. Store computed properties, geometry, DOM attributes and text, screenshots, and a SHA-256 manifest of project files. Compare the app-root tree. Framework and editor shell nodes remain in raw captures where they are part of the canvas document. Dynamic nodes without markers use DOM paths. Structural and cross-file workflows need additional expected-diff adapters.
+- Use Chromium screenshots via Chrome DevTools protocol, clipped to the visible iframe viewport. Tolerance is 0.1% of pixels with a color-channel delta greater than two. Suppress overlapping parent editor chrome with a temporary stylesheet during the capture. The first Full run exposed chrome contamination and was superseded for P1 by the corrected Full run. [First run](evidence/smoke-1/font-size-heading/results.json).
+- Identify authored targets by unique, fixture-only `data-fz` IDs read by Babel. Compare exact expected literal values and bytes outside the permitted AST ranges. The parser is independent of the product. Fault controls verify rejection of wrong-target changes, comments, quotes, line endings and duplicate markers. [Oracle controls](evidence/oracle-check.txt).
+- Match style API responses to their request kind, property and value so inspection responses cannot satisfy the mutation wait. The earlier order test used paragraph Font size and found a real cascade refusal. Its order results were superseded by a pair with two accepted edits. The earlier Undo/reload timeouts and warnings are retained as separate evidence.
+- The disposable editor shell used fallback fonts to avoid contacting an external font provider. Browser requests were restricted to the owned loopback server. No randomness was used. Tool versions are in [toolchain evidence](evidence/toolchain.txt).
+
+The harness is ready for additional scenario adapters. Browser characterization so far covers a narrow local Next.js and Tailwind fixture, one supported pair of operations, and base propagation checks. It does not establish the supported profile or satisfy release gates by itself.
+

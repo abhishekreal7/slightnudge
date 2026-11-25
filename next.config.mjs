@@ -8,6 +8,11 @@ const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const nextConfig = {
   devIndicators: false,
   webpack(config, { dev, isServer }) {
+    // Resolve project-owned compiler packages at runtime, from their project.
+    if (isServer) config.module.rules.push({
+      test: /[\\/]tailwind-verifier\.ts$/,
+      parser: { createRequire: false },
+    });
     if (dev) {
       config.plugins.push(new AtomicBuildManifestPlugin());
       if (!isServer) config.module.rules.push({

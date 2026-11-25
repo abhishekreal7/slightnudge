@@ -2,7 +2,7 @@
 
 > A visual editing workspace for making product changes directly against a project’s source.
 
-SlightNudge is evolving from the earlier ShipCheck prototype into a visual editor for SaaS interfaces. The current workspace includes a guided playground, a source-aware element inspector, a source-change review step, safe static Tailwind edits, local before/after edit history, and public GitHub repository import. Changes are previewed first, then written to the local source file when applied. SlightNudge does not stage or commit repository files. The imported-repository flow currently prepares source files for inspection; live previews and editing across arbitrary project frameworks are still being built.
+SlightNudge is evolving from the earlier ShipCheck prototype into a visual editor for SaaS interfaces. The current workspace includes a guided playground, a source-aware element inspector, a source-change review step, verified static Tailwind edits for mapped source, local before/after edit history, and public GitHub repository import. Changes are previewed first, then written to the local source file when applied. SlightNudge does not stage or commit repository files. The verified browser workflow is the local Next.js App Router playground with Tailwind and a uniquely mapped static JSX element. The heading font-size change was verified from preview through Save, reload and exact source Undo. Other operations depend on verified source ownership, compiler output and the project cascade.
 
 ## Product direction
 

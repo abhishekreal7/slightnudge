@@ -10,9 +10,13 @@ export function readTranslation(classes: string): Translation {
   for (const token of classes.split(/\s+/).filter(Boolean)) {
     if (/\[(?:transform|translate|rotate|scale):/.test(token)) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
     if (!/(?:^|:)(?:!?-?(?:translate|rotate|scale|skew|transform|perspective)(?:-|!|$))/.test(token)) continue;
-    const match = token.match(/^translate-([xy])-\[(-?\d+)px\]$/);
-    if (!match || seen.has(match[1])) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
-    seen.add(match[1]); result[match[1] as 'x' | 'y'] = Number(match[2]);
+    const match = token.match(/^(-)?translate-([xy])-\[(-?\d+)px\]$/);
+    if (!match) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
+    const sign = match[1] === '-' ? -1 : 1;
+    const axis = match[2] as 'x' | 'y';
+    if (seen.has(axis)) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
+    seen.add(axis);
+    result[axis] = Number(match[3]) * sign;
   }
   if (!validTranslation(result)) throw new Error('This element is outside the supported movement range. Nothing was changed.');
   return result;
@@ -24,7 +28,7 @@ export function translatedClasses(classes: string, position: Translation) {
   const tokens = classes.split(/\s+/).filter(Boolean);
   for (const axis of ['x', 'y'] as const) {
     const replacement = `translate-${axis}-[${position[axis]}px]`;
-    const index = tokens.findIndex(token => token.startsWith(`translate-${axis}-[`));
+    const index = tokens.findIndex(token => token.startsWith(`translate-${axis}-[`) || token.startsWith(`-translate-${axis}-[`));
     if (index < 0) tokens.push(replacement); else tokens[index] = replacement;
   }
   return tokens.join(' ');

@@ -1,3 +1,5 @@
+import { layoutUtility, type LayoutProperty } from '../editor/geometry/layout-resize';
+import { isSizeUtility, sizePrefixes, type SizeProperty } from '../editor/geometry/resize-plan';
 import { readFileSync } from 'node:fs';
 import { perfSync } from './perf-stages';
 import { appearanceValue, gradientPattern, shadowPattern, parseGradient, parseShadow } from './appearance-values';
@@ -836,7 +838,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   };
 }
 
-export type EditableStyleProperty = 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export type EditableStyleProperty = LayoutProperty | 'flexBasis' | 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
 
 export interface ReorderOptions {
   filePath: string;
@@ -1523,6 +1525,26 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   padding: { pattern: /^p[trblxy]?-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-10', 'p-12']) },
   display: { pattern: /^(?:block|inline-block|flex|inline-flex|grid|hidden)$/, values: new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'hidden']) },
   width: { pattern: /^w-(?:auto|full|fit|min|max|1\/2|1\/3|2\/3|1\/4|3\/4)$/, values: new Set(['w-auto', 'w-full', 'w-fit', 'w-min', 'w-max', 'w-1/2', 'w-1/3', 'w-2/3', 'w-1/4', 'w-3/4']) },
+  paddingTop: { pattern: /^pt-[^:]+$/, values: new Set<string>() },
+  paddingRight: { pattern: /^pr-[^:]+$/, values: new Set<string>() },
+  paddingBottom: { pattern: /^pb-[^:]+$/, values: new Set<string>() },
+  paddingLeft: { pattern: /^pl-[^:]+$/, values: new Set<string>() },
+  marginTop: { pattern: /^-?mt-[^:]+$/, values: new Set<string>() },
+  marginRight: { pattern: /^-?mr-[^:]+$/, values: new Set<string>() },
+  marginBottom: { pattern: /^-?mb-[^:]+$/, values: new Set<string>() },
+  marginLeft: { pattern: /^-?ml-[^:]+$/, values: new Set<string>() },
+  columnGap: { pattern: /^gap-x-[^:]+$/, values: new Set<string>() },
+  rowGap: { pattern: /^gap-y-[^:]+$/, values: new Set<string>() },
+  gridTemplateRows: { pattern: /^grid-rows-[^:]+$/, values: new Set<string>() },
+  gridRow: { pattern: /^row-span-[^:]+$/, values: new Set<string>() },
+  gridColumn: { pattern: /^col-span-[^:]+$/, values: new Set<string>() },
+  aspectRatio: { pattern: /^aspect-[^:]+$/, values: new Set<string>() },
+  paddingInline: { pattern: /^px-[^:]+$/, values: new Set<string>() },
+  paddingBlock: { pattern: /^py-[^:]+$/, values: new Set<string>() },
+  marginInline: { pattern: /^mx-[^:]+$/, values: new Set<string>() },
+  marginBlock: { pattern: /^my-[^:]+$/, values: new Set<string>() },
+  margin: { pattern: /^m-[^:]+$/, values: new Set<string>() },
+  flexBasis: { pattern: /^basis-[^:]+$/, values: new Set<string>() },
   maxWidth: { pattern: /^max-w-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)$/, values: new Set(['max-w-none', 'max-w-xs', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl']) },
   gap: { pattern: /^gap-(?:0|1|2|3|4|6|8|10|12|16)$/, values: new Set(['gap-0', 'gap-1', 'gap-2', 'gap-3', 'gap-4', 'gap-6', 'gap-8', 'gap-10', 'gap-12', 'gap-16']) },
   borderRadius: { pattern: /^rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?$/, values: new Set(['rounded-none', 'rounded-sm', 'rounded', 'rounded-md', 'rounded-lg', 'rounded-xl', 'rounded-2xl', 'rounded-3xl', 'rounded-full']) },
@@ -1544,7 +1566,7 @@ export const ALLOWED_UTILITY_VARIANTS = new Set(['', 'sm', 'md', 'lg', 'xl', '2x
 export function updateStaticTailwindClass(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; property: EditableStyleProperty; value: string; breakpoint?: string; verifiedResponsiveScope?: boolean; dryRun?: boolean; important?: boolean }) {
   const { filePath, line, column, elementId, property, value, breakpoint = '', dryRun = false } = options;
   const rule = editableUtilities[property];
-  if (!rule || !(rule.values.has(value) || appearanceValue(property,value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(options.verifiedResponsiveScope && /^[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) throw new Error('That style value or breakpoint is not supported.');
+  if (!rule || !(rule.values.has(value) || (isSizeUtility(property, value) || layoutUtility(property, value)) || appearanceValue(property,value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(options.verifiedResponsiveScope && /^(?:[a-z0-9][a-z0-9-]{0,31}:max-)?[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) throw new Error('That style value or breakpoint is not supported.');
 
   const originalSource = options.sourceText ?? readFileSync(filePath, 'utf8');
   // Parse without the BOM so source coordinates match the file-backed AST.
@@ -1575,7 +1597,7 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
     return line !== undefined && element.getStartLineNumber() === line;
   });
   if (!target) return { success: false as const, reason: 'The selected source element could not be found.' };
-  if ((property === 'objectFit' || property === 'objectPosition') && target.getTagNameNode().getText() !== 'img' && !isNextImage(target)) return { success: false as const, reason: 'Choose a source-mapped image to adjust its framing.' };
+  if ((property === 'objectFit' || property === 'objectPosition') && !['img', 'video'].includes(target.getTagNameNode().getText()) && !isNextImage(target)) return { success: false as const, reason: 'Choose a source-mapped image to adjust its framing.' };
   if (options.important && !['a', 'button'].includes(target.getTagNameNode().getText()) && !isNextLink(target)) return { success: false as const, reason: 'Button style priority is only available on links and buttons.' };
 
   const classAttr = target.getAttribute('className');
@@ -1589,13 +1611,23 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
   if (!literal) return { success: false as const, reason: 'This element uses dynamic styles and cannot be edited safely.' };
 
   const original = literal.getLiteralValue();
+  const rawLiteral = literal.getText();
+  const rawContent = rawLiteral.slice(1, -1);
+  if (rawContent !== original) return { success: false as const, reason: 'This className contains JavaScript escapes. Edit the literal in source to preserve its spelling.' };
   const prefix = breakpoint ? `${breakpoint}:` : '';
-  const tokens = original.split(/\s+/).filter(Boolean);
+  const spans = [...original.matchAll(/\S+/g)].map(match => ({ token: match[0], start: match.index }));
+  const tokens = spans.map(span => span.token);
   const baseUtility = (token: string) => token.slice(prefix.length).replace(/^!|!$/g, '');
   const effects = property === 'backgroundImage' || property === 'boxShadow';
-  const matches = tokens.map((token, index) => ({ token, index })).filter(({ token }) => token.startsWith(prefix) && rule.pattern.test(baseUtility(token)));
+  const matches = tokens.map((token, index) => ({ token, index })).filter(({ token }) => token.startsWith(prefix) && (rule.pattern.test(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token)))));
+  if (Object.hasOwn(sizePrefixes, property)) {
+    const family = sizePrefixes[property as SizeProperty] + '-';
+    const unsupported = tokens.find(token => token.startsWith(prefix) && baseUtility(token).startsWith(family)
+      && !matches.some(match => match.token === token));
+    if (unsupported) return { success: false as const, reason: 'This size is controlled by a custom source declaration.' };
+  }
   if (!effects && matches.length > 1) return { success: false as const, reason: 'This element has conflicting styles in this state. Resolve the conflict in code before editing.' };
-  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !rule.values.has(baseUtility(token))))) {
+  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token))) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !rule.values.has(baseUtility(token))))) {
     return { success: false as const, reason: 'This style uses a custom value that cannot be replaced safely. Nothing was changed.' };
   }
   if(effects){
@@ -1610,14 +1642,29 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
   const oldToken = effects ? matches.map(item=>item.token).join(' ') : index >= 0 ? tokens[index] : '';
   const nextToken = `${prefix}${options.important || matches.some(({token})=>token.slice(prefix.length).startsWith('!')||token.endsWith('!')) ? '!' : ''}${value}`;
   const newToken = nextToken;
-  if (effects) { for(const item of [...matches].reverse())tokens.splice(item.index,1);tokens.splice(index<0?tokens.length:index,0,nextToken); }
-  else if (index >= 0) tokens[index] = nextToken;
-  else tokens.push(nextToken);
-  const updated = oldToken === nextToken ? original : tokens.join(' ');
-  if (updated !== original) literal.setLiteralValue(updated);
-  const updatedSource = bom + sourceFile.getFullText();
-  if (!dryRun) sourceFile.saveSync();
-  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  let updated = original;
+  if (oldToken !== nextToken) {
+    if (index < 0) {
+      const last = spans.at(-1);
+      const end = last ? last.start + last.token.length : 0;
+      updated = original.slice(0, end) + (last ? ' ' : '') + nextToken + original.slice(end);
+    } else {
+      for (const { index: removed } of matches.slice(1).reverse()) {
+        const span = spans[removed];
+        const previous = spans[removed - 1];
+        updated = updated.slice(0, previous.start + previous.token.length) + updated.slice(span.start + span.token.length);
+      }
+      const span = spans[index];
+      updated = updated.slice(0, span.start) + nextToken + updated.slice(span.start + span.token.length);
+    }
+  }
+  const targetLine = target.getStartLineNumber();
+  const start = literal.getStart();
+  const updatedSource = parseSource.slice(0, start + 1) + updated + parseSource.slice(start + rawLiteral.length - 1);
+  if (!dryRun && updated !== original) {
+    project.getFileSystem().writeFileSync(sourceFile.getFilePath(), bom + updatedSource);
+  }
+  return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: targetLine, updatedSource: dryRun ? bom + updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
 }
 
 export function inspectElement(options: InspectOptions): InspectResult { return perfSync('inspect', () => inspectElementUnmeasured(options)); }

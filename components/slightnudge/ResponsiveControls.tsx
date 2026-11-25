@@ -54,11 +54,11 @@ export function ResponsiveControls({ width, requestedWidth, scope, scopes, loadi
           aria-label="Responsive edit scope"
           data-input-group="scope"
           value={scope}
-          disabled={disabled || loading || scopeDisabled}
+          disabled={disabled || scopeDisabled}
           title={scopeDisabled ? 'Open the editing window to edit responsive styles.' : error || 'All sizes changes the base style. A breakpoint changes that size and larger screens.'}
           onChange={event => onScope(event.target.value)}
         >
-          <option value="">{loading ? 'Reading project…' : 'All sizes'}</option>
+          <option value="">All sizes</option>
           {scope && !selected && <option value={scope} disabled>{scope} · unavailable</option>}
           {scopes.map(item => <option key={item.name} value={item.name}>{item.name} · {Math.ceil(item.minWidth)}px+</option>)}
         </select>

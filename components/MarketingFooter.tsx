@@ -23,6 +23,7 @@ export function MarketingFooter() {
           <Link href="/#principles">Product</Link>
           <Link href="/pricing">Pricing</Link>
           <Link href="/how-it-works">Guide</Link>
+          <Link href="/workspace">Workspace</Link>
         </nav>
 
         <div className="sn-footer-utilities" aria-label="More links">

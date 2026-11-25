@@ -77,11 +77,15 @@ export function getBridgeClient(targetRepositoryId = '') {
       send('source-selection', marker, event.target);
     }, true);
 
-    const pathsMatch = (p1?: string | null, p2?: string | null): boolean => {
+    const pathsMatch = (p1, p2) => {
       if (!p1 || !p2) return false;
       if (p1 === p2) return true;
-      const n1 = p1.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase();
-      const n2 = p2.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase();
+      const norm = (p) => {
+        const s = p.split(String.fromCharCode(92)).join('/').toLowerCase();
+        return s.startsWith('./') ? s.slice(2) : (s.startsWith('/') ? s.slice(1) : s);
+      };
+      const n1 = norm(p1);
+      const n2 = norm(p2);
       return n1 === n2 || n1.endsWith('/' + n2) || n2.endsWith('/' + n1);
     };
 
@@ -155,7 +159,7 @@ export function getBridgeClient(targetRepositoryId = '') {
       send('source-rect', selected);
     });
 
-    let scrollAdapterTimer: any = null;
+    let scrollAdapterTimer = null;
     window.addEventListener('scroll', () => {
       if (scrollAdapterTimer) clearTimeout(scrollAdapterTimer);
       scrollAdapterTimer = setTimeout(() => {

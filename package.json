@@ -18,6 +18,7 @@
     "test:manipulation": "tsx test/direct-manipulation.test.ts && tsx test/review-consent.browser.ts --direct-manipulation",
     "test:drag-move": "tsx test/drag-move.test.ts && tsx test/review-consent.browser.ts --drag-move",
     "test:draft": "tsx test/jsx-text.test.ts && tsx test/continuous-draft.test.ts && tsx test/review-consent.browser.ts --continuous-draft",
+    "test:resize": "tsx test/resize-plan.test.ts && tsx test/resize-source.browser.test.ts",
     "test:source-canvas": "tsx test/hmr-sync.test.ts && tsx test/source-rendered-bridge.test.ts && tsx test/review-consent.browser.ts --unified-canvas --gates",
     "test:buttons": "tsx test/button-editing.test.ts && tsx test/review-consent.browser.ts --buttons --gates",
     "test:image-framing": "tsx test/image-framing.test.ts && tsx test/review-consent.browser.ts --image-framing --gates",

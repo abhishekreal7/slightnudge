@@ -3,13 +3,13 @@
 .search { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 9px; border: 1px solid var(--editor-line, #e6e9e7); border-radius: 7px; background: var(--editor-field, #f5f6f5); color: var(--editor-muted, #879089); }
 .search:focus-within { border-color: #91ab9e; box-shadow: 0 0 0 2px #24654f0a; }
 .search input { width: 100%; min-width: 0; padding: 6px 0; border: 0; outline: none; background: transparent; color: #3e4942; font: inherit; font-size: 12px; }
-.search input::placeholder { color: #929991; }
+.search input::placeholder { color: #5e6b62; }
 .search input::-webkit-search-cancel-button { display: none; }
 .search > svg { flex-shrink: 0; }
 .search button { display: flex; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: #7c857f; cursor: pointer; }
 .search button:hover { background: #e8ece9; }
 .layers { flex: 1; min-height: 0; overflow: auto; padding: 3px 8px 12px; scrollbar-width: thin; scrollbar-color: #d9dfdb transparent; }
-.empty { margin: 12px 8px; color: #84918c; font-size: 12px; line-height: 1.6; }
+.empty { margin: 12px 8px; color: #5e6b62; font-size: 12px; line-height: 1.6; }
 .empty p { margin: 0; }
 .empty button { display: block; margin-top: 8px; border: 0; padding: 0; background: transparent; color: #24654f; font: inherit; cursor: pointer; }
 .row { display: flex; align-items: center; min-height: 32px; margin: 2px 0; padding-right: 6px; border-radius: 6px; }
@@ -28,7 +28,7 @@
 .row[data-layer-kind='media'] .select > svg { color: #b28c4c; }
 .row[data-layer-kind='field'] .select > svg { color: #6683a7; }
 .select > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.select > small { margin-left: auto; padding: 0 4px; border-radius: 3px; background: #e9edea; color: #89948e; font-size: 10px; font-variant-numeric: tabular-nums; }
+.select > small { margin-left: auto; padding: 0 4px; border-radius: 3px; background: #e9edea; color: #566359; font-size: 10px; font-variant-numeric: tabular-nums; }
 .select:disabled { opacity: .55; cursor: default; }
 .row[data-selected='true'] .select { color: #205b45; font-weight: 500; }
 .row[data-selected='true'] .select > svg { color: #218064; }

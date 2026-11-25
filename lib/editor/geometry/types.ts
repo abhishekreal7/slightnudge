@@ -197,6 +197,8 @@ export type CssDisplay =
   | 'inline-flex'
   | 'grid'
   | 'inline-grid'
+  | 'flow-root'
+  | 'table'
   | 'contents'
   | 'none';
 

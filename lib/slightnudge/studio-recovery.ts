@@ -10,6 +10,7 @@ export interface StudioRecoveryRecord {
   sourcePath?: string;
   filePath: string;
   startedAt: number;
+  confirmed?: boolean;
   view: unknown;
 }
 

@@ -10,6 +10,7 @@ import { SOURCE_CANVAS_PROTOCOL } from '@/lib/slightnudge/source-canvas-contract
 import windowStyles from './source-window.module.css';
 import canvasStyles from './imported-canvas.module.css';
 import { findSourceElementInDocument, getIframeArtboardOffset } from './direct-manipulation-engine';
+import { buildRoundedRectPath } from './selection-style';
 export { getIframeArtboardOffset };
 
 export interface SourceSelection {
@@ -68,6 +69,7 @@ export interface SourceCanvasHandle {
   updateSelectionRectDirect?(rect: { left?: number; top?: number; width?: number; height?: number }): void;
   updateSelectionTransform?(dx: number, dy: number): void;
   measureNow?(): void;
+  syncSelection?(): void;
 }
 
 export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
@@ -82,7 +84,15 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
 }>(function SourceProjectCanvas({ repositoryId, localPageId, width, blocked, windowMode = false, continuousDraft = false, browseMode = false, destinationMode = false, onDestination, onSelect, onNotice, onClearSelection, onLayers, onGeometry, onReady, onViewport, onText, renderSelection }, ref) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [input, setInput] = useState('http://127.0.0.1:3001');
-  const [url, setUrl] = useState('');
+  const initialSession = useRef(typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : '');
+  const [url, setUrl] = useState(() => {
+    if (typeof window === 'undefined' || repositoryId) return '';
+    const next = new URL(`/studio/preview/${encodeURIComponent(localPageId || 'fixture-1')}`, window.location.origin);
+    next.searchParams.set('__slightnudge_parent', window.location.origin);
+    next.searchParams.set('__slightnudge_session', initialSession.current);
+    if (!windowMode) next.searchParams.set('__slightnudge_canvas', '1');
+    return next.toString();
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
@@ -99,7 +109,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   const readyRef = useRef(false);
   const syncFailed = useRef(false);
   const [framework, setFramework] = useState('Checking project…');
-  const session = useRef('');
+  const session = useRef(initialSession.current);
   const documentUrl = useRef('');
   const selected = useRef<SourceSelection | null>(null);
   const selectionBoxRef = useRef<HTMLDivElement>(null);
@@ -110,7 +120,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   const autoConnected = useRef(false);
   const modeRef = useRef(browseMode); modeRef.current = browseMode;
   const props = useRef({ blocked, onSelect, onNotice, onClearSelection, onLayers, onGeometry, onReady, onViewport, onText }); props.current = { blocked, onSelect, onNotice, onClearSelection, onLayers, onGeometry, onReady, onViewport, onText };
-  const requests = useRef(new Map<string, { resolve(selection?: SourceSelection): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }> () );
+  const requests = useRef(new Map<string, { resolve(selection?: SourceSelection): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>());
   useEffect(() => {
     if (repositoryId || windowMode || !ready) return;
     const iframe = frame.current, doc = iframe?.contentDocument;
@@ -149,29 +159,103 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     const cd = frame.current.contentDocument;
     const mainCanvas = document.querySelector('main[data-editor-canvas]');
 
+    let observedEl: HTMLElement | null = null;
+    let targetObserver: ResizeObserver | null = null;
+    let mutationObserver: MutationObserver | null = null;
+    let lastSyncTop = -1;
+    let lastSyncLeft = -1;
+    let lastSyncWidth = -1;
+    let lastSyncHeight = -1;
+
     const syncSelectionPosition = () => {
-      if (typeof window !== 'undefined' && (window as any).__slightnudge_gesture_active) return;
+      if (typeof window !== 'undefined' && (window as any).__slightnudge_move_active) return;
       const doc = frame.current?.contentDocument;
       if (doc && selected.current) {
         const targetEl = findSourceElementInDocument(doc, selected.current);
         if (targetEl && targetEl.isConnected && selectionBoxRef.current) {
+          if (targetEl !== observedEl) {
+            targetObserver?.disconnect();
+            mutationObserver?.disconnect();
+            observedEl = targetEl;
+            targetObserver = new ResizeObserver(() => {
+              syncSelectionPosition();
+            });
+            targetObserver.observe(targetEl);
+            if (targetEl.parentElement) targetObserver.observe(targetEl.parentElement);
+
+            mutationObserver = new MutationObserver(() => {
+              syncSelectionPosition();
+            });
+            mutationObserver.observe(targetEl, {
+              characterData: true,
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['style', 'class'],
+            });
+          }
           const r = targetEl.getBoundingClientRect();
           const { offsetTop, offsetLeft } = getIframeArtboardOffset(frame.current);
           const top = r.top + offsetTop;
           const left = r.left + offsetLeft;
+          const liveW = r.width;
+          const liveH = r.height;
+          if (
+            Math.abs(top - lastSyncTop) < 0.25 &&
+            Math.abs(left - lastSyncLeft) < 0.25 &&
+            Math.abs(liveW - lastSyncWidth) < 0.25 &&
+            Math.abs(liveH - lastSyncHeight) < 0.25
+          ) {
+            return;
+          }
+          lastSyncTop = top;
+          lastSyncLeft = left;
+          lastSyncWidth = liveW;
+          lastSyncHeight = liveH;
+          const oldRect = selected.current.rect;
+          const newRect = { top, left, width: liveW, height: liveH };
           selectionBoxRef.current.style.top = `${top}px`;
           selectionBoxRef.current.style.left = `${left}px`;
-          selectionBoxRef.current.style.width = `${r.width}px`;
-          selectionBoxRef.current.style.height = `${r.height}px`;
+          selectionBoxRef.current.style.width = `${liveW}px`;
+          selectionBoxRef.current.style.height = `${liveH}px`;
           selectionBoxRef.current.style.transform = '';
+
+          // Instant synchronized SVG outline adaptation so the layout window acts as siamese twins with zero lag
+          const fontSizePx = parseFloat(selected.current.computed?.fontSize || '16') || 16;
+          const isText = /^(h[1-6]|p|span|a|button|label|strong|em|small|b|i)$/i.test(selected.current.tagName);
+          const padX = isText ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
+          const padY = isText ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
+          const d = buildRoundedRectPath(-padX, -padY, liveW + padX * 2, liveH + padY * 2, { tl: 2, tr: 2, br: 2, bl: 2 });
+          const halo = selectionBoxRef.current.querySelector('path[class*="outlineHalo"]');
+          const accent = selectionBoxRef.current.querySelector('path[class*="outlineAccent"]');
+          halo?.setAttribute('d', d);
+          accent?.setAttribute('d', d);
+
           selected.current = {
             ...selected.current,
-            rect: { top, left, width: r.width, height: r.height },
+            rect: newRect,
           };
+          if (
+            !oldRect ||
+            Math.abs(oldRect.width - newRect.width) > 0.5 ||
+            Math.abs(oldRect.height - newRect.height) > 0.5 ||
+            Math.abs(oldRect.left - newRect.left) > 0.5 ||
+            Math.abs(oldRect.top - newRect.top) > 0.5
+          ) {
+            setGeometry(prev => (prev ? { ...prev, rect: newRect } : prev));
+            props.current.onGeometry?.({ ...selected.current, rect: newRect });
+          }
         }
       }
     };
     syncSelectionRef.current = syncSelectionPosition;
+
+    let rafId = 0;
+    const continuousSync = () => {
+      syncSelectionPosition();
+      rafId = requestAnimationFrame(continuousSync);
+    };
+    rafId = requestAnimationFrame(continuousSync);
 
     const onScroll = () => {
       if (typeof window !== 'undefined' && (window as any).__slightnudge_gesture_active) return;
@@ -228,6 +312,10 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     window.addEventListener('resize', onScroll, { passive: true });
 
     return () => {
+      cancelAnimationFrame(rafId);
+      targetObserver?.disconnect();
+      mutationObserver?.disconnect();
+      observedEl = null;
       syncSelectionRef.current = null;
       try {
         cw?.removeEventListener('scroll', onScroll);
@@ -251,11 +339,17 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   useEffect(() => {
     if (!repositoryId) {
       setPageHeight(720);
-      session.current = crypto.randomUUID(); readyRef.current = false; setReady(false); setGeometry(null);
+      if (!session.current) session.current = crypto.randomUUID();
       const next = new URL(`/studio/preview/${encodeURIComponent(localPageId || 'fixture-1')}`, window.location.origin);
       next.searchParams.set('__slightnudge_parent', window.location.origin); next.searchParams.set('__slightnudge_session', session.current);
       if (!windowMode) next.searchParams.set('__slightnudge_canvas', '1');
-      documentUrl.current = next.toString(); setUrl(next.toString()); return;
+      const targetUrl = next.toString();
+      documentUrl.current = targetUrl;
+      if (url !== targetUrl) {
+        readyRef.current = false; setReady(false); setGeometry(null);
+        setUrl(targetUrl);
+      }
+      return;
     }
     let active = true;
     fetch(`/api/slightnudge/repositories/${encodeURIComponent(repositoryId)}`).then(async response => {
@@ -269,10 +363,19 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   }, [repositoryId, localPageId, windowMode]);
 
   useEffect(() => {
+    let listening = true;
+    let negotiation = 0;
+    let pending = false;
     const receive = (event: MessageEvent) => {
       if (!url || event.origin !== new URL(url).origin || event.source !== frame.current?.contentWindow) return;
       const message = event.data;
-      if (message?.channel !== 'slightnudge' || message.session !== session.current) return;
+      if (message?.channel !== 'slightnudge') return;
+      if ((message.type === 'bridge-ready' || message.type === 'source-selection') && typeof message.session === 'string' && message.session) {
+        if (session.current !== message.session) {
+          session.current = message.session;
+        }
+      }
+      if (message.session !== session.current) return;
       if (!windowMode && repositoryId && message.repositoryId === repositoryId) {
         if (message.type === 'source-canvas-size' && Number.isInteger(message.height) && message.height >= 240 && message.height <= 60000) { setPageHeight(message.height); return; }
         if (message.type === 'source-canvas-wheel') {
@@ -288,21 +391,37 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       if (message.type === 'bridge-ready') {
         if (continuousDraft && repositoryId && message.protocol !== SOURCE_CANVAS_PROTOCOL) { readyRef.current = false; setReady(false); setError('This project’s editing adapter needs an update. Open project setup, remove and enable source mapping, then restart its local dev server and reconnect.'); return; }
         if (continuousDraft && repositoryId && message.repositoryId !== repositoryId) { setError('This preview does not have the current adapter for this project. Update its source adapter in project setup, then reconnect.'); return; }
-        frame.current?.contentWindow?.postMessage({ channel: 'slightnudge', session: session.current, type: 'bridge-ack' }, event.origin);
-        if (acknowledgedSession.current === session.current && readyRef.current) return;
-        acknowledgedSession.current = session.current;
-        if (!syncFailed.current) {
+        const currentSession = session.current;
+        const acknowledge = () => frame.current?.contentWindow?.postMessage({ channel: 'slightnudge', session: currentSession, type: 'bridge-ack' }, event.origin);
+        if (acknowledgedSession.current === currentSession && readyRef.current) { acknowledge(); return; }
+        syncFailed.current = false;
+        if (pending) return;
+        pending = true;
+        const attempt = ++negotiation;
+        const isCurrent = () => listening && session.current === currentSession && negotiation === attempt;
+        const finish = () => {
+          if (!isCurrent()) return;
+          pending = false;
+          acknowledgedSession.current = currentSession;
           readyRef.current = true;
+          acknowledge();
           setReady(true);
           setError('');
           props.current.onReady?.();
-          if (windowMode) void command('set-mode', null, { edit: !modeRef.current }).catch(cause => setError(cause.message));
+        };
+        finish();
+        if (windowMode) {
+          void command('set-mode', null, { edit: !modeRef.current }).catch(() => {
+            // Without an acknowledgement, the live document will announce
+            // again. A mode reply lost during navigation can be retried.
+            if (isCurrent()) pending = false;
+          });
         }
         return;
       }
       if (message.type === 'source-route' || message.type === 'selection-cleared') { selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
       if (message.type === 'source-viewport' && Number.isInteger(message.width) && message.width > 0 && message.width <= 20000) { props.current.onViewport?.(message.width, typeof message.initialFontSize === 'number' && message.initialFontSize > 0 && message.initialFontSize < 1024 ? message.initialFontSize : undefined); return; }
-      if (message.type === 'source-navigating') { readyRef.current = false; setReady(false); selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
+      if (message.type === 'source-navigating') { negotiation++; pending = false; readyRef.current = false; setReady(false); selected.current = null; setGeometry(null); props.current.onClearSelection(); return; }
       if (message.type === 'source-tree' && Array.isArray(message.layers) && message.layers.length <= 1000) { props.current.onLayers?.(message.layers); return; }
       if (message.type === 'destination-hover' && destinationRef.current) {
         const { offsetTop, offsetLeft } = getIframeArtboardOffset(frame.current);
@@ -321,7 +440,6 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       if (message.type === 'selection-refused') { props.current.onNotice(typeof message.reason === 'string' ? message.reason : 'This source element cannot be selected uniquely.'); return; }
       if (message.type === 'source-rect' && message.selection?.rect) {
         if (typeof window !== 'undefined' && (window as any).__slightnudge_gesture_active) return;
-        if (isScrollingRef.current) return;
         const { offsetTop, offsetLeft } = getIframeArtboardOffset(frame.current);
         const adjustedRect = {
           top: message.selection.rect.top + offsetTop,
@@ -331,7 +449,13 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
         };
         const sanitized = { ...message.selection, rect: adjustedRect, transformChain: sanitizeTransformChain(message.selection.transformChain) };
         selected.current = sanitized;
-        if (selectionBoxRef.current) selectionBoxRef.current.style.transform = '';
+        if (selectionBoxRef.current) {
+          selectionBoxRef.current.style.top = `${adjustedRect.top}px`;
+          selectionBoxRef.current.style.left = `${adjustedRect.left}px`;
+          selectionBoxRef.current.style.width = `${adjustedRect.width}px`;
+          selectionBoxRef.current.style.height = `${adjustedRect.height}px`;
+          selectionBoxRef.current.style.transform = '';
+        }
         setGeometry(prev => {
           if (!prev) return sanitized;
           if (
@@ -372,7 +496,13 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
         } else request.reject(new Error(message.reason || 'The live page could not verify this preview.'));
         return;
       }
-      if (message.type !== 'source-selection' || modeRef.current || props.current.blocked && Boolean(repositoryId) && !continuousDraft || !readyRef.current || syncFailed.current) return;
+      if (message.type !== 'source-selection' || modeRef.current || props.current.blocked && Boolean(repositoryId) && !continuousDraft) return;
+      if (!readyRef.current) {
+        readyRef.current = true;
+        setReady(true);
+        props.current.onReady?.();
+      }
+      syncFailed.current = false;
       const value = message.selection;
       if (!value || typeof value.path !== 'string' || value.path.length > 1000 || !Number.isSafeInteger(value.line) || value.line < 1 || !Number.isSafeInteger(value.column) || value.column < 1 || !value.computed || typeof value.className !== 'string' || typeof value.tagName !== 'string') return;
       if (value.tagName !== value.sourceTagName) { selected.current = null; props.current.onClearSelection(); props.current.onNotice('The clicked element has no exact source marker. Nothing was changed.'); return; }
@@ -387,7 +517,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       selected.current = sanitized; setGeometry(sanitized); props.current.onSelect(sanitized);
     };
     window.addEventListener('message', receive);
-    return () => { window.removeEventListener('message', receive); };
+    return () => { listening = false; window.removeEventListener('message', receive); };
   }, [url, repositoryId, continuousDraft, windowMode]);
   useEffect(() => { if ((windowMode || !repositoryId) && ready) { void command('set-mode', null, { edit: !browseMode, destination: destinationMode }).catch(cause => props.current.onNotice(cause.message)); if (browseMode) { selected.current = null; setGeometry(null); props.current.onClearSelection(); } } if (!destinationMode) setDestination(null); }, [browseMode, ready, windowMode, destinationMode, repositoryId]);
   useEffect(() => () => {
@@ -396,21 +526,21 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   }, []);
 
   const command: SourceCanvasHandle['command'] = (operation, selection, extra = {}) => {
-      if (operation === 'gesture') {
-        if (url && frame.current?.contentWindow) {
-          frame.current.contentWindow.postMessage({ channel: 'slightnudge', session: session.current, type: 'source-edit', operation, selection, ...extra }, new URL(url).origin);
-        }
-        return Promise.resolve(undefined);
+    if (operation === 'gesture') {
+      if (url && frame.current?.contentWindow) {
+        frame.current.contentWindow.postMessage({ channel: 'slightnudge', session: session.current, type: 'source-edit', operation, selection, ...extra }, new URL(url).origin);
       }
-      return new Promise<SourceSelection | undefined>((resolve, reject) => {
-        if (!url || !frame.current?.contentWindow) { reject(new Error('Connect the project preview first.')); return; }
-        const requestId = crypto.randomUUID();
-        const hydrationOperation = ['begin-text', 'preview', 'restore', 'check', 'verify-batch', 'verify-document'].includes(operation);
-        const timer = setTimeout(() => { requests.current.delete(requestId); reject(new Error('The live page did not acknowledge this operation.')); }, operation === 'verify' ? 1500 : hydrationOperation ? 15000 : 5000);
-        requests.current.set(requestId, { resolve, reject, timer });
-        frame.current.contentWindow.postMessage({ channel: 'slightnudge', session: session.current, type: 'source-edit', requestId, operation, selection, ...extra }, new URL(url).origin);
-      });
-    };
+      return Promise.resolve(undefined);
+    }
+    return new Promise<SourceSelection | undefined>((resolve, reject) => {
+      if (!url || !frame.current?.contentWindow) { reject(new Error('Connect the project preview first.')); return; }
+      const requestId = crypto.randomUUID();
+      const hydrationOperation = ['begin-text', 'preview', 'restore', 'check', 'verify-batch', 'verify-document'].includes(operation);
+      const timer = setTimeout(() => { requests.current.delete(requestId); reject(new Error('The live page did not acknowledge this operation.')); }, operation === 'verify' ? 1500 : hydrationOperation ? 15000 : 5000);
+      requests.current.set(requestId, { resolve, reject, timer });
+      frame.current.contentWindow.postMessage({ channel: 'slightnudge', session: session.current, type: 'source-edit', requestId, operation, selection, ...extra }, new URL(url).origin);
+    });
+  };
   useImperativeHandle(ref, () => ({
     command,
     sendGesture: (selection, extra = {}) => {
@@ -425,6 +555,9 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       } catch {
         return null;
       }
+    },
+    syncSelection: () => {
+      syncSelectionRef.current?.();
     },
     updateSelectionRect: (rect: { left: number; top: number; width: number; height: number }) => {
       if (selectionBoxRef.current) {
@@ -444,6 +577,18 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
         if (typeof rect.top === 'number') selectionBoxRef.current.style.top = `${rect.top}px`;
         if (typeof rect.width === 'number') selectionBoxRef.current.style.width = `${rect.width}px`;
         if (typeof rect.height === 'number') selectionBoxRef.current.style.height = `${rect.height}px`;
+      }
+      if (selected.current) {
+        selected.current = {
+          ...selected.current,
+          rect: {
+            ...selected.current.rect,
+            ...(typeof rect.left === 'number' ? { left: rect.left } : {}),
+            ...(typeof rect.top === 'number' ? { top: rect.top } : {}),
+            ...(typeof rect.width === 'number' ? { width: rect.width } : {}),
+            ...(typeof rect.height === 'number' ? { height: rect.height } : {}),
+          },
+        };
       }
     },
     updateSelectionTransform: (dx: number, dy: number) => {
@@ -515,7 +660,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       }
       if (!data?.url) throw new Error('The local preview did not return a valid address.');
       const next = new URL(data.url); session.current = crypto.randomUUID();
-      try { sessionStorage.setItem(`slightnudge:preview-url:${repositoryId}`, data.url); } catch {}
+      try { sessionStorage.setItem(`slightnudge:preview-url:${repositoryId}`, data.url); } catch { }
       documentUrl.current = next.toString();
       syncFailed.current = false;
       setReady(false);
@@ -535,7 +680,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     if (!repositoryId || framework !== 'Next.js' || autoConnected.current || blocked || loading) return;
     if (url) { autoConnected.current = true; return; }
     let address = new URLSearchParams(window.location.search).get('preview');
-    try { address ||= sessionStorage.getItem(`slightnudge:preview-url:${repositoryId}`); } catch {}
+    try { address ||= sessionStorage.getItem(`slightnudge:preview-url:${repositoryId}`); } catch { }
     if (address) { autoConnected.current = true; setInput(address); void connectTo(address); }
   }, [windowMode, repositoryId, framework, blocked, loading, url]);
   useEffect(() => {
@@ -579,12 +724,12 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
   }
 
   const connection = repositoryId && (!url || !windowMode) && <form onSubmit={connect} className={windowMode ? `${windowStyles.connection} ${url ? windowStyles.connected : ''}` : canvasStyles.form} onClick={event => event.stopPropagation()}>
-      {windowMode && !url && <><strong>Open your local preview</strong><p>Your site, with editing tools on top. Changes stay in your local project.</p></>}
-      <label className="text-slate-500" htmlFor="source-preview-url">Project URL</label>
-      <input id="source-preview-url" value={input} onChange={event => setInput(event.target.value)} disabled={blocked || loading || framework !== 'Next.js'} className="flex-1 rounded-md border border-slate-200 bg-white px-3 py-2" />
-      <button disabled={blocked || loading || framework !== 'Next.js'} className="rounded-md border border-slate-200 bg-white px-3 py-2">{loading ? 'Connecting…' : 'Connect'}</button>
-      {!windowMode && ready && <button type="button" disabled={blocked} onClick={openWindow} className="rounded-md border border-slate-200 bg-white px-3 py-2">Open editing window ↗</button>}
-    </form>;
+    {windowMode && !url && <><strong>Open your local preview</strong><p>Your site, with editing tools on top. Changes stay in your local project.</p></>}
+    <label className="text-slate-500" htmlFor="source-preview-url">Project URL</label>
+    <input id="source-preview-url" value={input} onChange={event => setInput(event.target.value)} disabled={blocked || loading || framework !== 'Next.js'} className="flex-1 rounded-md border border-slate-200 bg-white px-3 py-2" />
+    <button disabled={blocked || loading || framework !== 'Next.js'} className="rounded-md border border-slate-200 bg-white px-3 py-2">{loading ? 'Connecting…' : 'Connect'}</button>
+    {!windowMode && ready && <button type="button" disabled={blocked} onClick={openWindow} className="rounded-md border border-slate-200 bg-white px-3 py-2">Open editing window ↗</button>}
+  </form>;
   return <section className={windowMode ? windowStyles.canvas : 'w-full flex flex-col gap-3'} aria-label="Actual project preview" data-source-ready={ready} data-source-key={geometry?.key}>
     {repositoryId && !windowMode && connectionHost ? createPortal(<div className={canvasStyles.connection} onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <details open={!url}><summary>{ready ? 'Preview connected' : 'Connect local preview'}</summary>{connection}</details>
@@ -596,7 +741,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     {url && <div data-selection-artboard className={windowMode ? windowStyles.artboard : 'relative mx-auto'} style={{ width, flexShrink: 0, maxWidth: width === '100%' ? '100%' : undefined }}>
       <iframe ref={frame} title="Actual project" src={url} onLoad={() => setDocumentRevision(value => value + 1)} scrolling={!windowMode ? 'no' : undefined} inert={!ready} tabIndex={ready ? 0 : -1} className="block w-full border-0 bg-white" style={{ height: windowMode ? '100dvh' : pageHeight, pointerEvents: ready ? 'auto' : 'none' }} />
       {geometry && ready && renderSelection && <div className="absolute pointer-events-none" style={{ inset: 0, zIndex: 30, overflow: 'visible' }}><div ref={selectionBoxRef} style={{ position: 'absolute', top: geometry.rect.top, left: geometry.rect.left, width: geometry.rect.width, height: geometry.rect.height, willChange: 'transform' }}>{renderSelection(geometry)}</div></div>}
-      {destinationMode && destination && ready && <div className={windowStyles.destinationTarget} aria-label="Move destination preview" style={{ top: destination.rect.top, left: destination.rect.left, width: destination.rect.width, height: destination.rect.height }}><span>Move to end</span><i/></div>}
+      {destinationMode && destination && ready && <div className={windowStyles.destinationTarget} aria-label="Move destination preview" style={{ top: destination.rect.top, left: destination.rect.left, width: destination.rect.width, height: destination.rect.height }}><span>Move to end</span><i /></div>}
     </div>}
   </section>;
 });

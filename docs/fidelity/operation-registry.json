@@ -1,0 +1,1001 @@
+[
+  {
+    "id": "SEL-01",
+    "entry": "Canvas hover, leave, click, empty-space click and Escape (B:358–427, E:3766–3779)",
+    "client": "sourceCanvasRuntime → receiveSourceSelection / receiveSourceGeometry / setSelectedLayerState",
+    "route": "inspect or repositories/[id]/inspect on selection",
+    "engine": "inspectElement, source instrumentation and identity mapping",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "SEL-02",
+    "entry": "Layer row select, hover, keyboard button activation (L:87–104)",
+    "client": "SourceLayers → revealSourceLayer / sourceCanvas command",
+    "route": "inspect or repositories/[id]/inspect",
+    "engine": "inspectElement",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "SEL-03",
+    "entry": "Expand/collapse tree, search, clear search or Escape (L:80–104)",
+    "client": "SourceLayers state",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SEL-04",
+    "entry": "Deselect in formatting menu or design footer (E:3175,4470)",
+    "client": "setSelectedLayer",
+    "route": "—",
+    "engine": "bridge selection reset",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SEL-05",
+    "entry": "Switch to shared definition, return to instance, jump to Edit props (E:3044–3046,3966–3967)",
+    "client": "openDefinitionStyles / setDefinitionStyleKey / setWindowPanel",
+    "route": "inspect or repositories/[id]/inspect",
+    "engine": "inspectElement / instance ownership",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "GEO-01",
+    "entry": "Drag Move handle, mouse or pointer (E:3012–3022)",
+    "client": "startDragMove → direct manipulation engine → triggerBackendPreview",
+    "route": "preview move or reorder",
+    "engine": "nudgeElement / reorderElement",
+    "kind": "translate class or reorder",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-02",
+    "entry": "Move popover Up, Down, Left, Right (E:3026–3033)",
+    "client": "nudgeTranslation → triggerBackendPreview",
+    "route": "preview move",
+    "engine": "nudgeElement",
+    "kind": "translate class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-03",
+    "entry": "Focused Move arrows, modifier steps, workspace selection arrows (E:2702–2725,3015–3020)",
+    "client": "nudgeTranslation",
+    "route": "preview move",
+    "engine": "nudgeElement",
+    "kind": "translate class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-04",
+    "entry": "Resize handles at available edges/corners and inspector Drag to resize width (E:3432–3454,4091–4095)",
+    "client": "startResize → pointer release → triggerBackendPreview",
+    "route": "preview style, sizing/move as geometry policy allows",
+    "engine": "updateStaticTailwindClass / nudgeElement",
+    "kind": "size class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-05",
+    "entry": "Focused resize arrows or Home/End (E:2233–2270,3446–3447,4091–4094)",
+    "client": "resizeWithKeyboard",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass",
+    "kind": "size class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-06",
+    "entry": "Radius grip drag and arrows/Home/End (E:1434–1458,3375–3388)",
+    "client": "startRadiusDrag / handleRadiusKeyDown",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass",
+    "kind": "radius class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "GEO-07",
+    "entry": "Aspect lock button and resize modifier state (E:1639–1960,3348–3351)",
+    "client": "toggleAspectLock / resize gesture constraints",
+    "route": "—",
+    "engine": "direct manipulation geometry",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "GEO-08",
+    "entry": "Cancel via Escape, pointercancel, lost focus/capture (E:2155–2227)",
+    "client": "gesture rollback/reset",
+    "route": "—",
+    "engine": "bridge/overlay reset",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "ORD-01",
+    "entry": "Move earlier and later in formatting options (E:3162–3165)",
+    "client": "reorderSibling",
+    "route": "preview reorder",
+    "engine": "reorderElement",
+    "kind": "reorder",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ORD-02",
+    "entry": "Move to another container, target click, Cancel/Escape (E:3169,3770–3774)",
+    "client": "setDestinationMode / onDestination / cancelDestination",
+    "route": "preview reparent",
+    "engine": "moveIntoContainer",
+    "kind": "reparent",
+    "wiring": "Draft"
+  },
+  {
+    "id": "TXT-01",
+    "entry": "Edit text toolbar, double click canvas, Enter/Escape, inline confirm (E:2298–2320,3044–3095; B:399–424)",
+    "client": "beginInlineText / receiveSourceText / InlineCanvasText",
+    "route": "inspect then preview text",
+    "engine": "updateStaticJsxText / instance text handler",
+    "kind": "text",
+    "wiring": "Draft"
+  },
+  {
+    "id": "TXT-02",
+    "entry": "Content field input, blur, Enter/Escape, Ctrl/Cmd+S while editing (E:4270–4287)",
+    "client": "setDraftText / updateText / requestSave",
+    "route": "preview text, apply on save",
+    "engine": "updateStaticJsxText / instance text handler",
+    "kind": "text",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ACT-01",
+    "entry": "Link destination (ActionControls.tsx:47–65)",
+    "client": "ActionControls → triggerBackendPreview",
+    "route": "preview action",
+    "engine": "updateActionSource",
+    "kind": "JSX href",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ACT-02",
+    "entry": "Open in current or new tab (ActionControls.tsx:47–65)",
+    "client": "ActionControls → triggerBackendPreview",
+    "route": "preview action",
+    "engine": "updateActionSource",
+    "kind": "JSX target/rel",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ACT-03",
+    "entry": "Button type and enabled/disabled (ActionControls.tsx:47–65)",
+    "client": "ActionControls → triggerBackendPreview",
+    "route": "preview action",
+    "engine": "updateActionSource",
+    "kind": "JSX type / disabled",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ACT-04",
+    "entry": "Action panel source ownership check and refusal messages (ActionControls.tsx:18–62)",
+    "client": "ActionControls",
+    "route": "preview action inspection",
+    "engine": "inspectActionSource",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "CMP-01",
+    "entry": "Component prop text and link fields; blur, Escape, Ctrl/Cmd+Enter (ComponentProps.tsx:24–43)",
+    "client": "commit → triggerBackendPreview",
+    "route": "inspect then preview component",
+    "engine": "updateComponentProp / updateCrossFileComponent / updateInstanceComponent",
+    "kind": "prop or callsite",
+    "wiring": "Draft"
+  },
+  {
+    "id": "CMP-02",
+    "entry": "Component boolean and enum selects (ComponentProps.tsx:30–42)",
+    "client": "commit → triggerBackendPreview",
+    "route": "inspect then preview component",
+    "engine": "updateComponentProp / updateCrossFileComponent / updateInstanceComponent",
+    "kind": "prop or callsite",
+    "wiring": "Draft"
+  },
+  {
+    "id": "IMG-01",
+    "entry": "Replace image file picker (ImageContent.tsx:13–23)",
+    "client": "upload then triggerBackendPreview",
+    "route": "assets POST then preview image",
+    "engine": "asset validation/storage then updateAdvancedImage",
+    "kind": "asset + source",
+    "wiring": "Write then Draft"
+  },
+  {
+    "id": "IMG-02",
+    "entry": "Alt text field and Mark as decorative (ImageContent.tsx:24–25)",
+    "client": "onChange → triggerBackendPreview",
+    "route": "preview image",
+    "engine": "updateAdvancedImage",
+    "kind": "JSX alt",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ICO-01",
+    "entry": "Size, stroke width and color fields; blur, Enter, Escape (IconControls.tsx:12–27,82)",
+    "client": "IconField → triggerBackendPreview",
+    "route": "preview icon",
+    "engine": "updateIconSource",
+    "kind": "JSX attributes",
+    "wiring": "Draft"
+  },
+  {
+    "id": "ICO-02",
+    "entry": "Open/close icon picker, search, focus grid navigation (IconControls.tsx:31–76)",
+    "client": "IconControls",
+    "route": "preview icon inspection on selection",
+    "engine": "inspectIconSource / replacementIcons",
+    "kind": "inspection/UI",
+    "wiring": "Read"
+  },
+  {
+    "id": "ICO-03",
+    "entry": "Choose replacement icon (IconControls.tsx:54–76)",
+    "client": "replace → triggerBackendPreview",
+    "route": "preview icon",
+    "engine": "replaceLucideSource",
+    "kind": "symbol/import",
+    "wiring": "Draft"
+  },
+  {
+    "id": "FX-01",
+    "entry": "Gradient angle, stop picker, hex, position, add/remove stop (AppearanceControls.tsx:18–32)",
+    "client": "setGradient",
+    "route": "—",
+    "engine": "gradient input state",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "FX-02",
+    "entry": "Shadow x/y/blur/spread, hex and picker (AppearanceControls.tsx:34–39)",
+    "client": "setShadow",
+    "route": "—",
+    "engine": "shadow input state",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SCOPE-01",
+    "entry": "Default, Hover, Focus, Focus visible and Active state controls (E:3970–3991)",
+    "client": "setActiveVariant / sourceCanvas state preview",
+    "route": "—",
+    "engine": "bridge / variant simulation",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SCOPE-02",
+    "entry": "Breakpoint scope and Show breakpoint (ResponsiveControls.tsx:18–28; E:698)",
+    "client": "setActiveBreakpoint / onWidth",
+    "route": "responsive POST for discovery",
+    "engine": "getProjectResponsiveScopes",
+    "kind": "UI/scope",
+    "wiring": "Read"
+  },
+  {
+    "id": "VIEW-01",
+    "entry": "Desktop, Tablet, Mobile and custom Preview width (EditorSessionControls.tsx:35–60; ResponsiveControls.tsx:18–25)",
+    "client": "handleViewport / set preview width",
+    "route": "—",
+    "engine": "canvas layout",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-02",
+    "entry": "Full/Fit select, initial URL view and panel (E:3739; app/editor/[[...project]]/page.tsx:5–10)",
+    "client": "changeView / editorView",
+    "route": "editor route navigation",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-03",
+    "entry": "Zoom select, Fit page, Ctrl/Cmd+wheel (E:3740,3830–3835; CanvasStage.tsx:20–75)",
+    "client": "setCanvasZoom/CanvasStage",
+    "route": "—",
+    "engine": "zoom around anchor / fit",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-04",
+    "entry": "Select tool, Hand tool, Space/pointer pan, focused canvas arrow pan (E:3828–3829; CanvasStage.tsx:42–81)",
+    "client": "setCanvasPan / CanvasStage",
+    "route": "—",
+    "engine": "local offset",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-05",
+    "entry": "Lightweight outline drag toggle (E:3745–3749,3837–3842)",
+    "client": "setOutlineDrag",
+    "route": "—",
+    "engine": "overlay rendering mode",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-06",
+    "entry": "Edit/Browse (E:3724–3727)",
+    "client": "setBrowseMode",
+    "route": "—",
+    "engine": "bridge interaction mode",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "VIEW-07",
+    "entry": "Move toolbar by drag, arrows, Home reset (E:3719; useWindowDock.ts)",
+    "client": "useWindowDock.grip",
+    "route": "—",
+    "engine": "viewport docking",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-01",
+    "entry": "Toggle/close Layers and Design; Focus canvas and restore sidebars (E:3585,3606,3728–3729,3826,3849,3877–3878)",
+    "client": "setWindowPanel / setFocusMode / setInspectorCollapsed",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-02",
+    "entry": "Design-panel separator drag, arrows, Home and double-click reset (E:3858–3861)",
+    "client": "resizeInspector / setInspectorWidth",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-03",
+    "entry": "Layout, Size, Spacing, Typography, Background, Borders, Transitions, Constraints, Fill & effects disclosures (E:3998–4409)",
+    "client": "toggleSection / showInteractions / native details",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-04",
+    "entry": "Design / Settings tabs; view source metadata, Go to projects (E:3940–3952,4415–4463)",
+    "client": "setActiveTab / Link",
+    "route": "navigation only",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-05",
+    "entry": "More formatting options; ArrowDown, Close, Escape and outside click (E:3133–3143)",
+    "client": "setShowQuickActions",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "PANEL-06",
+    "entry": "Pages/Layers workspace tabs, detected page links, workspace menus (E:3601–3666,3721–3722)",
+    "client": "setSidebarTab / autoDetectPages / set active page",
+    "route": "pages GET",
+    "engine": "fixture page listing",
+    "kind": "navigation",
+    "wiring": "Read"
+  },
+  {
+    "id": "PANEL-07",
+    "entry": "Copy source reference (E:3170–3174)",
+    "client": "navigator.clipboard.writeText",
+    "route": "—",
+    "engine": "—",
+    "kind": "clipboard",
+    "wiring": "UI"
+  },
+  {
+    "id": "SES-01",
+    "entry": "Save changes / Apply to code / Ctrl/Cmd+S (E:2703,3495–3508,3928)",
+    "client": "requestSave → applyEditAPI / changeSetAPI",
+    "route": "apply or change-set POST",
+    "engine": "applyPendingSourceEdit / saveSourceGroup",
+    "kind": "disk",
+    "wiring": "Write"
+  },
+  {
+    "id": "SES-02",
+    "entry": "Undo draft / saved Undo / Ctrl/Cmd+Z (E:2709,3490–3494; EditorSessionControls.tsx:14)",
+    "client": "handleUndo",
+    "route": "undo or change-set POST for saved",
+    "engine": "undoReviewedSourceEdit / undoSourceGroup or in-memory cursor",
+    "kind": "history/bytes",
+    "wiring": "Write or UI"
+  },
+  {
+    "id": "SES-03",
+    "entry": "Redo draft / Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y (E:2707–2708; EditorSessionControls.tsx:15)",
+    "client": "navigateDraft(1)",
+    "route": "—",
+    "engine": "draft cursor/replay",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SES-04",
+    "entry": "Review changes / Hide changes, before/after, file list (E:3884–3887,3905–3927)",
+    "client": "setReviewOpen",
+    "route": "—",
+    "engine": "pending drafts/receipts",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "SES-05",
+    "entry": "Discard/Discard draft (E:3885,3931)",
+    "client": "discardPendingEdit / discardEditAPI",
+    "route": "preview DELETE when applicable",
+    "engine": "discardPendingSourceEdit / reset bridge draft",
+    "kind": "draft",
+    "wiring": "UI"
+  },
+  {
+    "id": "SES-06",
+    "entry": "Change history, Close/Escape, Refresh (ChangeHistory.tsx:14–38)",
+    "client": "ChangeHistory",
+    "route": "history POST",
+    "engine": "readHistory / history summary",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "SES-07",
+    "entry": "Check save / Undo status, Resume save/undo, returning after reload (E:2377–2479,3490–3508,3556–3568)",
+    "client": "reconcileRestoredOperation / checkApplyOutcomeAPI / checkUndoOutcomeAPI",
+    "route": "apply/status, undo/status, change-set",
+    "engine": "receipt/journal reconciliation and replay",
+    "kind": "history/bytes",
+    "wiring": "Write or Read"
+  },
+  {
+    "id": "CON-01",
+    "entry": "Preview URL input, Connect, Retry (SourceProjectCanvas.tsx:341–366)",
+    "client": "connect / retryPreview",
+    "route": "repositories/[id]/preview-check",
+    "engine": "preview capability check",
+    "kind": "connection",
+    "wiring": "Read"
+  },
+  {
+    "id": "CON-02",
+    "entry": "Open editing window, Back to Studio, project links (SourceProjectCanvas.tsx:362; E:3605,3722)",
+    "client": "openWindow / Link",
+    "route": "editor route navigation",
+    "engine": "—",
+    "kind": "navigation",
+    "wiring": "UI"
+  },
+  {
+    "id": "LEG-01",
+    "entry": "Fixture inspector On/Off, page and layer tabs, page navigation (StudioLayout.tsx:90–153)",
+    "client": "StudioLayout / SlightNudgeOverlay",
+    "route": "pages or inspect where needed",
+    "engine": "inspectElement",
+    "kind": "UI/inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "LEG-02",
+    "entry": "Fixture Desktop/Tablet/Mobile; zoom out, reset, in (StudioLayout.tsx:115–122)",
+    "client": "selectViewport / setZoom",
+    "route": "—",
+    "engine": "layout and zoom",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "LEG-03",
+    "entry": "Fixture Pages plus (StudioLayout.tsx:134–146)",
+    "client": "disabled button",
+    "route": "—",
+    "engine": "—",
+    "kind": "none",
+    "wiring": "Unwired"
+  },
+  {
+    "id": "LEG-04",
+    "entry": "Fixture hover, select by canvas or layers, deselect/Escape (O:973–984,1810–1817; StudioLayout.tsx:54–64)",
+    "client": "SlightNudgeOverlay / event bridge",
+    "route": "inspect",
+    "engine": "inspectElement",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "LEG-05",
+    "entry": "Fixture move grip, four arrows/buttons, resize grip, space above ± (O:994–1017,1826–1836,1994–2031,2638–2641)",
+    "client": "handleMoveDragStart / handleResizeStart / keyboard nudge / previewChange",
+    "route": "preview move/nudge/style",
+    "engine": "nudgeElement / updateStaticTailwindClass",
+    "kind": "translate, spacing or size class",
+    "wiring": "Draft"
+  },
+  {
+    "id": "LEG-06",
+    "entry": "Fixture Arrange earlier/later and Alt+arrows, Alt+Shift+Up/Down (O:994–1011,2600–2620)",
+    "client": "previewChange / reorder handler",
+    "route": "preview reorder",
+    "engine": "reorderElement",
+    "kind": "reorder",
+    "wiring": "Draft"
+  },
+  {
+    "id": "LEG-07",
+    "entry": "Fixture text direct edit, Enter/Escape, save text glyph, inspector Preview text change (O:814–817,984,1901–1903,2064–2067,2595–2596)",
+    "client": "startInlineEditing / finishInlineEditing / previewChange",
+    "route": "preview text",
+    "engine": "updateStaticJsxText",
+    "kind": "text",
+    "wiring": "Draft"
+  },
+  {
+    "id": "LEG-08",
+    "entry": "Fixture Shell/Content, Explore more, Text/Media/Columns/Box/Code/Inspect, close, inspector section toggles, breakpoint chips (O:1916–1924,2295–2380,2577–2672)",
+    "client": "setButtonMode / setShowExploreMore / setExploreTab / setOpenSection / setActiveBreakpoint",
+    "route": "—",
+    "engine": "—",
+    "kind": "UI",
+    "wiring": "UI"
+  },
+  {
+    "id": "LEG-09",
+    "entry": "Fixture discard, apply and Undo button / Ctrl+Z (O:2567–2570,2281–2284; StudioLayout.tsx:124)",
+    "client": "discardPreview / applyPreview / undo",
+    "route": "preview DELETE, apply, undo",
+    "engine": "discardPendingSourceEdit / applyPendingSourceEdit / undoReviewedSourceEdit",
+    "kind": "history/bytes",
+    "wiring": "Write or UI"
+  },
+  {
+    "id": "IMP-01",
+    "entry": "Imported source filter, select file, preview source (I:177,721–724)",
+    "client": "setQuery / setSelectedFile",
+    "route": "repositories/[id]/source GET",
+    "engine": "source reader",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "IMP-02",
+    "entry": "Imported Enable source mapping / Remove adapter (I:598,635–637)",
+    "client": "updateAdapter",
+    "route": "repositories/[id]/adapter POST/DELETE",
+    "engine": "installNextSourceAdapter / removeNextSourceAdapter",
+    "kind": "config and adapter file",
+    "wiring": "Write"
+  },
+  {
+    "id": "IMP-03",
+    "entry": "Imported Start in Docker / Stop preview and status (I:357–405,629–632)",
+    "client": "startDockerPreview / stopDockerPreview",
+    "route": "repositories/[id]/docker-preview",
+    "engine": "docker-preview module",
+    "kind": "local process",
+    "wiring": "Write"
+  },
+  {
+    "id": "IMP-04",
+    "entry": "Imported Connect, URL input and open editor (I:319–343,641–654)",
+    "client": "connectPreview / Link",
+    "route": "repositories/[id]/preview-check",
+    "engine": "preview checks",
+    "kind": "UI/read",
+    "wiring": "Read"
+  },
+  {
+    "id": "IMP-05",
+    "entry": "Imported select element in connected preview (I:230–284,653–659)",
+    "client": "preview message listener",
+    "route": "repositories/[id]/inspect",
+    "engine": "inspectElement",
+    "kind": "inspection",
+    "wiring": "Read"
+  },
+  {
+    "id": "IMP-06",
+    "entry": "Imported Preview text change, Arrange earlier/later and breakpoint chips (I:686,688–706)",
+    "client": "previewImportedText / previewImportedChange / setActiveBreakpoint",
+    "route": "preview text/reorder",
+    "engine": "updateStaticJsxText / reorderElement",
+    "kind": "text or reorder",
+    "wiring": "Draft"
+  },
+  {
+    "id": "IMP-07",
+    "entry": "Imported image library file input and asset card (I:470–489,687)",
+    "client": "importImage / previewImportedChange",
+    "route": "assets GET/POST, preview image-source",
+    "engine": "asset storage / updateStaticImageSource",
+    "kind": "asset + JSX src",
+    "wiring": "Write then Draft"
+  },
+  {
+    "id": "IMP-08",
+    "entry": "Imported Discard / Apply / Undo or Check Undo (I:659–683)",
+    "client": "discardImportedEdit / applyImportedEdit / undoImportedEdit",
+    "route": "preview DELETE, apply, undo/status, undo",
+    "engine": "edit-history journal",
+    "kind": "history/bytes",
+    "wiring": "Write or UI"
+  },
+  {
+    "id": "API-01",
+    "entry": "Old standalone direct write handlers (app/api/slightnudge/style/route.ts:4; nudge/route.ts:4)",
+    "client": "no active mutation client",
+    "route": "style / nudge POST",
+    "engine": "method returns migration guidance",
+    "kind": "none",
+    "wiring": "Unwired"
+  },
+  {
+    "id": "LEG-10",
+    "entry": "Fixture Explore more Media tab shows text only (O:2338–2342,2532–2537)",
+    "client": "setExploreTab",
+    "route": "—",
+    "engine": "—",
+    "kind": "none",
+    "wiring": "Unwired for media edits"
+  },
+  {
+    "id": "STY-fontSize",
+    "entry": "Font size select, toolbar and inspector; fixture ± and Typography (E:3106–3111,4211; O:2080–2093,2658–2665; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → font-size and utility line-height",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-fontWeight",
+    "entry": "Toggle bold, Weight; fixture chips and Bold (E:3113–3114,4191; O:2104–2107,2442,2658–2666; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → font-weight",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-fontFamily",
+    "entry": "Typeface and inspector family; fixture Typography (E:3098,4173; O:2658–2665; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → font-family",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-fontStyle",
+    "entry": "Toggle italic (E:3147)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → font-style",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-textDecoration",
+    "entry": "Toggle underline (E:3148)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → text-decoration",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-alignment",
+    "entry": "Selection alignment select and four alignment buttons; fixture alignment buttons (E:3117,4229–4242; O:2195–2218,2461–2463,2667; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → text-align",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-textColor",
+    "entry": "Text color swatches and inspector selector; fixture color swatches (E:3150–3158,4259; O:2125,2669–2671; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → color",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-backgroundColor",
+    "entry": "Fill swatches and background selector; fixture shell presets and inspector (E:3150–3158,4315–4326; O:2051,2669–2674; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → background-color",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-padding",
+    "entry": "Toolbar and inspector Padding; fixture ± and spacing chips (E:3125,4134; O:1972–1982,2232–2242,2623–2636; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → padding",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-display",
+    "entry": "Layout Display; fixture display chips (LayoutControls.tsx:5–19; O:2406,2650–2656; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → display",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-gridTemplateColumns",
+    "entry": "Layout Columns (LayoutControls.tsx:20)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → grid-template-columns",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-flexDirection",
+    "entry": "Layout Direction and fixture direction chips (LayoutControls.tsx:21–23; O:2478,2650–2656; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → flex-direction",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-flexWrap",
+    "entry": "Layout Wrapping (LayoutControls.tsx:21–24)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → flex-wrap",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-gap",
+    "entry": "Layout Gap; fixture ± and gap chips (LayoutControls.tsx:25–28; O:2255–2265,2501,2650–2656; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → gap",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-alignItems",
+    "entry": "Layout Alignment and fixture variants (LayoutControls.tsx:27; O:2650–2656; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → align-items",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-justifyContent",
+    "entry": "Layout Distribution and fixture variants (LayoutControls.tsx:28; O:2650–2656; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → justify-content",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-width",
+    "entry": "Width select and fixture width presets (E:4074–4086; O:2672–2677; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → width",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-maxWidth",
+    "entry": "Maximum width in Size and Constraints; fixture max-width presets (E:4098–4108; ConstraintControls.tsx:7; O:2672–2677; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → max-width",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-minWidth",
+    "entry": "Constraint Minimum width (ConstraintControls.tsx:6)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → min-width",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-minHeight",
+    "entry": "Constraint Minimum height (ConstraintControls.tsx:8)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → min-height",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-flexGrow",
+    "entry": "Constraint Grow (ConstraintControls.tsx:9)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → flex-grow",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-flexShrink",
+    "entry": "Constraint Shrink (ConstraintControls.tsx:10)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → flex-shrink",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-alignSelf",
+    "entry": "Constraint Self alignment (ConstraintControls.tsx:11)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → align-self",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-borderRadius",
+    "entry": "Corner radius select and fixture shell presets (E:4361–4373; O:1939–1959,2672–2677; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → border-radius",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-borderWidth",
+    "entry": "Border width (E:4379–4391)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → border widths",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-borderColor",
+    "entry": "Border color (E:4395–4408)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → border colors",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-transitionProperty",
+    "entry": "Transition (E:3998–4015; lib/slightnudge/interaction-controls.ts:1–7)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → transition-property and utility defaults",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-transitionDuration",
+    "entry": "Duration (E:3998–4015; lib/slightnudge/interaction-controls.ts:7–10)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → transition-duration",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-transitionDelay",
+    "entry": "Delay (E:3998–4015; lib/slightnudge/interaction-controls.ts:11–14)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → transition-delay",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-transitionTimingFunction",
+    "entry": "Easing (E:3998–4015; lib/slightnudge/interaction-controls.ts:15–17)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → transition-timing-function",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-objectFit",
+    "entry": "Image fit (ImageFraming.tsx:5–15)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → object-fit",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-objectPosition",
+    "entry": "Image position (ImageFraming.tsx:5–15)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → object-position",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-backgroundImage",
+    "entry": "Set gradient and None (AppearanceControls.tsx:20–32)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → background-image",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-boxShadow",
+    "entry": "Shadow preset, Set shadow and None (AppearanceControls.tsx:34–39)",
+    "client": "updateStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → box-shadow",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-lineHeight",
+    "entry": "Imported/fixture Line height (I:63–90,712; O:2658–2669; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → line-height",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-letterSpacing",
+    "entry": "Imported/fixture Letter spacing (I:63–90,712; O:2658–2669; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → letter-spacing",
+    "wiring": "Draft"
+  },
+  {
+    "id": "STY-textTransform",
+    "entry": "Imported/fixture Text case (I:63–90,712; O:2658–2669; I:63–90,712)",
+    "client": "updateStyle or previewImportedStyle → previewEditAPI where shared",
+    "route": "preview style",
+    "engine": "updateStaticTailwindClass → verifyTailwindClass",
+    "kind": "class token → text-transform",
+    "wiring": "Draft"
+  }
+]

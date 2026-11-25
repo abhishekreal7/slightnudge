@@ -1,0 +1,88 @@
+[
+  {
+    "id": "NEW-001",
+    "severity": "P2",
+    "title": "Guide and Pricing overflow at tablet width",
+    "operation": "Public layout",
+    "context": "Current interface snapshot",
+    "reproduction": "At 768 CSS px, open /how-it-works or /pricing and compare scrollWidth to innerWidth.",
+    "impact": "The document is 809 px wide. Header CTA and footer utilities overrun the viewport.",
+    "cause": "Confirmed overflowing boxes; exact CSS rule interaction unverified.",
+    "suggestedFix": "Reflow shared navigation and footer at the available width.",
+    "evidence": [
+      "evidence/routes.json",
+      "evidence/tablet-independent.json"
+    ],
+    "effort": "S",
+    "confidence": "High for the stated scope",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "NEW-002",
+    "severity": "P2",
+    "title": "Full editor exposes a zoom selector outside the scaling path",
+    "operation": "Canvas zoom",
+    "context": "Current interface snapshot",
+    "reproduction": "At 768px open /editor?view=full and inspect Canvas zoom. Follow its setter and EditorSurface's Full branch.",
+    "impact": "Visible control suggests scaling, but Full does not mount CanvasStage. The value still feeds geometry math. Overlay impact is unverified.",
+    "cause": "Confirmed selector visibility and source wiring.",
+    "suggestedFix": "Remove editor-specific scaling control from Full and keep native layout.",
+    "evidence": [
+      "evidence/tablet-independent.json"
+    ],
+    "effort": "S",
+    "confidence": "High for the stated scope",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "NEW-003",
+    "severity": "P3",
+    "title": "Assets templates imply an insertion that is unwired",
+    "operation": "Template affordance",
+    "context": "Current interface snapshot",
+    "reproduction": "Inspect the five template cards and their plus icons in LeftToolDock.tsx:256.",
+    "impact": "The pointer cursor and plus suggest an action with no matching handler.",
+    "cause": "Confirmed in JSX.",
+    "suggestedFix": "Remove insertion styling or label the cards as examples.",
+    "evidence": [
+      "evidence/ui-inventory.json"
+    ],
+    "effort": "S",
+    "confidence": "High for the stated scope",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "NEW-004",
+    "severity": "P2",
+    "title": "Gesture admission can cancel silently",
+    "operation": "Move, resize, reorder, reparent",
+    "context": "Current interface snapshot",
+    "reproduction": "Trace a classifier rejection in EditorWorkspace.tsx:1978.",
+    "impact": "Source safety is preserved; the user can see cancellation without an explanation. Browser behavior across layouts remains unverified.",
+    "cause": "Confirmed early return before request and before user feedback.",
+    "suggestedFix": "If needed, show a neutral inline outcome in existing chrome. Keep old popup removed.",
+    "evidence": [
+      "evidence/targeted-tests.txt"
+    ],
+    "effort": "S",
+    "confidence": "High for the stated scope",
+    "status": "CONFIRMED"
+  },
+  {
+    "id": "NEW-005",
+    "severity": "P3",
+    "title": "Six playground fragment links have no destination",
+    "operation": "Sample site navigation",
+    "context": "Current interface snapshot",
+    "reproduction": "Open Apex Studio and inspect Engine, Pricing, Sign in, Interactive Demo, Privacy and Terms links.",
+    "impact": "These six destinations cannot navigate to a sample section.",
+    "cause": "Confirmed missing IDs in the rendered iframe.",
+    "suggestedFix": "Connect real destinations or remove placeholder links.",
+    "evidence": [
+      "evidence/navigation.json"
+    ],
+    "effort": "S",
+    "confidence": "High for the stated scope",
+    "status": "CONFIRMED"
+  }
+]

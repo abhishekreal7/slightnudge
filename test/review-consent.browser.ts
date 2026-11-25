@@ -59,7 +59,7 @@ for (const file of ['test/helpers/high-fidelity-browser.ts', 'test/preview-conne
   const dest = path.join(workspace, file); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(root, file), dest);
 }
 for (const file of ['test/helpers/icon-properties-browser.ts', 'lib/slightnudge/icon-library.ts', 'lib/slightnudge/icon-shape-values.ts', 'lib/slightnudge/icon-source.ts', 'lib/slightnudge/icon-identity.ts', 'lib/slightnudge/icon-source-values.ts', 'components/slightnudge/IconControls.tsx', 'test/helpers/imported-advanced-image-browser.ts', 'test/helpers/component-actions-browser.ts', 'test/helpers/advanced-image-browser.ts', 'test/helpers/image-content-browser.ts', 'app/api/slightnudge/assets/route.ts', 'lib/slightnudge/link-source.ts', 'lib/slightnudge/link-identity.ts', 'lib/slightnudge/link-values.ts', 'components/slightnudge/ActionControls.tsx', 'lib/slightnudge/image-source.ts', 'lib/slightnudge/image-source-advanced.ts', 'lib/slightnudge/image-identity.ts', 'components/slightnudge/ImageContent.tsx', 'components/slightnudge/ImageFraming.tsx', 'test/helpers/image-framing-browser.ts']) { const dest = path.join(workspace, file); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(root, file), dest); }
-const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/);
+const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' }).split(/\r?\n/);
 for (const file of [...responsiveFiles, 'test/helpers/imported-canvas-browser.ts', 'lib/slightnudge/imported-canvas-runtime.ts', 'components/slightnudge/imported-canvas.module.css', 'test/helpers/project-compatibility-browser.ts', 'lib/slightnudge/project-compatibility.ts', 'components/slightnudge/ProjectCompatibility.tsx', 'components/slightnudge/project-compatibility.module.css']) { const dest = path.join(workspace, file); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(root, file), dest); }
 for (const file of ['lib/slightnudge/history-summary.ts', 'app/api/slightnudge/history/route.ts', 'components/slightnudge/ChangeHistory.tsx', 'components/slightnudge/change-history.module.css']) { const dest = path.join(workspace, file); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(root, file), dest); }
 for (const file of tracked) {
@@ -85,6 +85,10 @@ for (const file of ['components/slightnudge/EditorWorkspace.tsx', 'components/sl
   const dest = path.join(workspace, file);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(path.join(root, file), dest);
+}
+if (process.argv.includes('--unified-canvas')) {
+  // This flow exercises the CSS override and literal-text cases in the Northstar fixture.
+  fs.copyFileSync(path.join(root, 'test/fixtures/unified-canvas.tsx'), path.join(workspace, 'fixtures/1-plain-static.tsx'));
 }
 fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'junction');
 fs.copyFileSync(path.join(root, '.gitignore'), path.join(workspace, '.gitignore'));
@@ -401,7 +405,7 @@ try {
     if (fs.existsSync(nextLog)) console.log('Refresh diagnostics', fs.readFileSync(nextLog, 'utf8').split(/\r?\n/).filter(line => /reload|Fast Refresh|"level":"ERROR"/i.test(line)).slice(-15).join('\n'));
     const failedPage = browser?.contexts()[0]?.pages()[0];
     if (failedPage) {
-      await failedPage.screenshot({ path: path.join(root, 'docs/unified-canvas-failure.png') }).catch(() => {});
+      await failedPage.screenshot({ path: path.join(workspace, 'unified-canvas-failure.png') }).catch(() => {});
       console.log('Canvas failure state', await failedPage.locator('body').innerText().catch(() => 'unavailable'));
       console.log('Canvas geometry', JSON.stringify(await failedPage.evaluate(() => ({
         preview: document.querySelector('[aria-label="Actual project preview"]')?.outerHTML.slice(0, 500),

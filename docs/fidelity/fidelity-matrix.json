@@ -1,0 +1,43 @@
+{
+  "target": "cde690b7084f315235e3b46735fd420fd85180ac plus overlay evidence/manifest.json",
+  "population": "Sampled observations only",
+  "rows": [
+    {
+      "operation": "font size",
+      "context": "Local App Router / Tailwind, static feature h3, Full view, warmed",
+      "expected": "accept",
+      "observed": "20→30→30→20 computed font size; exact bytes on Save and Undo; screenshots not aligned",
+      "verdict": "TRUE-ACCEPT for computed/source; pixel and strict locality gates open",
+      "evidence": "evidence/warm/cycle.json"
+    },
+    {
+      "operation": "font size",
+      "context": "Same fixture, first two attempts",
+      "expected": "accept",
+      "observed": "Preview response not completed; request aborted in warmup retry",
+      "verdict": "UNVERIFIED cause and runtime failure classification",
+      "evidence": "evidence/retry-probe.log"
+    },
+    {
+      "operation": "gesture admission",
+      "context": "13 synthetic layouts × 4 gestures",
+      "expected": "match classifier fixture",
+      "observed": "52 source-level checks passed",
+      "verdict": "UNVERIFIED browser commit",
+      "evidence": "evidence/targeted-tests.txt"
+    }
+  ],
+  "counts": {
+    "sampledComputedSourceAccept": 1,
+    "unverifiedBorrowedOrSyntheticCases": 52,
+    "networkTimeoutEpisodes": 2,
+    "realRepoReplay": 0
+  },
+  "pending": [
+    "framework and compiler grid",
+    "state and cascade grid",
+    "structural and text grid",
+    "real repository corpus",
+    "all other operation families"
+  ]
+}

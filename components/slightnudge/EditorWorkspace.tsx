@@ -585,6 +585,25 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   // Selection State: Default to null (shows Image 2 empty state when nothing is selected)
   const [selectedLayer, setSelectedLayerState] = useState<string | null>(null);
+  const teardownIframeEditable = useCallback(() => {
+    try {
+      const iframeDoc = sourceCanvas.current?.getFrame?.()?.contentDocument;
+      if (iframeDoc) {
+        const nodes = iframeDoc.querySelectorAll('[contenteditable]');
+        nodes.forEach(el => {
+          el.removeAttribute('contenteditable');
+          el.removeAttribute('role');
+          el.removeAttribute('aria-label');
+          if (el instanceof HTMLElement) {
+            el.contentEditable = 'false';
+            try { el.blur(); } catch {}
+          }
+        });
+        const sel = iframeDoc.defaultView?.getSelection();
+        sel?.removeAllRanges();
+      }
+    } catch {}
+  }, []);
   const [definitionStyleKey, setDefinitionStyleKey] = useState<string | null>(null);
   useEffect(() => { setDefinitionStyleKey(null); }, [selectedLayer]);
   const reviewRef = useRef<PendingEdit | null>(null);
@@ -2834,7 +2853,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 true,
                 () => restorePendingDirectStyle(gesture.key)
               );
-              if (!ok) throw new Error('Resize preview refused');
+              if (!ok) {
+                showToast('Resize preview could not be applied safely.');
+                return false;
+              }
               return ok;
             },
             {
@@ -2916,7 +2938,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     true,
                     () => restorePendingDirectStyle(gesture.key)
                   ));
-                  if (!ok) throw new Error('Reorder preview refused');
+                  if (!ok) {
+                    showToast('Reorder preview could not be applied safely.');
+                    return false;
+                  }
                   return ok;
                 } finally {
                   if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
@@ -3031,7 +3056,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   true,
                   () => restorePendingDirectStyle(gesture.key)
                 ));
-                if (!ok) throw new Error('Move preview refused');
+                if (!ok) {
+                  showToast('Move preview could not be applied safely.');
+                  return false;
+                }
                 return ok;
               } finally {
                 if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
@@ -3125,7 +3153,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   () => restorePendingDirectStyle(gesture.key)
                 )
               );
-              if (!ok) throw new Error('Radius preview refused');
+              if (!ok) {
+                showToast('Radius preview could not be applied safely.');
+                return false;
+              }
               return ok;
             },
             {
@@ -3261,6 +3292,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (e.key === 'Escape') {
+        if (isInlineEditing && inlineSessionRef.current) {
+          e.preventDefault();
+          cancelInlineText(inlineSessionRef.current);
+          return;
+        }
         if (destinationSource.current) { cancelDestination(); return; }
         if (windowMode && (windowPanel || (leftDockVisible && leftDockTool !== null) || (rightDockVisible && rightDockTool !== null)) && !isDraggingMove && !isResizing) {
           setWindowPanel(null);
@@ -3949,7 +3985,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (!text.trim()) { cancelInlineText(key); showToast('Empty text was not applied. The previous wording is restored.'); return; }
     if (operationRef.current) { deferredInlineCommit.current = { key, text }; return; }
     inlineSessionRef.current = null; setIsInlineEditing(false); setDraftText(text);
-    if (text === elements[key]?.text) return;
+    teardownIframeEditable();
+    if (text === elements[key]?.text) {
+      if (queuedSelectionRef.current !== undefined) {
+        const next = queuedSelectionRef.current;
+        queuedSelectionRef.current = undefined;
+        setSelectedLayerState(next);
+      }
+      return;
+    }
 
     if (activeInlineInspection.current) {
       const res = await activeInlineInspection.current;
@@ -3973,6 +4017,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     activeInlineInspection.current = null;
     deferredInlineCommit.current = null;
     inlineSessionRef.current = null; setIsInlineEditing(false); setDraftText(elements[key]?.text || '');
+    teardownIframeEditable();
     void sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]).catch(() => { });
   };
   useEffect(() => {
@@ -5167,7 +5212,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     blocked={busy || isApplying || recoveryChecking || reviewBlocking || Boolean(uncertainUndoId)}
                     onNotice={showToast} onSelect={receiveSourceSelection} onLayers={receiveSourceLayers} onGeometry={receiveSourceGeometry}
                     onReady={() => { setSourceReady(true); needsDraftReplay.current = Boolean(draftRef.current); if (draftRef.current && !operationRef.current && !recoveryBooting && !recoveryChecking && !isApplying) void replaySourceDraft(reviewRef.current); }}
-                    onClearSelection={() => { if (!operationRef.current && !blocksReview()) { cancelDestination(); sourceSelection.current = null; setSelectedLayerState(null); if (guideVRef.current) guideVRef.current.style.display = 'none'; if (guideHRef.current) guideHRef.current.style.display = 'none'; if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none'; if (cursorTagRef.current) cursorTagRef.current.style.display = 'none'; } }}
+                    onClearSelection={() => {
+                      if (!operationRef.current && !blocksReview()) {
+                        if (inlineSessionRef.current) cancelInlineText(inlineSessionRef.current);
+                        teardownIframeEditable();
+                        cancelDestination();
+                        sourceSelection.current = null;
+                        setSelectedLayerState(null);
+                        if (guideVRef.current) guideVRef.current.style.display = 'none';
+                        if (guideHRef.current) guideHRef.current.style.display = 'none';
+                        if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
+                        if (cursorTagRef.current) cursorTagRef.current.style.display = 'none';
+                      }
+                    }}
                     onText={receiveSourceText} renderSelection={renderSourceSelection}
                   />
                 </EditorSurface>

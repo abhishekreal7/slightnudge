@@ -111,7 +111,7 @@ export function StudioLayout({ children, projectName = 'SlightNudge Playground',
   return <div className="sn-editor-shell">
     {inspectorEnabled && <SlightNudgeOverlay key={currentPage.id} defaultFilePath={activeFile || currentPage?.file} zoom={zoom} />}
     <header className="sn-editor-header">
-      <Link className="sn-editor-brand" href="/workspace" aria-label="SlightNudge — Back to projects"><span className="sn-brand-icon"><Code2 size={17}/></span><span>SlightNudge</span></Link>
+      <Link className="sn-editor-brand" href="/workspace" aria-label="SlightNudge · Back to projects"><span className="sn-brand-icon"><Code2 size={17}/></span><span>SlightNudge</span></Link>
       <span className="sn-editor-divider"/>
       <div className="sn-editor-project"><Link href="/workspace" aria-label="Back to projects"><ArrowLeft size={15}/></Link><div><strong>{projectName}</strong><span>{inspectorEnabled ? 'Local playground' : 'Imported project'}</span></div>{inspectorEnabled && <ChevronDown size={14}/>}</div>
       <div className="sn-editor-header-right"><span className="sn-save-state"><Check size={14}/> {inspectorEnabled ? 'Local source · no commit created' : 'Repository files · read only'}</span><Link className="sn-editor-add-repo" href="/workspace">Projects <ArrowUpRight size={14}/></Link></div>
@@ -139,7 +139,7 @@ export function StudioLayout({ children, projectName = 'SlightNudge Playground',
             <button type="button" role="tab" aria-selected={sidebarTab === 'pages'} className={sidebarTab === 'pages' ? 'is-active' : ''} onClick={() => setSidebarTab('pages')}><FileCode2 size={14}/> Pages</button>
             <button type="button" role="tab" aria-selected={sidebarTab === 'layers'} className={sidebarTab === 'layers' ? 'is-active' : ''} onClick={() => setSidebarTab('layers')}><Layers size={14}/> Layers</button>
           </div>
-          {sidebarTab === 'pages' ? <><div className="sn-sidebar-heading"><span>Project pages</span><button type="button" disabled title="Page management is not available in the playground yet">+</button></div>
+          {sidebarTab === 'pages' ? <><div className="sn-sidebar-heading"><span>Project pages</span></div>
             <nav aria-label="Demo pages">{demoPages.map((page) => <Link className={page.id === currentPage.id ? 'is-active' : ''} href={pathname === '/studio' ? `/studio?page=${page.id}` : page.path} key={page.id}><span className="sn-page-glyph">{page.id}</span><span>{page.title}</span></Link>)}</nav></> : <>
             <div className="sn-sidebar-heading"><span>Page layers</span><span className="sn-layer-count">Live source map</span></div>
             <div className="sn-layer-tree" role="tree" aria-label="Page layers">{layers.length ? <LayerRows nodes={layers} selectedKey={selectedLayer} onSelect={selectLayer}/> : <p className="sn-layer-empty">Loading page structure…</p>}</div>

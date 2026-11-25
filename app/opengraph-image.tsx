@@ -14,8 +14,8 @@ export default function OpenGraphImage() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 38, borderBottom: '1px solid #e2e7e4', paddingBottom: 12, fontSize: 13, color: '#78847c' }}><span>slightnudge / playground</span><span>Save</span></div>
       <div style={{ display: 'flex', flex: 1, marginTop: 14 }}>
         <div style={{ width: 345, border: '1px solid #e2e7e4', borderRadius: 9, padding: 20, display: 'flex', flexDirection: 'column' }}>
-          <div style={{ fontSize: 13, color: '#697571' }}>northstar.app / product</div>
-          <div style={{ fontSize: 37, lineHeight: 1.06, letterSpacing: -1.8, fontWeight: 600, marginTop: 53 }}>Make room for your best work.</div>
+          <div style={{ fontSize: 13, color: '#697571' }}>SlightNudge / Playground</div>
+          <div style={{ fontSize: 37, lineHeight: 1.06, letterSpacing: -1.8, fontWeight: 600, marginTop: 53 }}>Craft digital products at the speed of thought.</div>
           <div style={{ fontSize: 15, lineHeight: 1.6, color: '#697571', marginTop: 14 }}>A thoughtful workspace for your team.</div>
           <div style={{ marginTop: 'auto', height: 95, borderRadius: 7, background: '#eff3f0', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#728078', fontSize: 14 }}>Live page preview</div>
         </div>

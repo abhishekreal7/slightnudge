@@ -1,3 +1,4 @@
+import { resizeRangeScopes } from '@/lib/editor/geometry/resize-plan';
 import { withPerfRequest } from '@/lib/slightnudge/perf-stages';
 import { inspectActionSource, updateActionSource } from '@/lib/slightnudge/link-source';
 import { inspectComponentProps, updateComponentProp } from '@/lib/slightnudge/component-props';
@@ -22,7 +23,9 @@ import { prepareDraftTarget } from '@/lib/slightnudge/source-draft';
 import { findProjectRoot, verifyTailwindClass, getProjectResponsiveScopes } from '@/lib/slightnudge/tailwind-verifier';
 
 const allowedProperties = new Set<EditableStyleProperty>([
-  'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'height', 'overflow', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
+  'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'columnGap', 'rowGap', 'gridTemplateRows', 'gridRow', 'gridColumn', 'aspectRatio',
+  'paddingInline', 'paddingBlock', 'marginInline', 'marginBlock', 'margin',
+  'flexBasis', 'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'height', 'overflow', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
   'textColor', 'alignment', 'backgroundColor', 'padding', 'display', 'width', 'maxWidth',
   'gap', 'borderRadius', 'justifyContent', 'alignItems', 'flexDirection',
   'borderWidth', 'borderColor', 'fontStyle', 'textDecoration',
@@ -195,6 +198,14 @@ async function measuredPost(request: Request) {
       const result = nudgeElement({ ...target, direction: moving ? 'right' : body.direction, translation: moving ? { x: body.x, y: body.y } : undefined, stepSize: body.stepSize === 'big' ? 'big' : 'normal', breakpoint: typeof body.breakpoint === 'string' ? body.breakpoint : '' });
       if (!result.success || !result.updatedSource || !result.originalSource) return NextResponse.json({ error: result.reason || 'This change cannot be previewed safely.' }, { status: 422 });
       const summary = moving ? `Move to X ${body.x}px, Y ${body.y}px` : result.oldClass && result.newClass ? `${result.oldClass} → ${result.newClass}` : (result.newClass ? `none → ${result.newClass}` : `move ${body.direction}`);
+      const addedTokens = (result.newClass || '').split(/\s+/).filter(Boolean).filter(token => !(result.oldClass || '').split(/\s+/).includes(token));
+      let css = '';
+      for (const token of addedTokens) {
+        const compiled = await verifyTailwindClass(token, findProjectRoot(filePath));
+        if (compiled.verified && compiled.css) {
+          css += (compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css}\n}` : compiled.css) + '\n';
+        }
+      }
       const preview = await createPreview({
         filePath,
         before: result.originalSource,
@@ -209,12 +220,12 @@ async function measuredPost(request: Request) {
         oldClassName: result.oldClassNameValue,
         newClassName: result.newClassNameValue,
         removedTokens: (result.oldClass || '').split(/\s+/).filter(Boolean).filter(token => !(result.newClass || '').split(/\s+/).includes(token)),
-        addedTokens: (result.newClass || '').split(/\s+/).filter(Boolean).filter(token => !(result.oldClass || '').split(/\s+/).includes(token)),
+        addedTokens,
         previewType: 'className',
         repositoryId,
         sourcePath,
       });
-      return NextResponse.json(preview.changed ? { ...preview, success: true } : { success: true, changed: false, message: 'That spacing value is already applied.' });
+      return NextResponse.json(preview.changed ? { ...preview, css, success: true } : { success: true, changed: false, message: 'That spacing value is already applied.' });
     }
 
     if (body.kind === 'component') {
@@ -324,36 +335,55 @@ async function measuredPost(request: Request) {
       const breakpoint = typeof body.breakpoint === 'string' ? body.breakpoint : '';
       const interaction = ['', 'hover', 'focus', 'focus-visible', 'active', 'dark'].includes(breakpoint);
       const responsiveScopes = interaction ? undefined : await getProjectResponsiveScopes(findProjectRoot(filePath));
-      const responsiveScope = responsiveScopes?.find(scope => scope.name === breakpoint);
+      const responsiveScope = [...(responsiveScopes || []), ...resizeRangeScopes(responsiveScopes || [])].find(scope => scope.name === breakpoint);
       if (body.breakpoint !== undefined && typeof body.breakpoint !== 'string' || !interaction && !responsiveScope) return NextResponse.json({ error: 'Choose a breakpoint supported by this project.', responsiveScopes }, { status: 400 });
-      const result = updateStaticTailwindClass({ ...target, property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true });
+      const result = updateStaticTailwindClass({ ...target, sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'), property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true });
       if (!result.success || !result.updatedSource || !result.originalSource) return NextResponse.json({ error: result.reason || 'This change cannot be previewed safely.' }, { status: 422 });
+      const pair = body.resizePair;
+      let updatedSource = result.updatedSource;
+      let newClassName = result.newClassName;
+      const addedTokens = [result.newToken];
+      const removedTokens = result.oldToken ? result.oldToken.split(/\s+/) : [];
+      if (pair !== undefined) {
+        const sizePair = ['width', 'maxWidth', 'flexBasis'].includes(body.property) && ['height', 'minHeight'].includes(pair?.property);
+        const cropPair = body.property === 'aspectRatio' && pair?.property === 'objectFit' && pair.value === 'object-cover';
+        if ((!sizePair && !cropPair) || typeof pair.value !== 'string') return NextResponse.json({ error: 'Unsupported paired resize.' }, { status: 422 });
+        const second = updateStaticTailwindClass({ ...target, sourceText: updatedSource, property: pair.property,
+          value: pair.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope) });
+        if (!second.success || !second.updatedSource) return NextResponse.json({ error: second.reason || 'The paired edit is unavailable.' }, { status: 422 });
+        updatedSource = second.updatedSource;
+        newClassName = second.newClassName;
+        if (second.oldToken) removedTokens.push(second.oldToken);
+        addedTokens.push(second.newToken);
+      }
       const labels:Record<string,string>={backgroundImage:'gradient',boxShadow:'shadow',minWidth:'minimum width',minHeight:'minimum height',flexGrow:'flex growth',flexShrink:'flex shrinking',alignSelf:'self alignment'};
       const summary = labels[body.property] ? `${['bg-none','shadow-none'].includes(body.value)?'Remove':'Change'} ${labels[body.property]}${breakpoint?` · ${breakpoint}`:''}` : `${result.oldToken || 'none'} → ${result.newToken}`;
-      const candidate = result.newToken;
-      const compiled = await verifyTailwindClass(candidate, findProjectRoot(filePath));
-      if (!compiled.verified) return NextResponse.json({ error: compiled.error || 'The project cannot render this utility.' }, { status: 422 });
-      const css = compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css || ''}\n}` : compiled.css || '';
+      let css = '';
+      for (const candidate of addedTokens) {
+        const compiled = await verifyTailwindClass(candidate, findProjectRoot(filePath));
+        if (!compiled.verified) return NextResponse.json({ error: compiled.error || 'The project cannot render this utility.' }, { status: 422 });
+        css += (compiled.layer ? '@layer ' + compiled.layer + ' {\n' + compiled.css + '\n}' : compiled.css || '') + '\n';
+      }
       const preview = await createPreview({
         filePath,
         before: result.originalSource,
-        after: result.updatedSource,
+        after: updatedSource,
         summary,
         oldValue: result.oldToken || result.oldClassName,
-        newValue: result.newToken || result.newClassName,
+        newValue: addedTokens.join(' '),
         line: result.line,
         column: target.column,
         elementId: target.elementId,
         tagName: target.tagName,
         oldClassName: result.oldClassName,
-        newClassName: result.newClassName,
-        removedTokens: result.oldToken ? result.oldToken.split(/\s+/) : [],
-        addedTokens: result.newToken ? [result.newToken] : [],
+        newClassName,
+        removedTokens,
+        addedTokens,
         previewType: 'className',
         repositoryId,
         sourcePath,
       });
-      return NextResponse.json(preview.changed ? { ...preview, css, responsiveMedia: responsiveScope?.media, responsiveScopes, oldClassName: result.oldClassName, newClassName: result.newClassName, success: true } : { success: true, changed: false, responsiveScopes, message: 'That style is already applied.' });
+      return NextResponse.json(preview.changed ? { ...preview, css, responsiveMedia: responsiveScope?.media, responsiveScopes, oldClassName: result.oldClassName, newClassName, success: true } : { success: true, changed: false, responsiveScopes, message: 'That style is already applied.' });
     }
 
     if (body.kind === 'text') {

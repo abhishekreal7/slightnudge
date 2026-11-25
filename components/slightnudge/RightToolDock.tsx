@@ -116,12 +116,14 @@ export function RightToolDock({
     setInternalTool(resolved);
     onActiveToolChange?.(resolved);
   };
-  const disabled = busy || isApplying || reviewBlocking || destinationMode || viewportChanging;
+  const disabled = busy || reviewBlocking || destinationMode || viewportChanging;
   const scope = activeBreakpoint || activeVariant;
   const prevSelectedRef = useRef(selectedLayer);
 
   useEffect(() => {
-    if (prevSelectedRef.current && !selectedLayer && activeTool !== null && activeTool !== 'drafts' && activeTool !== 'settings') {
+    if (!prevSelectedRef.current && selectedLayer && activeTool === null) {
+      setActiveTool('layout');
+    } else if (prevSelectedRef.current && !selectedLayer && activeTool !== null && activeTool !== 'drafts' && activeTool !== 'settings') {
       setActiveTool(null);
     }
     prevSelectedRef.current = selectedLayer;
@@ -766,7 +768,7 @@ export function RightToolDock({
                       <button
                         type="button"
                         onClick={onDiscardDraft}
-                        disabled={disabled || draftCount === 0}
+                        disabled={disabled || draftCount === 0 || isApplying}
                         className="text-[#627168] hover:text-rose-600 transition cursor-pointer text-[11px] disabled:opacity-40 disabled:cursor-default disabled:hover:text-[#627168]"
                       >
                         Discard all
@@ -786,7 +788,7 @@ export function RightToolDock({
                     <button
                       type="button"
                       onClick={onRequestSave}
-                      disabled={disabled || draftCount === 0}
+                      disabled={disabled || draftCount === 0 || isApplying}
                       className="w-full py-2 rounded-xl bg-[#16845B] hover:bg-[#11714D] text-white font-semibold text-xs transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                     >
                       <Save size={13} />

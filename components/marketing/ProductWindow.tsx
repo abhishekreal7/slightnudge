@@ -1,39 +1,22 @@
-"use client";
-
-import { useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import Image from 'next/image';
+import Link from 'next/link';
 
 export function ProductWindow() {
-  const windowRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(0.647);
-
-  useLayoutEffect(() => {
-    const element = windowRef.current;
-    if (!element) return;
-
-    const resize = () => setScale(element.clientWidth / 1360);
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
   return (
-    <div
-      ref={windowRef}
-      className="sn-demo-embed"
-      style={{ "--preview-scale": scale } as CSSProperties}
-      aria-label="Ramp HQ task board HTML preview"
+    <Link
+      href="/editor"
+      aria-label="Try the SlightNudge editor in the playground"
+      className="block overflow-hidden rounded-xl border border-[#dce3dd] shadow-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700"
     >
-      <iframe
-        className="sn-demo-embed-frame"
-        src="/previews/ramp-hq-board.html"
-        title="Ramp HQ task board preview"
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        loading="eager"
-        scrolling="no"
+      <Image
+        src="/images/slightnudge-current-editor.webp"
+        alt="The SlightNudge editor with the Apex Studio sample page and its heading selected"
+        width={1360}
+        height={850}
+        sizes="(max-width: 1220px) 95vw, 1180px"
+        className="block h-auto w-full"
+        unoptimized
       />
-    </div>
+    </Link>
   );
 }

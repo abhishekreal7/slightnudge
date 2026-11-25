@@ -611,7 +611,7 @@ export function computeZoomAnchorScroll(params: {
   anchor: { x: number; y: number; worldX: number; worldY: number };
 } {
   const minScale = params.minScale ?? 0.1;
-  const maxScale = params.maxScale ?? 2;
+  const maxScale = params.maxScale ?? 4;
   const nextScale = Math.max(
     minScale,
     Math.min(maxScale, roundValue(params.currentScale * params.scaleMultiplier, 'nearest', 0.01))
@@ -706,6 +706,8 @@ export interface CssTransformInput {
 }
 
 export interface SourceElementLookup {
+  key?: string;
+  sourceTagName?: string;
   elementId?: string;
   path?: string;
   line?: number;
@@ -1022,12 +1024,24 @@ export function findSourceElementInDocument(
     const fileLineMatches = all.filter((el) => {
       if (!pathsMatch(el.getAttribute('data-source-file'), selection.path)) return false;
       if (Number(el.getAttribute('data-source-line')) !== selection.line) return false;
+      if (selection.tagName && el.tagName.toLowerCase() !== selection.tagName.toLowerCase()) return false;
       return true;
     });
 
     if (fileLineMatches.length === 1) return fileLineMatches[0];
 
     if (fileLineMatches.length > 1) {
+      if (selection.key) {
+        const byKey = fileLineMatches.find((el) => {
+          const l = el.getAttribute('data-source-line');
+          const c = el.getAttribute('data-source-column');
+          const t = el.tagName.toLowerCase();
+          const callsite = el.getAttribute('data-slightnudge-callsite');
+          const k = `${selection.path}:${l}:${c || (el.id ? 1 : 0)}:${t}` + (callsite ? `@${callsite}` : '');
+          return k === selection.key || (el.id && `${selection.path}#${el.id}` === selection.key);
+        });
+        if (byKey) return byKey;
+      }
       if (selection.instance) {
         const byCallsite = fileLineMatches.find(
           (el) => el.getAttribute('data-slightnudge-callsite') === selection.instance
@@ -1038,7 +1052,15 @@ export function findSourceElementInDocument(
         const byId = fileLineMatches.find((el) => el.id === selection.elementId);
         if (byId) return byId;
       }
+      const targetTag = (selection.sourceTagName || selection.tagName)?.toLowerCase();
       if (typeof selection.column === 'number' && selection.column > 0) {
+        const byColAndTag = fileLineMatches.find((el) => {
+          const rawCol = el.getAttribute('data-source-column');
+          const col = rawCol ? Number(rawCol) : el.id ? 1 : 0;
+          return col === selection.column && (!targetTag || el.tagName.toLowerCase() === targetTag);
+        });
+        if (byColAndTag) return byColAndTag;
+
         const byCol = fileLineMatches.find((el) => {
           const rawCol = el.getAttribute('data-source-column');
           const col = rawCol ? Number(rawCol) : el.id ? 1 : 0;
@@ -1046,7 +1068,50 @@ export function findSourceElementInDocument(
         });
         if (byCol) return byCol;
       }
+      if (targetTag) {
+        const byTag = fileLineMatches.find((el) => el.tagName.toLowerCase() === targetTag);
+        if (byTag) return byTag;
+      }
       return fileLineMatches[0];
+    }
+
+    // Resilient fallback if exact source line shifted due to prior edits / code insertions
+    const sameFileMatches = all.filter((el) => pathsMatch(el.getAttribute('data-source-file'), selection.path));
+    if (sameFileMatches.length > 0) {
+      if (selection.key) {
+        const byKey = sameFileMatches.find((el) => {
+          const l = el.getAttribute('data-source-line');
+          const c = el.getAttribute('data-source-column');
+          const t = el.tagName.toLowerCase();
+          const callsite = el.getAttribute('data-slightnudge-callsite');
+          const k = `${selection.path}:${l}:${c || (el.id ? 1 : 0)}:${t}` + (callsite ? `@${callsite}` : '');
+          return k === selection.key || (el.id && `${selection.path}#${el.id}` === selection.key);
+        });
+        if (byKey) return byKey;
+      }
+      if (selection.instance) {
+        const byCallsite = sameFileMatches.find(
+          (el) => el.getAttribute('data-slightnudge-callsite') === selection.instance
+        );
+        if (byCallsite) return byCallsite;
+      }
+      const targetTag = (selection.sourceTagName || selection.tagName)?.toLowerCase();
+      if (targetTag) {
+        const tagMatches = sameFileMatches.filter((el) => el.tagName.toLowerCase() === targetTag);
+        if (tagMatches.length === 1) return tagMatches[0];
+        if (tagMatches.length > 1) {
+          let closest = tagMatches[0];
+          let minDiff = Math.abs(Number(closest.getAttribute('data-source-line')) - selection.line);
+          for (let i = 1; i < tagMatches.length; i++) {
+            const diff = Math.abs(Number(tagMatches[i].getAttribute('data-source-line')) - selection.line);
+            if (diff < minDiff) {
+              minDiff = diff;
+              closest = tagMatches[i];
+            }
+          }
+          if (minDiff <= 50) return closest;
+        }
+      }
     }
   }
   return null;

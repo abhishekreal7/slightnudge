@@ -11,13 +11,14 @@ export function actionAttribute(element: ActionElement, name: string): string | 
   if (!attr || !Node.isJsxAttribute(attr)) return null;
   const initial = attr.getInitializer(), value = initial && Node.isJsxExpression(initial) ? initial.getExpression() : initial;
   if (name === 'disabled') return !initial || value?.getKind() === SyntaxKind.TrueKeyword ? '' : null;
+  if (name === 'href' && Node.isNoSubstitutionTemplateLiteral(value)) return value.getLiteralValue();
   return value && Node.isStringLiteral(value) ? initial && Node.isStringLiteral(initial) ? renderJsxAttribute(initial.getText()) : value.getLiteralValue() : null;
 }
 function dynamic(element: ActionElement, name: string) {
   const attr = element.getAttribute(name); if (!attr) return false;
   if (!Node.isJsxAttribute(attr)) return true;
   const initial = attr.getInitializer(), value = initial && Node.isJsxExpression(initial) ? initial.getExpression() : initial;
-  return name === 'disabled' ? !!initial && (!value || ![SyntaxKind.TrueKeyword, SyntaxKind.FalseKeyword].includes(value.getKind())) : !value || !Node.isStringLiteral(value);
+  return name === 'disabled' ? !!initial && (!value || ![SyntaxKind.TrueKeyword, SyntaxKind.FalseKeyword].includes(value.getKind())) : !value || !(Node.isStringLiteral(value) || name === 'href' && Node.isNoSubstitutionTemplateLiteral(value));
 }
 function parse(options: ActionSourceOptions) {
   const project = new Project({ useInMemoryFileSystem: true }), file = project.createSourceFile('/action.tsx', options.sourceText);
@@ -37,6 +38,29 @@ export function inspectActionSource(options: ActionSourceOptions) {
   const fields = Object.fromEntries(properties.map(name => [name, { value: actionAttribute(node, name), editable: !reason && !dynamic(node, name) && !(name === 'target' && dynamic(node, 'rel')), reason: reason || (dynamic(node, name) || name === 'target' && dynamic(node, 'rel') ? 'This property comes from code. Its provider stays in control.' : '') }])) as Partial<Record<ActionProperty, { value: string | null; editable: boolean; reason: string }>>;
   return { tag: button ? 'button' as const : 'a' as const, nextLink: isNextLink(node), fields, reason, ownership: 'source-element' as const };
 }
+const generatedRel = '{/* SlightNudge new-tab protection */ "noopener noreferrer"}';
+
+function replaceHrefLiteral(source: string, attr: ReturnType<ActionElement['getAttribute']>, value: string) {
+  if (!attr || !Node.isJsxAttribute(attr)) return null;
+  const initializer = attr.getInitializer();
+  if (!initializer) return null;
+  const literal = Node.isJsxExpression(initializer) ? initializer.getExpression() : initializer;
+  if (!literal || !(Node.isStringLiteral(literal) || Node.isNoSubstitutionTemplateLiteral(literal))) return null;
+  const quote = literal.getText()[0];
+  let rendered: string;
+  if (Node.isStringLiteral(initializer)) {
+    rendered = value.replace(/&/g, '&amp;').replaceAll(quote, quote === '"' ? '&quot;' : '&#39;');
+  } else if (quote.charCodeAt(0) === 96) {
+    const interpolation = String.fromCharCode(36) + '{';
+    rendered = value.replace(/\\/g, '\\\\').replaceAll(quote, '\\' + quote).replaceAll(interpolation, '\\' + interpolation);
+  } else if (quote === "'") {
+    rendered = value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  } else {
+    rendered = JSON.stringify(value).slice(1, -1);
+  }
+  return source.slice(0, literal.getStart() + 1) + rendered + source.slice(literal.getEnd() - 1);
+}
+
 export function updateActionSource(options: ActionSourceOptions & { property: ActionProperty; value: string }) {
   const inspection = inspectActionSource(options), field = inspection.fields[options.property];
   if (!field?.editable) throw new Error(field?.reason || 'Choose a supported property for this element.');
@@ -48,16 +72,22 @@ export function updateActionSource(options: ActionSourceOptions & { property: Ac
   const { file, node } = parse(options), before = file.getFullText();
   const remove = options.property === 'target' && value === '_self' || options.property === 'disabled' && value === 'false';
   const attr = node.getAttribute(options.property);
+  if (options.property === 'href') {
+    const after = field.value === value ? before : replaceHrefLiteral(before, attr, value);
+    if (after !== null) return { before, after, oldValue: field.value || '', newValue: value };
+  }
+  if (options.property === 'target' && value === '_blank' && /(?:^|\s)opener(?:\s|$)/i.test(actionAttribute(node, 'rel') || '')) {
+    throw new Error('This link explicitly sets rel=opener. Remove opener in source before opening a new tab.');
+  }
   if (remove) attr?.remove();
   else {
     const initializer = options.property === 'disabled' ? '{true}' : `{${JSON.stringify(value)}}`;
     if (attr && Node.isJsxAttribute(attr)) attr.setInitializer(initializer); else node.addAttribute({ name: options.property, initializer });
   }
-  if (options.property === 'target' && value === '_blank') {
-    const tokens = (actionAttribute(node, 'rel') || '').split(/\s+/).filter(token => token && token.toLowerCase() !== 'opener');
-    for (const token of ['noopener', 'noreferrer']) if (!tokens.some(item => item.toLowerCase() === token)) tokens.push(token);
-    const rel = node.getAttribute('rel'), initializer = `{${JSON.stringify(tokens.join(' '))}}`;
-    if (rel && Node.isJsxAttribute(rel)) rel.setInitializer(initializer); else node.addAttribute({ name: 'rel', initializer });
+  if (options.property === 'target') {
+    const rel = node.getAttribute('rel');
+    if (value === '_blank' && !rel) node.addAttribute({ name: 'rel', initializer: generatedRel });
+    if (value === '_self' && Node.isJsxAttribute(rel) && rel.getInitializer()?.getText() === generatedRel) rel.remove();
   }
   return { before, after: file.getFullText(), oldValue: field.value || '', newValue: value };
 }

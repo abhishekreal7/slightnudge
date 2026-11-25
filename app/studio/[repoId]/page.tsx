@@ -8,6 +8,7 @@ import { useParams } from 'next/navigation';
 import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Check, CircleAlert, Code2, ExternalLink, FileCode2, GitBranch, ImagePlus, LoaderCircle, Play, RotateCcw, Search, ShieldCheck, Square, Type } from 'lucide-react';
 import { StudioLayout } from '@/components/slightnudge/StudioLayout';
 import { ProjectCompatibility } from '@/components/slightnudge/ProjectCompatibility';
+import { editorHref } from '@/lib/slightnudge/editor-route';
 import { nextDevCommand } from '@/lib/slightnudge/editing-capabilities';
 import type { ProjectCompatibility as CompatibilityReport } from '@/lib/slightnudge/project-compatibility';
 import { getClientSessionToken, undoEditAPI, type UndoContext } from '@/lib/slightnudge/client';
@@ -647,8 +648,8 @@ export default function ImportedRepositoryPage() {
           {previewError && <p className="sn-form-error" role="alert"><CircleAlert size={15}/>{previewError}</p>}
         </form>
         <div className="sn-repo-actions">
-          {project.framework === 'Next.js' && project.compatibility?.sourceMapping !== false && <Link className="sn-button sn-button-primary" href={`/studio/${encodeURIComponent(params.repoId)}/edit${previewUrl ? '?preview=' + encodeURIComponent(previewUrl) : ''}`}>Open Studio <ArrowUpRight size={15}/></Link>}
-          <Link className="sn-button sn-button-secondary" href={project.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ExternalLink size={15}/></Link><Link className="sn-text-action" href="/studio">Try the visual playground <ArrowUpRight size={15}/></Link>
+          {project.framework === 'Next.js' && project.compatibility?.sourceMapping !== false && <Link className="sn-button sn-button-primary" href={editorHref(params.repoId, previewUrl ? { preview: previewUrl } : {})}>Open editor <ArrowUpRight size={15}/></Link>}
+          <Link className="sn-button sn-button-secondary" href={project.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ExternalLink size={15}/></Link><Link className="sn-text-action" href="/editor">Try the visual playground <ArrowUpRight size={15}/></Link>
         </div>
         {previewUrl && <section className="sn-live-preview" aria-label="Connected local preview">
           <div className="sn-live-preview-head"><div><span className="sn-live-dot"/><strong>Live preview</strong><code>{previewUrl}</code></div><a href={previewUrl} target="_blank" rel="noreferrer" referrerPolicy="no-referrer">Open in new tab <ExternalLink size={13}/></a></div>
