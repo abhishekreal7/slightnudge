@@ -1536,8 +1536,8 @@ async function run(): Promise<void> {
         }
       }
 
-      const layerCount = await page.locator('[aria-label="Source layers"] button[aria-pressed]').count();
-      elementsEnumerated += layerCount;
+      const layerCount = await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').count();
+      elementsEnumerated += await page.locator('[aria-label="Source layers"] button[aria-pressed]').count();
 
       const baseLayerLimit = QUICK_MODE ? Math.min(layerCount, 10) : layerCount;
       const cohortIndices: number[] = [];
@@ -1545,7 +1545,8 @@ async function run(): Promise<void> {
 
       for (let i = 0; i < baseLayerLimit; i++) {
         await ensureLayersOpen(page);
-        const btn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(i);
+        const btn = page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(i);
+        if (!(await btn.count()) || !(await btn.isEnabled())) continue;
         await btn.click();
         await waitForUiSettle(page, 70);
 
@@ -1631,7 +1632,7 @@ async function run(): Promise<void> {
       // Scroll invariant check (INV-04)
       if (cohortIndices.length > 0) {
         await ensureLayersOpen(page);
-        await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(cohortIndices[0]).click();
+        await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(cohortIndices[0]).click();
         await waitForUiSettle(page, 70);
         await page.evaluate(() => {
           const scroller = document.querySelector<HTMLElement>('[data-canvas-stage], [data-editor-canvas]');
@@ -1681,7 +1682,7 @@ async function run(): Promise<void> {
             const sampleLimit = QUICK_MODE ? cohortIndices.slice(0, 3) : cohortIndices;
             for (const idx of sampleLimit) {
               await ensureLayersOpen(page);
-              await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
+              await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx).click();
               await waitForUiSettle(page, 55);
               const m = await measureActiveSelection(page, true);
               selectionChecks += await auditMeasurement(m, {
@@ -1715,8 +1716,8 @@ async function run(): Promise<void> {
 
       for (const idx of cohortIndices.slice(0, QUICK_MODE ? 3 : 6)) {
         await ensureLayersOpen(page, target.url);
-        const targetLayerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx);
-        if (!(await targetLayerBtn.count())) continue;
+        const targetLayerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx);
+        if (!(await targetLayerBtn.count()) || !(await targetLayerBtn.isEnabled())) continue;
         await targetLayerBtn.click();
         await waitForUiSettle(page, 60);
         // Collapse open floating panels back to their rails so handles cannot be occluded during drags.
@@ -1874,18 +1875,19 @@ async function run(): Promise<void> {
     ];
 
     const poolEntries: Array<{ repo: typeof connectedRepos[0]; layerIdx: number }> = [];
+    const perRepoCap = Math.max(1, Math.ceil(targetEditCount / Math.max(1, connectedRepos.length)));
     for (const repo of connectedRepos) {
       await page.goto(repo.url, { waitUntil: 'domcontentloaded' });
       await waitForEditorReady(page);
-      const count = await page.locator('[aria-label="Source layers"] button[aria-pressed]').count();
-      for (let i = 0; i < count; i++) {
-        poolEntries.push({ repo, layerIdx: i });
+      const count = await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').count();
+      const indices = Array.from({ length: count }, (_, idx) => idx);
+      for (let i = indices.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
       }
-    }
-
-    for (let i = poolEntries.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [poolEntries[i], poolEntries[j]] = [poolEntries[j], poolEntries[i]];
+      for (let k = 0; k < Math.min(perRepoCap * 2, indices.length); k++) {
+        poolEntries.push({ repo, layerIdx: indices[k] });
+      }
     }
 
     let currentRepoUrl = '';
@@ -1902,8 +1904,8 @@ async function run(): Promise<void> {
       }
 
       await ensureLayersOpen(page, entry.repo.url);
-      const layerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(entry.layerIdx);
-      if (!(await layerBtn.count())) continue;
+      const layerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(entry.layerIdx);
+      if (!(await layerBtn.count()) || !(await layerBtn.isEnabled())) continue;
       await layerBtn.click();
       await waitForUiSettle(page, 60);
 
@@ -2059,10 +2061,10 @@ async function run(): Promise<void> {
     await page.goto(editorTargets[0].url, { waitUntil: 'domcontentloaded' });
     await waitForEditorReady(page);
 
-    const inspectCount = Math.min(4, await page.locator('[aria-label="Source layers"] button[aria-pressed]').count());
+    const inspectCount = Math.min(4, await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').count());
     for (let idx = 0; idx < inspectCount; idx++) {
       await ensureLayersOpen(page);
-      await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
+      await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx).click();
       await waitForUiSettle(page, 80);
 
       for (const toolAria of ['Layout and display', 'Borders and radius']) {
