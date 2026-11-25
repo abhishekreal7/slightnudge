@@ -59,7 +59,9 @@
     "test:overfit": "tsx test/m0-overfit.test.ts",
     "spike": "tsx spikes/phase1-spike.ts",
     "test:shared-instances": "tsx test/shared-instance.test.ts && tsx test/shared-instance-bridge.test.ts && tsx test/review-consent.browser.ts --shared-instances --gates",
-    "test:appearance-layout": "tsx test/appearance-layout.test.ts && tsx test/review-consent.browser.ts --appearance-layout --gates"
+    "test:appearance-layout": "tsx test/appearance-layout.test.ts && tsx test/review-consent.browser.ts --appearance-layout --gates",
+    "sweep": "tsx tools/sweep/sweep-harness.ts",
+    "sweep:quick": "tsx tools/sweep/sweep-harness.ts --quick"
   },
   "keywords": [],
   "author": "",

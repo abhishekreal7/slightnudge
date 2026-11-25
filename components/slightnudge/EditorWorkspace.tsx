@@ -4455,7 +4455,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     ];
     const isActionElement = activeCapabilities.isActionElement;
     const hud = (
-      <div ref={formattingRef} role="toolbar" aria-label="Selection formatting"
+      <div ref={formattingRef} role="toolbar" aria-label="Selection formatting" data-sn-toolbar="true"
         className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign}
         style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }}
         onClick={event => event.stopPropagation()}
@@ -4745,8 +4745,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         ref={element => { elementRefs.current[layerKey] = element; }}
         className={`${reviewStyles.sourceSelection} ${outlineDrag ? reviewStyles.sourceSelectionOutline : ''}`}
         aria-label="Selected source element"
+        data-sn-selection-box="true"
+        data-sn-file={selection.path}
+        data-sn-line={String(selection.line)}
+        data-sn-col={String(selection.column)}
+        data-sn-tag={(renderedElem.tag || selection.tagName).toLowerCase()}
         data-selection-variant={elCaps.selection.variant}
         data-selection-archetype={elCaps.archetype}
+        data-sn-archetype={elCaps.archetype}
         data-aspect-locked={elCaps.handles.aspectRatioLocked ? 'true' : undefined}
         data-selection-oriented={isOriented ? 'true' : undefined}
         onDoubleClick={e => {
@@ -4787,7 +4793,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         {/* Move anchor */}
         {elCaps.move.anchorVisible && (
-          <div className={reviewStyles.moveAnchor}>{renderMoveControl()}</div>
+          <div data-sn-move-anchor="true" className={reviewStyles.moveAnchor}>{renderMoveControl()}</div>
         )}
 
         {/* Media Aspect Lock Toggle Badge */}
@@ -4822,6 +4828,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               ref={el => { radiusGripRef.current[layerKey] = el; }}
               type="button"
               role="slider"
+              data-radius-grip="true"
               data-base-left={`${gripLeft}px`}
               data-base-top={`${gripTop}px`}
               aria-label="Adjust corner radius"
@@ -4904,6 +4911,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               return (
                 <button
                   key={h.dir}
+                  data-handle-dir={h.dir}
                   data-resize-handle={h.dir}
                   data-aspect-locked={isCorner && elCaps.handles.aspectRatioLocked ? 'true' : undefined}
                   data-base-left={customStyle?.left !== undefined ? String(customStyle.left) : ''}
