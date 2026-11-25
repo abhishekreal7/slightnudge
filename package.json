@@ -61,7 +61,8 @@
     "test:shared-instances": "tsx test/shared-instance.test.ts && tsx test/shared-instance-bridge.test.ts && tsx test/review-consent.browser.ts --shared-instances --gates",
     "test:appearance-layout": "tsx test/appearance-layout.test.ts && tsx test/review-consent.browser.ts --appearance-layout --gates",
     "sweep": "tsx tools/sweep/sweep-harness.ts",
-    "sweep:quick": "tsx tools/sweep/sweep-harness.ts --quick"
+    "sweep:quick": "tsx tools/sweep/sweep-harness.ts --quick",
+    "sweep:visual": "tsx tools/sweep/visual-consistency-gate.ts"
   },
   "keywords": [],
   "author": "",

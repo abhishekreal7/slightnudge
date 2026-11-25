@@ -474,7 +474,7 @@ export function RightToolDock({
           role="dialog"
           aria-label={`${activeTool} controls`}
           style={appleTypographyStyle}
-          className="fixed right-[96px] top-1/2 z-50 w-[308px] max-h-[calc(100vh-150px)] flex flex-col overflow-y-auto bg-white/96 backdrop-blur-2xl border border-[#DCE3DF] rounded-[18px] shadow-[0_24px_56px_-12px_rgba(15,23,42,0.15),0_8px_20px_rgba(15,23,42,0.06)] p-4 text-xs text-[#1D2B24] antialiased"
+          className="fixed right-[96px] top-1/2 z-50 w-[308px] max-h-[calc(100vh-150px)] flex flex-col overflow-y-auto bg-white/96 backdrop-blur-2xl border border-[#DCE3DF] rounded-[16px] shadow-[0_24px_56px_-12px_rgba(15,23,42,0.15),0_8px_20px_rgba(15,23,42,0.06)] p-4 text-xs text-[#1D2B24] antialiased"
         >
           {/* Header */}
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#E7ECE9]">
