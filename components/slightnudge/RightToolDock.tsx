@@ -126,6 +126,13 @@ export function RightToolDock({
     { tag: activeElement.tag || 'div', classes: activeElement.classes || '', computed, instance: activeElement.instance },
     { usesDrafts, activeBreakpoint, activeVariant, busy, reviewBlocking, destinationMode, viewportChanging }
   );
+  const styleDisabledReason =
+    !selectedLayer
+      ? 'Select an element first.'
+      : caps.inspector.controls.width.reason ||
+        caps.move.dragReason ||
+        (busy ? 'An edit is in progress.' : reviewBlocking ? 'Resolve staged review first.' : viewportChanging ? 'Viewport is updating.' : 'Style controls are unavailable for this element.');
+  const styleDisabled = disabled || !caps.inspector.controls.width.enabled;
   const prevSelectedRef = useRef(selectedLayer);
 
   useEffect(() => {
@@ -558,10 +565,11 @@ export function RightToolDock({
                       <div className="relative">
                         <select
                           aria-label="Width"
-                          disabled={disabled}
+                          disabled={styleDisabled}
+                          title={styleDisabled ? styleDisabledReason : undefined}
                           value={widthVal}
                           onChange={(e) => onUpdateStyle('width', e.target.value)}
-                          className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition"
+                          className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
                         >
                           <option value="" disabled className="bg-white text-slate-900">Inherited / custom</option>
                           <option value="w-auto" className="bg-white text-slate-900">Auto</option>
@@ -606,7 +614,8 @@ export function RightToolDock({
                       computed={computed}
                       scope={scope}
                       capabilities={caps}
-                      disabled={disabled}
+                      disabled={styleDisabled}
+                      disabledReason={styleDisabledReason}
                       onChange={onUpdateStyle}
                     />
                     {layoutExtraControls}
@@ -618,7 +627,7 @@ export function RightToolDock({
                     <TypographyStudio
                       classes={activeElement.classes}
                       scope={scope}
-                      disabled={disabled || !caps.inspector.sections.typography.enabled}
+                      disabled={styleDisabled || !caps.inspector.sections.typography.enabled}
                       onChange={onUpdateStyle}
                     />
                   ) : (
@@ -630,7 +639,7 @@ export function RightToolDock({
                   <BoxModelControl
                     classes={activeElement.classes}
                     scope={scope}
-                    disabled={disabled}
+                    disabled={styleDisabled}
                     onChange={onUpdateStyle}
                   />
                 )}
@@ -653,8 +662,8 @@ export function RightToolDock({
                           <button
                             key={c.class}
                             type="button"
-                            disabled={disabled}
-                            title={c.label}
+                            disabled={styleDisabled}
+                            title={styleDisabled ? styleDisabledReason : c.label}
                             onClick={() => onUpdateStyle('backgroundColor', c.class)}
                             className="h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[11px] font-medium tracking-[-0.015em] text-[#2E3C35] hover:text-[#14221B] transition cursor-pointer"
                           >
@@ -701,7 +710,7 @@ export function RightToolDock({
                   <AppearanceStudio
                     classes={activeElement.classes}
                     scope={scope}
-                    disabled={disabled}
+                    disabled={styleDisabled}
                     onChange={onUpdateStyle}
                   />
                 )}
@@ -712,7 +721,8 @@ export function RightToolDock({
                     classes={activeElement.classes}
                     computed={computed}
                     scope={scope}
-                    disabled={disabled}
+                    disabled={styleDisabled || !caps.inspector.tools.effects.enabled}
+                    disabledReason={!caps.inspector.tools.effects.enabled ? (caps.inspector.tools.effects.reason || styleDisabledReason) : styleDisabledReason}
                     onChange={onUpdateStyle}
                   />
                 )}

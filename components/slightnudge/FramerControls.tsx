@@ -376,6 +376,7 @@ export function LayoutMatrix({
   classes,
   computed,
   disabled = false,
+  disabledReason = 'Layout controls are currently unavailable.',
   scope = '',
   capabilities,
   onChange,
@@ -383,6 +384,7 @@ export function LayoutMatrix({
   classes: string;
   computed?: Record<string, string>;
   disabled?: boolean;
+  disabledReason?: string;
   scope?: string;
   capabilities?: ElementCapabilities;
   onChange: (property: string, value: string) => void;
@@ -444,10 +446,12 @@ export function LayoutMatrix({
             <div>
               <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Align</label>
               <select
+                aria-label="Align"
                 disabled={disabled}
+                title={disabled ? disabledReason : undefined}
                 value={alignVal}
                 onChange={(e) => onChange('alignItems', e.target.value)}
-                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer"
+                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
               >
                 <option value="items-start" className="bg-white text-slate-900">Start</option>
                 <option value="items-center" className="bg-white text-slate-900">Center</option>
@@ -459,10 +463,12 @@ export function LayoutMatrix({
             <div>
               <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Justify</label>
               <select
+                aria-label="Justify"
                 disabled={disabled}
+                title={disabled ? disabledReason : undefined}
                 value={justifyVal}
                 onChange={(e) => onChange('justifyContent', e.target.value)}
-                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer"
+                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
               >
                 <option value="justify-start" className="bg-white text-slate-900">Start</option>
                 <option value="justify-center" className="bg-white text-slate-900">Center</option>

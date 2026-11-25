@@ -1926,10 +1926,12 @@ async function run(): Promise<void> {
         await waitForUiSettle(page, 40);
       }
       const toolBtn = page.locator(`[data-editor-rail="right"] button[aria-label="${action.toolAria}"]`);
-      if ((await toolBtn.count()) && (await toolBtn.isEnabled())) {
-        await toolBtn.click();
-        await waitForUiSettle(page, 50);
+      if (!(await toolBtn.count()) || !(await toolBtn.isEnabled())) {
+        realEditRefused += 1;
+        continue;
       }
+      await toolBtn.click();
+      await waitForUiSettle(page, 50);
 
       const repoDir = entry.repo.repoDir!;
       const beforeHashes = hashDirectoryFiles(repoDir);
@@ -1961,7 +1963,14 @@ async function run(): Promise<void> {
         const nextVal = action.selectValues.find((v) => v !== cur) || action.selectValues[0];
         await ctrl.selectOption(nextVal);
       } else if (action.buttonText) {
-        const ctrl = page.locator(`[data-editor-panel="inspector"] button`, { hasText: action.buttonText }).first();
+        const candidates = action.buttonText === '16px' ? ['16px', '24px'] : ['8', '12'];
+        let ctrl = page.locator(`[data-editor-panel="inspector"] button`, { hasText: new RegExp(`^${candidates[0]}$`) }).first();
+        if (await ctrl.count()) {
+          const cls = (await ctrl.getAttribute('class')) || '';
+          if (cls.includes('bg-[#16845B]')) {
+            ctrl = page.locator(`[data-editor-panel="inspector"] button`, { hasText: new RegExp(`^${candidates[1]}$`) }).first();
+          }
+        }
         if (!(await ctrl.count()) || !(await ctrl.isVisible()) || !(await ctrl.isEnabled())) {
           page.off('response', onPreviewRes);
           realEditRefused += 1;
