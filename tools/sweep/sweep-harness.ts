@@ -1924,9 +1924,17 @@ async function run(): Promise<void> {
       };
       page.on('response', onPreviewRes);
 
+      if (action.toolAria === 'Shadows and effects') {
+        const closedShadowDetails = page.locator('[data-editor-panel="inspector"] details:not([open]) > summary', { hasText: /Shadow/i });
+        if (await closedShadowDetails.count()) {
+          await closedShadowDetails.first().click();
+          await waitForUiSettle(page, 40);
+        }
+      }
+
       if (action.selectValues) {
         const ctrl = page.locator(`[data-editor-panel="inspector"] select[aria-label="${action.controlLabel}"]`);
-        if (!(await ctrl.count()) || !(await ctrl.isEnabled())) {
+        if (!(await ctrl.count()) || !(await ctrl.isVisible()) || !(await ctrl.isEnabled())) {
           page.off('response', onPreviewRes);
           realEditRefused += 1;
           continue;
@@ -1936,7 +1944,7 @@ async function run(): Promise<void> {
         await ctrl.selectOption(nextVal);
       } else if (action.buttonText) {
         const ctrl = page.locator(`[data-editor-panel="inspector"] button`, { hasText: action.buttonText }).first();
-        if (!(await ctrl.count()) || !(await ctrl.isEnabled())) {
+        if (!(await ctrl.count()) || !(await ctrl.isVisible()) || !(await ctrl.isEnabled())) {
           page.off('response', onPreviewRes);
           realEditRefused += 1;
           continue;
@@ -2066,6 +2074,7 @@ async function run(): Promise<void> {
         const selCount = await inspectorSelects.count();
         for (let c = 0; c < selCount; c++) {
           const sel = inspectorSelects.nth(c);
+          if (!(await sel.isVisible())) continue;
           const label = (await sel.getAttribute('aria-label')) || `select-${c}`;
           const enabled = await sel.isEnabled();
           controlProbes += 1;
