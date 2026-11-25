@@ -85,6 +85,7 @@ async function getCanvasChildFrame(page: Page): Promise<Frame | null> {
 async function waitForEditorReady(page: Page): Promise<void> {
   await page.locator('[data-source-ready="true"]').waitFor({ timeout: 90000 });
   await page.waitForSelector('[data-selection-artboard] iframe', { timeout: 60000 });
+  await page.locator('[class*="recoveryOverlay"]').waitFor({ state: 'hidden', timeout: 20000 }).catch(() => {});
   const child = await getCanvasChildFrame(page);
   assert.ok(child, 'Preview iframe child frame must exist');
   await child.waitForSelector('[data-source-file]', { timeout: 60000 });
@@ -326,10 +327,22 @@ async function run(): Promise<void> {
     await page.mouse.up();
     await waitWorkspaceIdle(page);
 
-    // 3. Save changes & verify disk diff
+    // 3. Save changes & wait for full Save + recovery journal completion before reload
     const saveBtn = page.locator('button', { hasText: /^Save changes$/ }).first();
     await saveBtn.waitFor({ state: 'visible', timeout: 10000 });
     await saveBtn.click();
+    await page
+      .waitForFunction(
+        () => {
+          const wsBusy = document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') === 'true';
+          const saveButton = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save changes');
+          const statusSaved = document.body.innerText.includes('Saved');
+          return !wsBusy && Boolean(saveButton?.disabled) && statusSaved;
+        },
+        null,
+        { timeout: 25000 }
+      )
+      .catch(() => {});
     await waitWorkspaceIdle(page);
 
     const savedDeadline = Date.now() + 15000;
