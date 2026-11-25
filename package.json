@@ -62,7 +62,8 @@
     "test:appearance-layout": "tsx test/appearance-layout.test.ts && tsx test/review-consent.browser.ts --appearance-layout --gates",
     "sweep": "tsx tools/sweep/sweep-harness.ts",
     "sweep:quick": "tsx tools/sweep/sweep-harness.ts --quick",
-    "sweep:visual": "tsx tools/sweep/visual-consistency-gate.ts"
+    "sweep:visual": "tsx tools/sweep/visual-consistency-gate.ts",
+    "sweep:smoke": "tsx tools/sweep/production-smoke.ts"
   },
   "keywords": [],
   "author": "",

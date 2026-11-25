@@ -143,6 +143,7 @@ import {
   findSourceElementInDocument,
   hydrateSerializedTransformChain,
   isAffineNonTrivial,
+  resolveHorizontalResizeMutation,
   resolveRenderedScale,
   roundMoveTranslation,
   snapRectInSession,
@@ -970,6 +971,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     initialFontSizeStep?: FontSizeStep;
     nextFontSizeStep?: FontSizeStep;
     isCentered?: boolean;
+    resizeWidthProperty?: 'width' | 'maxWidth';
     latestPointer: { x: number; y: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey?: boolean };
     rafPending: boolean;
     moved: boolean;
@@ -1666,7 +1668,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     }
     if (targetEl) {
       targetEl.style.setProperty('transition', 'none', 'important');
-      targetEl.style.willChange = 'max-width, height';
+      targetEl.style.willChange = 'width, max-width, height';
     }
     const initialTargetStyle =
       pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
@@ -1766,6 +1768,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       ),
       widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || capabilitiesFor({ tag: renderedElement.tag || actualSelection?.tagName || 'div', computed: actualSelection?.computed }).archetype === 'text'),
       lockedAspect: aspectLockOverrides.current[key] ?? /^(img|video|svg|canvas)$/i.test(renderedElement.tag || actualSelection?.tagName || ''),
+      resizeWidthProperty: resolveHorizontalResizeMutation(
+        renderedElement.classes || actualSelection?.className || '',
+        currentW
+      ).property,
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -2331,15 +2337,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         // Apply continuous dimensions to target element immediately so layout/text reflows smoothly in the iframe at 60fps
         if (gesture.targetEl && !gesture.outlineOnly) {
+          const widthStyleProp = gesture.resizeWidthProperty === 'width' ? 'width' : 'maxWidth';
           if (gesture.widthOnlyHeight) {
-            gesture.targetEl.style.maxWidth = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
+            gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
           } else {
             if (gesture.handle === 'e' || gesture.handle === 'w') {
-              gesture.targetEl.style.maxWidth = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
+              gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
             } else if (gesture.handle === 'n' || gesture.handle === 's') {
               gesture.targetEl.style.height = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
             } else {
-              gesture.targetEl.style.maxWidth = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
+              gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
               gesture.targetEl.style.height = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
             }
           }
@@ -2379,8 +2386,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         } else if (sourceCanvas.current && gesture.moved && !gesture.outlineOnly) {
           const selection = sourceSelections.current[gesture.key];
           if (selection) {
-            sourceCanvas.current.sendGesture?.(selection, { maxWidth: roundValue(gesture.nextWidth, 'nearest', 1) }) ??
-              void sourceCanvas.current.command('gesture', selection, { maxWidth: roundValue(gesture.nextWidth, 'nearest', 1) });
+            const gPayload =
+              gesture.resizeWidthProperty === 'width'
+                ? { width: roundValue(gesture.nextWidth, 'nearest', 1) }
+                : { maxWidth: roundValue(gesture.nextWidth, 'nearest', 1) };
+            sourceCanvas.current.sendGesture?.(selection, gPayload) ??
+              void sourceCanvas.current.command('gesture', selection, gPayload);
           }
         }
 
@@ -2880,23 +2891,29 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         setResizeHandle(null);
 
         if (gesture.moved && Math.abs(gesture.nextWidth - gesture.startWidth) > 0.5) {
+          const prevEl = latestElementsRef.current[gesture.key];
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+          const prevMaxWidth = prevEl?.maxWidth;
+          const resizeMutation = resolveHorizontalResizeMutation(prevEl?.classes || '', gesture.nextWidth, rem, prevMaxWidth);
+          const token = resizeMutation.value;
+          const isWidthProp = resizeMutation.property === 'width';
+
           if (gesture.outlineOnly) {
             if (gesture.targetEl) {
-              gesture.targetEl.style.maxWidth = `${Math.round(gesture.nextWidth)}px`;
+              gesture.targetEl.style[resizeMutation.property] = `${Math.round(gesture.nextWidth)}px`;
             } else if (sourceCanvas.current) {
               const selection = sourceSelections.current[gesture.key];
               if (selection) {
-                void sourceCanvas.current.command('gesture', selection, { maxWidth: Math.round(gesture.nextWidth) });
+                const gPayload = isWidthProp
+                  ? { width: Math.round(gesture.nextWidth) }
+                  : { maxWidth: Math.round(gesture.nextWidth) };
+                void sourceCanvas.current.command('gesture', selection, gPayload);
               }
             }
           }
-          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-          const snapped = snapWidth(gesture.nextWidth, rem);
-          const token = snapped.token;
-          const prevMaxWidth = latestElementsRef.current[gesture.key]?.maxWidth;
 
           if (!gesture.outlineOnly && gesture.targetEl) {
-            gesture.targetEl.style.maxWidth = `${snapped.width}px`;
+            gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
             const elBox = gesture.targetEl.getBoundingClientRect();
 
             if (elBox && elBox.width > 0 && elBox.height > 0) {
@@ -2933,14 +2950,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           setElements(prev => {
             const currentEl = prev[gesture.key];
             if (!currentEl) return prev;
-            const updatedClasses = currentEl.classes
-              ? currentEl.classes.replace(/\bmax-w-(none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)\b/, token)
-              : token;
+            const updatedClasses = isWidthProp
+              ? (currentEl.classes
+                  ? currentEl.classes.replace(/\bw-(?:\d+(?:\.\d+)?|\[[^\]]+\]|1\/2|1\/3|2\/3|1\/4|3\/4)\b/, token)
+                  : token)
+              : (currentEl.classes
+                  ? currentEl.classes.replace(/\bmax-w-(none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)\b/, token)
+                  : token);
             return {
               ...prev,
               [gesture.key]: {
                 ...currentEl,
-                maxWidth: token,
+                ...(isWidthProp ? { width: token } : { maxWidth: token }),
                 classes: updatedClasses,
               },
             };
@@ -2952,7 +2973,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             async () => {
               const ok = await triggerBackendPreviewRef.current(
                 'style',
-                { property: 'maxWidth', value: token },
+                { property: resizeMutation.property, value: token },
                 gesture.key,
                 undefined,
                 true,

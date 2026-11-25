@@ -732,6 +732,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
         if (!gesture) gesture = { element, style: element.getAttribute('style'), legacyTranslate: legacyTransform };
         if (typeof message.x === 'number' && typeof message.y === 'number' && Math.abs(message.x) <= 2048 && Math.abs(message.y) <= 2048) element.style.translate = `${message.x - (gesture.legacyTranslate ? base.x : 0)}px ${message.y - (gesture.legacyTranslate ? base.y : 0)}px`;
         if (typeof message.maxWidth === 'number' && message.maxWidth >= 1 && message.maxWidth <= 2048) element.style.maxWidth = `${message.maxWidth}px`;
+        if (typeof message.width === 'number' && message.width >= 1 && message.width <= 2048) element.style.width = `${message.width}px`;
         geometry(); reply(true, '', describe(element)); return;
       }
       if (!continuous && ['preview', 'check', 'discard'].includes(message.operation) && (!selected?.isConnected || selected !== element)) throw new Error('The selected rendered instance changed. Select it again.');

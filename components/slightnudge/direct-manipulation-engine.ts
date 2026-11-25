@@ -9,6 +9,7 @@
  * - Delegates matrix transforms, space conversions, resize solving, snapping, and layout intent to lib/editor/geometry
  */
 
+import { snapWidth } from '../../lib/slightnudge/direct-manipulation';
 import {
   IDENTITY_MATRIX,
   canvasToScreenMatrix,
@@ -1423,4 +1424,33 @@ export function estimateTailwindClasses(
   }
 
   return result;
+}
+
+/**
+ * Determines whether a horizontal resize gesture must target Tailwind `width` (`w-*`)
+ * or `maxWidth` (`max-w-*`). When an element already has an explicit fixed/fractional
+ * `w-*` class and no `max-w-*` cap, mutating `maxWidth` leaves the `w-*` clamp intact;
+ * updating `width` directly preserves exact preview-to-save parity.
+ */
+export function resolveHorizontalResizeMutation(
+  classes: string,
+  requestedPx: number,
+  rem = 16,
+  previousMaxWidth?: string
+): { property: 'width' | 'maxWidth'; value: string; cssPx: number } {
+  const tokens = (classes || '').trim().split(/\s+/).filter(Boolean);
+  const hasMaxWidth = tokens.some((t) =>
+    /^max-w-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl|\[.+\])$/.test(t)
+  );
+  const hasExplicitWidth =
+    !hasMaxWidth &&
+    tokens.some((t) => /^w-(?:\d+(?:\.\d+)?|\[.+\]|1\/2|1\/3|2\/3|1\/4|3\/4)$/.test(t));
+
+  if (hasExplicitWidth) {
+    const px = Math.max(1, Math.round(requestedPx));
+    return { property: 'width', value: `w-[${px}px]`, cssPx: px };
+  }
+
+  const snapped = snapWidth(requestedPx, rem, previousMaxWidth);
+  return { property: 'maxWidth', value: snapped.token, cssPx: snapped.width };
 }
