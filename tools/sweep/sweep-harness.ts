@@ -1355,7 +1355,7 @@ async function waitForEditorReady(page: Page, timeoutMs = 120000): Promise<void>
     await page.waitForSelector('[data-selection-artboard] iframe', { timeout: timeoutMs });
     await ensureLayersOpen(page);
     await page.waitForFunction(
-      () => document.querySelectorAll('[aria-label="Source layers"] button').length > 0,
+      () => document.querySelectorAll('[aria-label="Source layers"] button[aria-pressed]').length > 0,
       { timeout: timeoutMs }
     );
   } catch (err) {
@@ -1504,7 +1504,7 @@ async function run(): Promise<void> {
         }
       }
 
-      const layerCount = await page.locator('[aria-label="Source layers"] button').count();
+      const layerCount = await page.locator('[aria-label="Source layers"] button[aria-pressed]').count();
       elementsEnumerated += layerCount;
 
       const baseLayerLimit = QUICK_MODE ? Math.min(layerCount, 10) : layerCount;
@@ -1513,7 +1513,7 @@ async function run(): Promise<void> {
 
       for (let i = 0; i < baseLayerLimit; i++) {
         await ensureLayersOpen(page);
-        const btn = page.locator('[aria-label="Source layers"] button').nth(i);
+        const btn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(i);
         await btn.click();
         await waitForUiSettle(page, 70);
 
@@ -1585,7 +1585,7 @@ async function run(): Promise<void> {
       // Scroll invariant check (INV-04)
       if (cohortIndices.length > 0) {
         await ensureLayersOpen(page);
-        await page.locator('[aria-label="Source layers"] button').nth(cohortIndices[0]).click();
+        await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(cohortIndices[0]).click();
         await waitForUiSettle(page, 70);
         await page.evaluate(() => {
           const scroller = document.querySelector<HTMLElement>('[data-canvas-stage], [data-editor-canvas]');
@@ -1635,7 +1635,7 @@ async function run(): Promise<void> {
             const sampleLimit = QUICK_MODE ? cohortIndices.slice(0, 3) : cohortIndices;
             for (const idx of sampleLimit) {
               await ensureLayersOpen(page);
-              await page.locator('[aria-label="Source layers"] button').nth(idx).click();
+              await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
               await waitForUiSettle(page, 55);
               const m = await measureActiveSelection(page, true);
               selectionChecks += await auditMeasurement(m, {
@@ -1669,7 +1669,7 @@ async function run(): Promise<void> {
 
       for (const idx of cohortIndices.slice(0, QUICK_MODE ? 3 : 6)) {
         await ensureLayersOpen(page);
-        await page.locator('[aria-label="Source layers"] button').nth(idx).click();
+        await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
         await waitForUiSettle(page, 60);
         const handles = page.locator('[data-sn-selection-box="true"] button[data-handle-dir]');
         const hCount = await handles.count();
@@ -1791,7 +1791,7 @@ async function run(): Promise<void> {
     for (const repo of connectedRepos) {
       await page.goto(repo.url, { waitUntil: 'domcontentloaded' });
       await waitForEditorReady(page);
-      const count = await page.locator('[aria-label="Source layers"] button').count();
+      const count = await page.locator('[aria-label="Source layers"] button[aria-pressed]').count();
       for (let i = 0; i < count; i++) {
         poolEntries.push({ repo, layerIdx: i });
       }
@@ -1816,7 +1816,7 @@ async function run(): Promise<void> {
       }
 
       await ensureLayersOpen(page);
-      const layerBtn = page.locator('[aria-label="Source layers"] button').nth(entry.layerIdx);
+      const layerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(entry.layerIdx);
       if (!(await layerBtn.count())) continue;
       await layerBtn.click();
       await waitForUiSettle(page, 60);
@@ -1955,10 +1955,10 @@ async function run(): Promise<void> {
     await page.goto(editorTargets[0].url, { waitUntil: 'domcontentloaded' });
     await waitForEditorReady(page);
 
-    const inspectCount = Math.min(4, await page.locator('[aria-label="Source layers"] button').count());
+    const inspectCount = Math.min(4, await page.locator('[aria-label="Source layers"] button[aria-pressed]').count());
     for (let idx = 0; idx < inspectCount; idx++) {
       await ensureLayersOpen(page);
-      await page.locator('[aria-label="Source layers"] button').nth(idx).click();
+      await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
       await waitForUiSettle(page, 80);
 
       for (const toolAria of ['Layout and display', 'Borders and radius']) {
