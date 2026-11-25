@@ -2024,13 +2024,22 @@ async function run(): Promise<void> {
       const saveBtn = page.locator('button', { hasText: /^Save changes$/ }).first();
       if ((await saveBtn.count()) && (await saveBtn.isEnabled())) {
         await saveBtn.click();
-        await waitForUiSettle(page, 350);
+        await page.waitForFunction(
+          () => document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') !== 'true',
+          { timeout: 15000 }
+        ).catch(() => {});
+        await waitForUiSettle(page, 400);
 
         const afterEditHashes = hashDirectoryFiles(repoDir);
         const changedFiles = Object.keys(beforeHashes).filter((k) => beforeHashes[k] !== afterEditHashes[k]);
 
         if (changedFiles.length === 0) {
           realEditRefused += 1;
+          const discardBtn = page.locator('button[aria-label="Discard draft"]').first();
+          if ((await discardBtn.count()) && (await discardBtn.isEnabled())) {
+            await discardBtn.click();
+            await waitForUiSettle(page, 120);
+          }
         } else {
           realEditCommitted += 1;
           if (changedFiles.length > 2) {
@@ -2064,7 +2073,11 @@ async function run(): Promise<void> {
           } else {
             await page.keyboard.press('Control+z');
           }
-          await waitForUiSettle(page, 400);
+          await page.waitForFunction(
+            () => document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') !== 'true',
+            { timeout: 15000 }
+          ).catch(() => {});
+          await waitForUiSettle(page, 450);
           const afterUndoHashes = hashDirectoryFiles(repoDir);
           const dirtyAfterUndo = Object.keys(beforeHashes).filter((k) => beforeHashes[k] !== afterUndoHashes[k]);
           if (dirtyAfterUndo.length === 0) {
