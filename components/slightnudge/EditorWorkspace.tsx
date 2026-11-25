@@ -65,7 +65,6 @@ import {
   CircleAlert,
   Trash2,
   Play,
-  LayoutGrid,
   X,
   GripVertical,
   Move,
@@ -92,6 +91,11 @@ import {
   type SelectionChromeGeometry,
   type NamedRadiusStep,
 } from '@/components/slightnudge/selection-style';
+import {
+  findNearestFontSizeStep,
+  calculateScrubbedFontSize,
+  type FontSizeStep,
+} from '@/components/slightnudge/text-size-scrubber';
 import {
   changeSetAPI,
   previewEditAPI,
@@ -921,7 +925,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const radiusGripInsetRef = useRef<Record<string, number>>({});
 
   const directDragRef = useRef<{
-    type: 'resize' | 'move' | 'radius';
+    type: 'resize' | 'move' | 'radius' | 'fontSize';
     handle?: HandleDirection;
     pointerId: number;
     capture: HTMLElement;
@@ -954,6 +958,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     initialRadius?: number;
     maxRadius?: number;
     nextRadiusStep?: NamedRadiusStep;
+    initialFontSizeStep?: FontSizeStep;
+    nextFontSizeStep?: FontSizeStep;
     isCentered?: boolean;
     latestPointer: { x: number; y: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey?: boolean };
     rafPending: boolean;
@@ -1869,6 +1875,82 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     };
   };
 
+  // Direct 60fps Vertical Font Size Scrubbing (press and drag up/down)
+  const startFontSizeScrub = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if (blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
+
+    const key = selectedLayer || 'text';
+    const renderedElement = elements[key] || activeElement;
+    const actualSelection = sourceSelections.current[key] || sourceSelection.current;
+    const zoom = resolveStageScale(key);
+    const iframeDoc = sourceCanvas.current?.getDocument?.();
+    const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    if (targetEl) {
+      targetEl.style.setProperty('transition', 'none', 'important');
+      targetEl.style.willChange = 'font-size';
+    }
+    const initialTargetStyle =
+      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
+    const computedFont = targetEl ? getComputedStyle(targetEl).fontSize : (actualSelection?.computed?.fontSize || '16px');
+    const initialStep = findNearestFontSizeStep(renderedElement.classes || computedFont);
+
+    const { artboardToMain, elementToScreen, elementToArtboard } = captureGestureMatrices(
+      key,
+      targetEl,
+      zoom,
+      actualSelection?.transformChain
+    );
+
+    const startW = elementRefs.current[key]?.offsetWidth || actualSelection?.rect?.width || 200;
+    const startH = elementRefs.current[key]?.offsetHeight || actualSelection?.rect?.height || 40;
+    const startLeft = actualSelection?.rect?.left || 0;
+    const startTop = actualSelection?.rect?.top || 0;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch { }
+
+    if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
+
+    directDragRef.current = {
+      type: 'fontSize',
+      pointerId: e.pointerId,
+      capture: e.currentTarget as HTMLElement,
+      key,
+      filePath: renderedElement.filePath,
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft,
+      startTop,
+      startWidth: startW,
+      startHeight: startH,
+      baseTranslation: { x: 0, y: 0 },
+      zoom,
+      siblings: [],
+      artboardToMain,
+      elementToScreen,
+      elementToArtboard,
+      wrapperLeft: startLeft,
+      wrapperTop: startTop,
+      targetEl,
+      initialTargetStyle,
+      outlineOnly: outlineDrag,
+      initialFontSizeStep: initialStep,
+      nextFontSizeStep: initialStep,
+      latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
+      rafPending: false,
+      moved: false,
+      nextWidth: startW,
+      nextHeight: startH,
+      nextLeft: startLeft,
+      nextTop: startTop,
+      nextTranslation: { x: 0, y: 0 },
+      token: '',
+      lastClassEstimateTime: 0,
+    };
+  };
+
   const handleRadiusKeyDown = (e: React.KeyboardEvent) => {
     if (!['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
@@ -2696,6 +2778,33 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           cursorTagRef.current.textContent = tagText;
           cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
         }
+      } else if (gesture.type === 'fontSize' && gesture.initialFontSizeStep) {
+        const deltaY = (p.y - gesture.startY) / Math.max(0.25, gesture.zoom);
+        if (Math.abs(p.y - gesture.startY) >= 4) {
+          gesture.moved = true;
+          setIsResizing(true);
+        }
+        const scrubbed = calculateScrubbedFontSize(gesture.initialFontSizeStep, deltaY, 14);
+        gesture.nextFontSizeStep = scrubbed.step;
+
+        if (gesture.moved && gesture.targetEl && !gesture.outlineOnly) {
+          gesture.targetEl.style.fontSize = `${scrubbed.rawPx}px`;
+          const elBox = gesture.targetEl.getBoundingClientRect();
+          if (elBox && elBox.width > 0 && elBox.height > 0) {
+            const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+            sourceCanvas.current?.updateSelectionRectDirect?.({
+              left: elBox.left + offsetLeft,
+              top: elBox.top + offsetTop,
+              width: elBox.width,
+              height: elBox.height,
+            });
+          }
+        }
+        if (cursorTagRef.current && gesture.moved) {
+          cursorTagRef.current.style.display = 'block';
+          cursorTagRef.current.textContent = `Size: ${scrubbed.step.label}`;
+          cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
+        }
       }
     };
 
@@ -3173,6 +3282,72 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               },
             }
           ).catch((err) => { console.error('[Radius Queue Error]:', err); });
+        } else {
+          if (gesture.targetEl) {
+            gesture.targetEl.style.willChange = '';
+            if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+            else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+          }
+          if (pendingOverlayResetKeyRef.current === gesture.key) {
+            pendingOverlayResetKeyRef.current = null;
+          }
+          resetOverlayNode(gesture.key);
+        }
+      } else if (gesture.type === 'fontSize') {
+        setIsResizing(false);
+        const step = gesture.nextFontSizeStep;
+        if (gesture.moved && step && gesture.initialFontSizeStep && step.token !== gesture.initialFontSizeStep.token) {
+          if (gesture.targetEl) {
+            gesture.targetEl.style.willChange = '';
+            gesture.targetEl.style.fontSize = `${step.px}px`;
+          }
+          pendingDirectStyleRef.current[gesture.key] = {
+            targetEl: gesture.targetEl,
+            initialStyle: gesture.initialTargetStyle,
+          };
+          pendingOverlayResetKeyRef.current = gesture.key;
+          resetOverlayNode(gesture.key);
+
+          setElements(prev => {
+            const el = prev[gesture.key];
+            if (!el) return prev;
+            const cleaned = (el.classes || '').replace(/\btext-(xs|sm|base|lg|xl|[2-9]xl)\b/, '').replace(/\s+/g, ' ').trim();
+            return {
+              ...prev,
+              [gesture.key]: {
+                ...el,
+                classes: cleaned ? `${cleaned} ${step.token}` : step.token,
+              },
+            };
+          });
+
+          void enqueueFileOperation(
+            gesture.filePath,
+            async () => {
+              const ok = Boolean(
+                await triggerBackendPreviewRef.current(
+                  'style',
+                  { property: 'fontSize', value: step.token, breakpoint: activeBreakpoint || activeVariant || '' },
+                  gesture.key,
+                  undefined,
+                  true,
+                  () => restorePendingDirectStyle(gesture.key)
+                )
+              );
+              if (!ok) {
+                showToast('Text size preview could not be applied safely.');
+                return false;
+              }
+              return ok;
+            },
+            {
+              onRollback: () => {
+                restorePendingDirectStyle(gesture.key);
+                resetOverlayNode(gesture.key);
+                showToast('Could not resize text safely.');
+              },
+            }
+          ).catch((err) => { console.error('[FontSize Scrub Queue Error]:', err); });
         } else {
           if (gesture.targetEl) {
             gesture.targetEl.style.willChange = '';
@@ -4645,6 +4820,34 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           );
         })()}
 
+        {/* Vertical Text Size Scrub Zone (press and drag up/down to scale text size) */}
+        {isTextSelection && usesDrafts && !isInlineEditing && !isDraggingMove && currentW >= 40 && currentH >= 18 && (
+          <div
+            role="slider"
+            tabIndex={0}
+            data-scrub-zone="font-size"
+            aria-label="Drag vertically to resize text size"
+            aria-valuemin={12}
+            aria-valuemax={128}
+            aria-valuenow={Math.round(fontSizePx)}
+            aria-valuetext={`${Math.round(fontSizePx)}px font size`}
+            title="Press and drag up or down to resize text · Double-click to edit copy"
+            className={reviewStyles.textSizeCenterZone}
+            onPointerDown={startFontSizeScrub}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                stepFontSize(1);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.stopPropagation();
+                stepFontSize(-1);
+              }
+            }}
+          />
+        )}
+
         {/* Interactive Resize Handles */}
         {!isInlineEditing && !isDraggingMove && (
           <>
@@ -5072,15 +5275,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 <header className={`${reviewStyles.editorTopbar} flex items-center justify-between border-b border-slate-200/80 bg-white px-3.5 h-11 shrink-0 z-30 select-none shadow-[0_1px_2px_rgba(0,0,0,0.02)]`} aria-label="Editor toolbar">
                   {/* Left: Framer-grade Breadcrumbs & Live Source Mapping */}
                   <div className="flex items-center space-x-1 flex-nowrap overflow-x-auto min-w-0 pr-2">
-                    <div className="w-5 h-5 rounded-[6px] bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs mr-1">
-                      <LayoutGrid size={11} className="stroke-[2.2]" />
-                    </div>
+                    <Link
+                      href="/workspace"
+                      aria-label="SlightNudge · Back to projects"
+                      className="flex items-center gap-1.5 pr-2 mr-1 border-r border-slate-200/80 text-slate-900 hover:opacity-90 transition-opacity shrink-0"
+                    >
+                      <Image src="/icon.svg" alt="" width={20} height={20} className="rounded-[5px] shrink-0" unoptimized />
+                      <span className="text-[12.5px] font-semibold tracking-tight">SlightNudge</span>
+                    </Link>
 
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); setSelectedLayer(null); }}
                       title="Canvas root · Click to deselect"
-                      className="text-[12px] font-semibold text-slate-700 hover:text-slate-900 px-1 py-0.5 rounded transition-colors cursor-pointer shrink-0"
+                      className="text-[12px] font-medium text-slate-600 hover:text-slate-900 px-1 py-0.5 rounded transition-colors cursor-pointer shrink-0"
                     >
                       Canvas
                     </button>
