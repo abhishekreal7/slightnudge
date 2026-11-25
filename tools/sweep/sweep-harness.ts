@@ -1377,23 +1377,33 @@ async function auditMeasurement(
 }
 
 async function waitForEditorReady(page: Page, timeoutMs = 120000): Promise<void> {
-  try {
-    await page.locator('[data-source-ready="true"]').waitFor({ timeout: timeoutMs });
-    await page.waitForSelector('[data-selection-artboard] iframe', { timeout: timeoutMs });
-    await ensureLayersOpen(page);
-    await page.waitForFunction(
-      () => document.querySelectorAll('[aria-label="Source layers"] button[aria-pressed]').length > 0,
-      { timeout: timeoutMs }
-    );
-  } catch (err) {
-    const diag = await page.evaluate(() => ({
-      url: location.href,
-      alerts: Array.from(document.querySelectorAll('[role="alert"]')).map((e) => e.textContent?.trim()),
-      statuses: Array.from(document.querySelectorAll('[role="status"]')).map((e) => e.textContent?.trim()),
-      previewSummary: document.querySelector('[aria-label="Actual project preview"], [aria-label="Actual project"]')?.getAttribute('data-source-ready'),
-    })).catch(() => ({}));
-    console.error('[sweep] waitForEditorReady failed:', JSON.stringify(diag));
-    throw err;
+  const half = Math.max(45000, Math.floor(timeoutMs / 2));
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await page.locator('[data-source-ready="true"]').waitFor({ timeout: attempt === 1 ? half : timeoutMs });
+      await page.waitForSelector('[data-selection-artboard] iframe', { timeout: half });
+      await ensureLayersOpen(page);
+      await page.waitForFunction(
+        () => document.querySelectorAll('[aria-label="Source layers"] button[aria-pressed]').length > 0,
+        { timeout: half }
+      );
+      break;
+    } catch (err) {
+      if (attempt === 1) {
+        const retryBtn = page.locator('button', { hasText: /Retry preview/i }).first();
+        if (await retryBtn.count()) await retryBtn.click().catch(() => {});
+        else await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+        continue;
+      }
+      const diag = await page.evaluate(() => ({
+        url: location.href,
+        alerts: Array.from(document.querySelectorAll('[role="alert"]')).map((e) => e.textContent?.trim()),
+        statuses: Array.from(document.querySelectorAll('[role="status"]')).map((e) => e.textContent?.trim()),
+        previewSummary: document.querySelector('[aria-label="Actual project preview"], [aria-label="Actual project"]')?.getAttribute('data-source-ready'),
+      })).catch(() => ({}));
+      console.error('[sweep] waitForEditorReady failed:', JSON.stringify(diag));
+      throw err;
+    }
   }
   const child = await getCanvasChildFrame(page);
   if (child) {
