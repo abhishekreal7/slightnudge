@@ -33,6 +33,8 @@ import { interactionControls, interactionValue } from '@/lib/slightnudge/interac
 import type { ResponsiveScope } from '@/lib/slightnudge/tailwind-verifier';
 import { resolveResponsiveScopes, sourceClassesMatch } from '@/lib/slightnudge/source-canvas-contract';
 import { readStudioRecovery, saveStudioRecovery, clearStudioRecovery, type StudioRecoveryRecord } from '@/lib/slightnudge/studio-recovery';
+import { EditorSectionBoundary } from '@/components/slightnudge/EditorSectionBoundary';
+import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
 import { snapWidth, stepWidth, widthFromPointer } from '@/lib/slightnudge/direct-manipulation';
 import { readTranslation, snappedMove, translatedClasses, type Translation } from '@/lib/slightnudge/translation';
 import {
@@ -1114,16 +1116,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     sourceSelection.current = selection; setSelectedLayerState(key); setActiveVariant('');
     prefetchTextInspection(selection);
   };
-  const receiveSourceGeometry = (selection: SourceSelection) => {
-    const key = sourceKey(selection); sourceSelections.current[key] = selection;
-    if (selectedLayer === key) sourceSelection.current = selection;
-    const newW = Math.round(selection.rect.width);
-    const newH = Math.round(selection.rect.height);
+  const recordSourceDimensions = (key: string, rect: { width: number; height: number }) => {
+    const newW = Math.round(rect.width);
+    const newH = Math.round(rect.height);
     setElementDimensions(previous => {
       const prev = previous[key];
       if (prev && prev.w === newW && prev.h === newH) return previous;
       return { ...previous, [key]: { w: newW, h: newH } };
     });
+  };
+  const receiveSourceGeometry = (selection: SourceSelection) => {
+    const key = sourceKey(selection); sourceSelections.current[key] = selection;
+    if (selectedLayer === key) sourceSelection.current = selection;
+    recordSourceDimensions(key, selection.rect);
     if (pendingOverlayResetKeyRef.current === key) {
       setOverlayResetTick(tick => tick + 1);
     }
@@ -1168,21 +1173,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       void sourceCanvas.current?.command('select', sourceSelections.current[key]).catch(() => setSelectedLayerState(null));
     }
   }, [busy, isApplying, repositoryId]);
-
-  // Keep dimensions up-to-date
-  useEffect(() => {
-    const nextDims: Record<string, { w: number; h: number }> = {};
-    for (const key of Object.keys(elementRefs.current)) {
-      const el = elementRefs.current[key];
-      if (el) {
-        nextDims[key] = {
-          w: Math.round(el.offsetWidth),
-          h: Math.round(el.offsetHeight),
-        };
-      }
-    }
-    setElementDimensions((prev) => ({ ...prev, ...nextDims }));
-  }, [selectedLayer, elements, childOrder]);
 
   useLayoutEffect(() => {
     if (!selectedLayer || liveMove || isResizing || isDraggingMove) {
@@ -4960,9 +4950,23 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     undoLabel={uncertainUndoId ? undoRecoveryRef.current?.groupTransactionId ? 'Resume Undo' : 'Check Undo status' : 'Undo'}
     showRedo={usesDrafts} onHistory={() => setHistoryOpen(true)} onUndo={handleUndo} onRedo={() => navigateDraft(1)}
   />;
-  const draftStatus = isApplying ? 'Saving…' : uncertainApplyId ? 'Check save status' : draftReplaying ? 'Restoring draft…' : busy ? 'Updating draft…' : selectedLayer && typeof activeElement.text === 'string' && draftText !== activeElement.text ? 'Editing text…' : draft ? (draftStored ? `Draft saved · ${draft.cursor} ${draft.cursor === 1 ? 'change' : 'changes'}${Object.keys(draftHeads(pendingEdit)).length > 1 ? ' · ' + Object.keys(draftHeads(pendingEdit)).length + ' files' : ''}` : 'Draft in memory') : 'All changes saved';
+  const draftStatus = uncertainApplyId
+    ? draftStatusLabel({ count: draft?.cursor || 0, files: pendingEdit ? Object.keys(draftHeads(pendingEdit)).length : 0, stored: draftStored, saving: isApplying, uncertain: true, feedback: 'error' })
+    : isApplying
+      ? draftStatusLabel({ count: draft?.cursor || 0, files: pendingEdit ? Object.keys(draftHeads(pendingEdit)).length : 0, stored: draftStored, saving: true })
+      : draftReplaying
+        ? 'Restoring draft…'
+        : busy
+          ? 'Updating draft…'
+          : selectedLayer && typeof activeElement.text === 'string' && draftText !== activeElement.text
+            ? 'Editing text…'
+            : draft
+              ? (draftStored
+                ? `Draft saved · ${draft.cursor} ${draft.cursor === 1 ? 'change' : 'changes'}${Object.keys(draftHeads(pendingEdit)).length > 1 ? ' · ' + Object.keys(draftHeads(pendingEdit)).length + ' files' : ''}`
+                : 'Draft in memory')
+              : draftStatusLabel({ count: 0, files: 0, stored: true });
   const renderDraftControls = () => {
-    const isIdle = draftStatus === 'All changes saved';
+    const isIdle = draftStatus === 'No pending changes';
     const isTransient = draftStatus === 'Restoring draft…' || draftStatus === 'Updating draft…' || draftStatus === 'Saving…';
 
     return (
@@ -5442,27 +5446,29 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 {selectedLayer && !browseMode && inspectorActive && !liveMove && !isResizing && !isDraggingMove && !directDragRef.current && renderHUDBar()}
                 {destinationMode && <div className={reviewStyles.destinationBanner} role="status" aria-label="Choose move destination" onClick={event => event.stopPropagation()}><span>Choose a container · Insert at end</span><button type="button" onClick={cancelDestination}>Cancel <kbd>Esc</kbd></button></div>}
                 <EditorSurface mode={mode} view={unified ? view : undefined} width={viewportWidth || (breakpoint === 'mobile' ? 375 : breakpoint === 'tablet' ? 768 : 1200)} zoom={canvasZoom} reset={canvasReset} pan={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onZoom={setCanvasZoom}>
-                  <SourceProjectCanvas ref={sourceCanvas} repositoryId={repositoryId} localPageId={selectedPage.id} width={artboardWidth} windowMode={sourceWindowMode} continuousDraft={Boolean(repositoryId)} browseMode={browseMode} destinationMode={destinationMode}
-                    onViewport={(width, fontSize) => { setActualViewportWidth(width); if (fontSize) setInitialMediaFontSize(fontSize); }}
-                    onDestination={selection => { const key = destinationSource.current; if (!key) return; cancelDestination(); void triggerBackendPreview('reparent', { destination: { path: selection.path, line: selection.line, column: selection.column, tagName: selection.tagName, elementId: selection.elementId } }, key); }}
-                    blocked={busy || isApplying || recoveryChecking || reviewBlocking || Boolean(uncertainUndoId)}
-                    onNotice={showToast} onSelect={receiveSourceSelection} onLayers={receiveSourceLayers} onGeometry={receiveSourceGeometry}
-                    onReady={() => { setSourceReady(true); needsDraftReplay.current = Boolean(draftRef.current); if (draftRef.current && !operationRef.current && !recoveryBooting && !recoveryChecking && !isApplying) void replaySourceDraft(reviewRef.current); }}
-                    onClearSelection={() => {
-                      if (!operationRef.current && !blocksReview()) {
-                        if (inlineSessionRef.current) cancelInlineText(inlineSessionRef.current);
-                        teardownIframeEditable();
-                        cancelDestination();
-                        sourceSelection.current = null;
-                        setSelectedLayerState(null);
-                        if (guideVRef.current) guideVRef.current.style.display = 'none';
-                        if (guideHRef.current) guideHRef.current.style.display = 'none';
-                        if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
-                        if (cursorTagRef.current) cursorTagRef.current.style.display = 'none';
-                      }
-                    }}
-                    onText={receiveSourceText} renderSelection={renderSourceSelection}
-                  />
+                  <EditorSectionBoundary name="Canvas">
+                    <SourceProjectCanvas ref={sourceCanvas} repositoryId={repositoryId} localPageId={selectedPage.id} width={artboardWidth} windowMode={sourceWindowMode} continuousDraft={Boolean(repositoryId)} browseMode={browseMode} destinationMode={destinationMode}
+                      onViewport={(width, fontSize) => { setActualViewportWidth(width); if (fontSize) setInitialMediaFontSize(fontSize); }}
+                      onDestination={selection => { const key = destinationSource.current; if (!key) return; cancelDestination(); void triggerBackendPreview('reparent', { destination: { path: selection.path, line: selection.line, column: selection.column, tagName: selection.tagName, elementId: selection.elementId } }, key); }}
+                      blocked={busy || isApplying || recoveryChecking || reviewBlocking || Boolean(uncertainUndoId)}
+                      onNotice={showToast} onSelect={receiveSourceSelection} onLayers={receiveSourceLayers} onGeometry={receiveSourceGeometry}
+                      onReady={() => { setSourceReady(true); needsDraftReplay.current = Boolean(draftRef.current); if (draftRef.current && !operationRef.current && !recoveryBooting && !recoveryChecking && !isApplying) void replaySourceDraft(reviewRef.current); }}
+                      onClearSelection={() => {
+                        if (!operationRef.current && !blocksReview()) {
+                          if (inlineSessionRef.current) cancelInlineText(inlineSessionRef.current);
+                          teardownIframeEditable();
+                          cancelDestination();
+                          sourceSelection.current = null;
+                          setSelectedLayerState(null);
+                          if (guideVRef.current) guideVRef.current.style.display = 'none';
+                          if (guideHRef.current) guideHRef.current.style.display = 'none';
+                          if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
+                          if (cursorTagRef.current) cursorTagRef.current.style.display = 'none';
+                        }
+                      }}
+                      onText={receiveSourceText} renderSelection={renderSourceSelection}
+                    />
+                  </EditorSectionBoundary>
                 </EditorSurface>
 
                 {/* Transparent event shield during active drag */}
@@ -5752,21 +5758,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           <span>Resize</span>
                           <span className={reviewStyles.resizeValue}>{liveWidth || elementDimensions[selectedLayer]?.w || 0}px</span>
                         </button>
-                        <select
-                          aria-label="Maximum width"
-                          disabled={isResizing || busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                          value={scopeTokens(activeElement.classes).find(token => token.startsWith('max-w-')) || ''}
-                          onChange={event => {
-                            const value = event.target.value;
-                            const key = selectedLayer;
-                            void triggerBackendPreview('style', { property: 'maxWidth', value }, key, () => setElements(previous => ({ ...previous, [key]: { ...previous[key], maxWidth: value } })));
-                          }}
-                        >
-                          <option value="" disabled>Set max width</option>
-                          {['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl'].map(size => (
-                            <option key={size} value={`max-w-${size}`}>Max {size}</option>
-                          ))}
-                        </select>
                       </div>
                     )}
                     <ConstraintControls
@@ -6021,12 +6012,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                     <ArrowUpDown size={12} style={{ transform: 'rotate(90deg)' }} />
                                     <span>Resize</span><span className={reviewStyles.resizeValue}>{liveWidth || elementDimensions[selectedLayer]?.w || 0}px</span>
                                   </button>
-                                  <select aria-label="Maximum width" disabled={isResizing || busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                                    value={scopeTokens(activeElement.classes).find(token => token.startsWith('max-w-')) || ''}
-                                    onChange={event => { const value = event.target.value; const key = selectedLayer; void triggerBackendPreview('style', { property: 'maxWidth', value }, key, () => setElements(previous => ({ ...previous, [key]: { ...previous[key], maxWidth: value } }))); }}>
-                                    <option value="" disabled>Set max width</option>
-                                    {['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl'].map(size => <option key={size} value={`max-w-${size}`}>Max {size}</option>)}
-                                  </select>
                                 </div>}
                               </div>
                             )}
