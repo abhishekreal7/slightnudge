@@ -1819,6 +1819,7 @@ export function SlightNudgeOverlay({
         data-sn-line={String(selected.line)}
         data-sn-col={String(selected.column || '')}
         data-sn-tag={selected.tagName}
+        data-sn-id={selected.id || undefined}
         data-sn-archetype={overlayCaps?.archetype}
         className={`sn-selection-outline ${warning ? 'is-warning' : ''} ${isInlineEditing ? 'is-editing' : ''} ${isDraggingMove ? 'is-dragging' : ''} ${dropIndicator?.isInvalid ? 'is-invalid-drop' : ''}`}
         style={{

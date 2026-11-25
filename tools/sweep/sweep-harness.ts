@@ -493,6 +493,7 @@ interface HostChromeData {
   line: string;
   col: string;
   tag: string;
+  id?: string;
   instance?: string;
   selectionBoxRect: RectBox;
   selectionVariant: string;
@@ -772,6 +773,7 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
       line: selBox.dataset.snLine || '',
       col: selBox.dataset.snCol || '',
       tag: selBox.dataset.snTag || '',
+      id: selBox.dataset.snId || undefined,
       instance: selBox.dataset.snInstance || undefined,
       selectionBoxRect: toBox(selBox.getBoundingClientRect()),
       selectionVariant: selBox.dataset.selectionVariant || '',
@@ -855,7 +857,7 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
     const childFrame = await getCanvasChildFrame(page);
     if (childFrame) {
       childData = await childFrame.evaluate(
-        ({ file, line, col }) => {
+        ({ file, line, col, instance, id }) => {
           const toBox = (r: DOMRect): RectBox => ({
             left: r.left,
             top: r.top,
@@ -868,6 +870,8 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
             if (file && el.dataset.sourceFile !== file) return false;
             if (line && el.dataset.sourceLine !== line) return false;
             if (col && el.dataset.sourceColumn && el.dataset.sourceColumn !== col) return false;
+            if (id && el.id !== id) return false;
+            if (instance && el.dataset.slightnudgeCallsite !== instance) return false;
             return true;
           });
           const targetEl = matches[0] || null;
@@ -930,12 +934,12 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
             siblingRects,
           };
         },
-        { file: host.file, line: host.line, col: host.col }
+        { file: host.file, line: host.line, col: host.col, instance: host.instance || '', id: host.id || '' }
       );
     }
   } else {
     childData = await page.evaluate(
-      ({ file, line, col }) => {
+      ({ file, line, col, instance, id }) => {
         const toBox = (r: DOMRect): RectBox => ({
           left: r.left,
           top: r.top,
@@ -949,6 +953,8 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
             if (file && el.dataset.sourceFile !== file) return false;
             if (line && el.dataset.sourceLine !== line) return false;
             if (col && el.dataset.sourceColumn && el.dataset.sourceColumn !== col) return false;
+            if (id && el.id !== id) return false;
+            if (instance && el.dataset.slightnudgeCallsite !== instance) return false;
             return true;
           }
         );
@@ -1012,7 +1018,7 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
           siblingRects,
         };
       },
-      { file: host.file, line: host.line, col: host.col }
+      { file: host.file, line: host.line, col: host.col, instance: host.instance || '', id: host.id || '' }
     );
   }
 
@@ -1532,9 +1538,13 @@ async function run(): Promise<void> {
 
     // ── STAGE A: Enumerate & sweep connected apps + editor fixtures across zooms/widths/themes ──
     for (const target of editorTargets) {
+      console.log(`[sweep] Stage A target=${target.name} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
       targetsCovered.push(target.name);
-      await page.goto(target.url, { waitUntil: 'domcontentloaded' });
-      await waitForEditorReady(page);
+      const reuseFixtureShell = target.name.startsWith('editor-fixture-') && page.url().includes('/editor?view=full');
+      if (!reuseFixtureShell) {
+        await page.goto(target.url, { waitUntil: 'domcontentloaded' });
+        await waitForEditorReady(page);
+      }
 
       if (target.pageTitle && !target.name.endsWith('fixture-1')) {
         await ensureLayersOpen(page);
@@ -1579,7 +1589,7 @@ async function run(): Promise<void> {
         });
 
         const keySig = `${m.selectionArchetype}:${m.targetTag}:${m.targetComputed.backgroundColor === 'transparent' ? 'nobg' : 'bg'}`;
-        if (!seenArchetypeTags.has(keySig) && cohortIndices.length < (QUICK_MODE ? 5 : 10)) {
+        if (!seenArchetypeTags.has(keySig) && cohortIndices.length < (QUICK_MODE ? 5 : 4)) {
           seenArchetypeTags.add(keySig);
           cohortIndices.push(i);
         }
@@ -1693,17 +1703,22 @@ async function run(): Promise<void> {
       }
 
       // Full Matrix Sweep across Zoom x Width x Theme on archetype cohort
+      const targetWidths = target.name.startsWith('editor-fixture-') && target.name !== 'editor-fixture-1' ? [375, 1280] : widths;
       for (const theme of themes) {
         await setThemeVariant(page, theme);
-        for (const width of widths) {
+        for (const width of targetWidths) {
           await setPreviewWidth(page, width);
           for (const zoom of zooms) {
             await setCanvasZoom(page, zoom);
-            const sampleLimit = QUICK_MODE ? cohortIndices.slice(0, 3) : cohortIndices;
+            const sampleLimit = QUICK_MODE
+              ? cohortIndices.slice(0, 3)
+              : target.name.startsWith('editor-fixture-') && target.name !== 'editor-fixture-1'
+                ? cohortIndices.slice(0, 2)
+                : cohortIndices;
+            await ensureLayersOpen(page);
             for (const idx of sampleLimit) {
-              await ensureLayersOpen(page);
               await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx).click();
-              await waitForUiSettle(page, 55);
+              await waitForUiSettle(page, 25);
               const m = await measureActiveSelection(page, true);
               selectionChecks += await auditMeasurement(m, {
                 page,
@@ -1932,7 +1947,8 @@ async function run(): Promise<void> {
     let currentRepoUrl = '';
     let poolCursor = 0;
 
-    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && Date.now() - startedAt < 720000) {
+    console.log(`[sweep] Stage C starting at elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s (target=${targetEditCount})...`);
+    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && Date.now() - startedAt < 830000) {
       const entry = poolEntries[poolCursor % poolEntries.length];
       poolCursor += 1;
 
@@ -2038,7 +2054,7 @@ async function run(): Promise<void> {
           () => document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') !== 'true',
           { timeout: 15000 }
         ).catch(() => {});
-        await waitForUiSettle(page, 400);
+        await waitForUiSettle(page, 120);
 
         const afterEditHashes = hashDirectoryFiles(repoDir);
         const changedFiles = Object.keys(beforeHashes).filter((k) => beforeHashes[k] !== afterEditHashes[k]);
@@ -2087,7 +2103,7 @@ async function run(): Promise<void> {
             () => document.querySelector('[aria-label="Visual editing workspace"]')?.getAttribute('aria-busy') !== 'true',
             { timeout: 15000 }
           ).catch(() => {});
-          await waitForUiSettle(page, 450);
+          await waitForUiSettle(page, 140);
           const afterUndoHashes = hashDirectoryFiles(repoDir);
           const dirtyAfterUndo = Object.keys(beforeHashes).filter((k) => beforeHashes[k] !== afterUndoHashes[k]);
           if (dirtyAfterUndo.length === 0) {

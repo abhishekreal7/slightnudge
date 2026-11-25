@@ -2024,6 +2024,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   // Backend Integration: Trigger Preview on Style/Text/Nudge/Reorder
   const latestElementsRef = useRef(elements);
   latestElementsRef.current = elements;
+  const latestActiveElementRef = useRef(activeElement);
+  latestActiveElementRef.current = activeElement;
+  const latestScopeRef = useRef({ breakpoint: activeBreakpoint, variant: activeVariant });
+  latestScopeRef.current = { breakpoint: activeBreakpoint, variant: activeVariant };
   const triggerBackendPreview = useCallback(
     async (
       kind: 'style' | 'text' | 'nudge' | 'reorder' | 'reparent' | 'move' | 'image' | 'action' | 'icon' | 'component' | 'duplicate' | 'delete' | 'wrap',
@@ -2456,7 +2460,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           }
 
           // Direct SVG outline & corner arc update
-          const renderedElem = elements[gesture.key] || activeElement;
+          const renderedElem = latestElementsRef.current[gesture.key] || latestActiveElementRef.current;
           const radii = parseBorderRadius(renderedElem.borderRadius, gesture.nextWidth, gesture.nextHeight);
           const fontSizePx = parseFloat(gesture.targetEl ? getComputedStyle(gesture.targetEl).fontSize : (sourceSelections.current[gesture.key]?.computed?.fontSize || '16')) || 16;
           const isTextDrag = previousVariantRef.current[gesture.key] === 'text' || gesture.widthOnlyHeight;
@@ -3231,7 +3235,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       } else if (gesture.type === 'radius') {
         if (gesture.moved && gesture.nextRadiusStep) {
           const step = gesture.nextRadiusStep;
-          const prevRadius = elements[gesture.key]?.borderRadius || 'rounded-none';
+          const prevRadius = latestElementsRef.current[gesture.key]?.borderRadius || 'rounded-none';
 
           if (gesture.targetEl) {
             gesture.targetEl.style.willChange = '';
@@ -3271,7 +3275,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   {
                     property: 'borderRadius',
                     value: step.token,
-                    breakpoint: activeBreakpoint || activeVariant || '',
+                    breakpoint: latestScopeRef.current.breakpoint || latestScopeRef.current.variant || '',
                   },
                   gesture.key,
                   undefined,
@@ -3344,7 +3348,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               const ok = Boolean(
                 await triggerBackendPreviewRef.current(
                   'style',
-                  { property: 'fontSize', value: step.token, breakpoint: activeBreakpoint || activeVariant || '' },
+                  { property: 'fontSize', value: step.token, breakpoint: latestScopeRef.current.breakpoint || latestScopeRef.current.variant || '' },
                   gesture.key,
                   undefined,
                   true,
@@ -3441,7 +3445,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       window.removeEventListener('keydown', onKeyDown, true);
       cleanupVisuals();
     };
-  }, [triggerBackendPreview]);
+  }, []);
 
   const resizeWithKeyboard = (event: React.KeyboardEvent) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
