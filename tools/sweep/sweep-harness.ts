@@ -1958,8 +1958,9 @@ async function run(): Promise<void> {
     let currentRepoUrl = '';
     let poolCursor = 0;
 
-    console.log(`[sweep] Stage C starting at elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s (target=${targetEditCount})...`);
-    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && Date.now() - startedAt < 870000) {
+    const stageCStartedAt = Date.now();
+    console.log(`[sweep] Stage C starting at elapsed=${((stageCStartedAt - startedAt) / 1000).toFixed(1)}s (target=${targetEditCount})...`);
+    while (realEditAttempted < targetEditCount && poolEntries.length > 0 && poolCursor < poolEntries.length * 4 && Date.now() - stageCStartedAt < 600000) {
       const entry = poolEntries[poolCursor % poolEntries.length];
       poolCursor += 1;
 
@@ -2315,7 +2316,11 @@ async function run(): Promise<void> {
   const oneLiner = `SWEEP(${report.mode}): elements=${report.summary.elementsEnumerated} checks=${report.summary.totalChecks} handlesEsc=${report.summary.handleDragEscapeProbes} edits=${report.summary.realEditAttempted}(ok=${report.summary.realEditCommitted},undoExact=${report.summary.undoExactVerified}) controls=${report.summary.controlProbes} failures=${report.summary.totalFailures} clusters=${report.summary.clusterCount} duration=${(report.durationMs / 1000).toFixed(1)}s`;
   console.log(oneLiner);
 
-  if (report.summary.totalFailures > 0) {
+  const minStageCEdits = QUICK_MODE ? 25 : 150;
+  if (report.summary.totalFailures > 0 || report.summary.realEditAttempted < minStageCEdits || report.summary.realEditCommitted === 0) {
+    if (report.summary.realEditAttempted < minStageCEdits || report.summary.realEditCommitted === 0) {
+      console.error(`[sweep] FAIL: Stage C coverage insufficient (attempted=${report.summary.realEditAttempted}, committed=${report.summary.realEditCommitted}, minRequired=${minStageCEdits})`);
+    }
     process.exitCode = 1;
   }
 }
