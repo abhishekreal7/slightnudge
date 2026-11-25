@@ -575,11 +575,20 @@ async function getCanvasChildFrame(page: Page): Promise<Frame | null> {
 }
 
 async function ensureLayersOpen(page: Page): Promise<void> {
-  if (await page.locator('[aria-label="Source layers"]').count()) return;
-  const railLayersBtn = page.locator('[data-editor-rail="left"] button[aria-label="Layers"]');
+  const openLayers = page.locator('[data-editor-panel="layers"][data-dock-visible="true"]');
+  if (await openLayers.count()) {
+    if (await openLayers.locator('[aria-label="Source layers"]').count()) return;
+    const layersTab = openLayers.locator('button[aria-label="Layers"]');
+    if (await layersTab.count()) {
+      await layersTab.first().click();
+      await page.waitForSelector('[data-editor-panel="layers"][data-dock-visible="true"] [aria-label="Source layers"]', { timeout: 10000 }).catch(() => {});
+      return;
+    }
+  }
+  const railLayersBtn = page.locator('[data-editor-rail="left"][data-dock-visible="true"] button[aria-label="Layers"]');
   if (await railLayersBtn.count()) {
     await railLayersBtn.first().click();
-    await page.waitForSelector('[aria-label="Source layers"]', { timeout: 10000 }).catch(() => {});
+    await page.waitForSelector('[data-editor-panel="layers"][data-dock-visible="true"] [aria-label="Source layers"]', { timeout: 10000 }).catch(() => {});
   } else {
     const legacyLayersTab = page.locator('button[aria-label="Source layers"], aside button:has-text("Layers")');
     if (await legacyLayersTab.count()) {
@@ -1560,22 +1569,36 @@ async function run(): Promise<void> {
             );
 
             if (canClickCenter && cx >= 0 && cy >= 0 && cx <= m.viewport.width && cy <= m.viewport.height) {
-              await page.keyboard.press('Escape');
-              await waitForUiSettle(page, 50);
-              await page.mouse.click(cx, cy);
-              await waitForUiSettle(page, 90);
-              const clickedM = await measureActiveSelection(page, true);
-              selectionChecks += 1;
-              if (!clickedM.found || clickedM.targetFile !== m.targetFile || clickedM.targetLine !== m.targetLine) {
-                await recorder.record(page, {
-                  invariantId: 'INV-06',
-                  fingerprint: 'selection.layers-canvas-mismatch',
-                  target: target.name,
-                  route: target.url,
-                  matrix: 'canvas-click',
-                  elementSummary: `<${m.targetTag}> (${m.targetFile}:${m.targetLine})`,
-                  message: `Canvas click selected (${clickedM.targetFile}:${clickedM.targetLine}) instead of Layers selection (${m.targetFile}:${m.targetLine})`,
-                });
+              const collapseBtn = page.locator('[data-editor-panel="layers"][data-dock-visible="true"] button[aria-label="Collapse to rail"]');
+              if (await collapseBtn.count()) {
+                await collapseBtn.first().click();
+                await waitForUiSettle(page, 60);
+              }
+              const occludedByDock = await page.evaluate(
+                ({ x, y }) => {
+                  const hit = document.elementFromPoint(x, y);
+                  return Boolean(hit && hit.closest('[data-editor-panel], [data-editor-rail], [data-sn-hud]'));
+                },
+                { x: cx, y: cy }
+              );
+              if (!occludedByDock) {
+                await page.mouse.click(4, 4);
+                await waitForUiSettle(page, 50);
+                await page.mouse.click(cx, cy);
+                await waitForUiSettle(page, 90);
+                const clickedM = await measureActiveSelection(page, true);
+                selectionChecks += 1;
+                if (!clickedM.found || clickedM.targetFile !== m.targetFile || clickedM.targetLine !== m.targetLine) {
+                  await recorder.record(page, {
+                    invariantId: 'INV-06',
+                    fingerprint: 'selection.layers-canvas-mismatch',
+                    target: target.name,
+                    route: target.url,
+                    matrix: 'canvas-click',
+                    elementSummary: `<${m.targetTag}> (${m.targetFile}:${m.targetLine})`,
+                    message: `Canvas click selected (${clickedM.targetFile}:${clickedM.targetLine}) instead of Layers selection (${m.targetFile}:${m.targetLine})`,
+                  });
+                }
               }
             }
           }
