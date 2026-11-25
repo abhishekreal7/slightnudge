@@ -141,6 +141,7 @@ import {
   findSourceElementInDocument,
   hydrateSerializedTransformChain,
   isAffineNonTrivial,
+  resolveRenderedScale,
   roundMoveTranslation,
   snapRectInSession,
   snapResizeInSession,
@@ -1439,17 +1440,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   }, [selectedLayer, repositoryId, elements, breakpoint, showQuickActions, liveMove, isResizing, isDraggingMove, childOrder, elementDimensions, sourceLayers, sourceSelection.current?.rect?.left, sourceSelection.current?.rect?.top, windowMode, windowPanel, windowDock.position, definitionStyleKey]);
 
   const resolveStageScale = (layerKey?: string): number => {
-    if (typeof canvasZoom === 'number' && Number.isFinite(canvasZoom) && canvasZoom > 0) {
-      return canvasZoom;
-    }
     const iframeEl = sourceCanvas.current?.getFrame?.();
-    if (iframeEl && iframeEl.clientWidth > 0) {
-      const boxW = iframeEl.getBoundingClientRect().width;
-      if (boxW > 0 && Number.isFinite(boxW)) return boxW / iframeEl.clientWidth;
-    }
+    const renderedWidth = iframeEl && iframeEl.clientWidth > 0 ? iframeEl.getBoundingClientRect().width : null;
     const host = layerKey ? elementRefs.current[layerKey]?.closest('[data-zoom]') : null;
     const attrZoom = host ? Number(host.getAttribute('data-zoom')) : NaN;
-    return Number.isFinite(attrZoom) && attrZoom > 0 ? attrZoom : 1;
+    return resolveRenderedScale({
+      renderedWidth,
+      layoutWidth: iframeEl?.clientWidth ?? null,
+      domAttrZoom: Number.isFinite(attrZoom) && attrZoom > 0 ? attrZoom : null,
+      logicalZoom: typeof canvasZoom === 'number' && Number.isFinite(canvasZoom) && canvasZoom > 0 ? canvasZoom : null,
+    });
   };
 
   const collectSiblingSnapRects = (excludeKey: string): SiblingRect[] => {
@@ -4793,7 +4793,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         {/* Move anchor */}
         {elCaps.move.anchorVisible && (
-          <div data-sn-move-anchor="true" className={reviewStyles.moveAnchor}>{renderMoveControl()}</div>
+          <div
+            data-sn-move-anchor="true"
+            data-move-placement={selection.rect.top * zoomVal < 42 ? 'below' : 'above'}
+            className={reviewStyles.moveAnchor}
+          >
+            {renderMoveControl()}
+          </div>
         )}
 
         {/* Media Aspect Lock Toggle Badge */}

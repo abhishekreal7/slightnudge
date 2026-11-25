@@ -996,6 +996,32 @@ export function pathsMatch(p1: string | null | undefined, p2: string | null | un
   return n1 === n2 || n1.endsWith('/' + n2) || n2.endsWith('/' + n1);
 }
 
+/** Resolves actual DOM scale of the preview stage so unscaled full-view previews don't mimic zoomed coordinates. */
+export function resolveRenderedScale(input: {
+  renderedWidth?: number | null;
+  layoutWidth?: number | null;
+  domAttrZoom?: number | null;
+  logicalZoom?: number | null;
+}): number {
+  if (
+    typeof input.renderedWidth === 'number' &&
+    typeof input.layoutWidth === 'number' &&
+    Number.isFinite(input.renderedWidth) &&
+    Number.isFinite(input.layoutWidth) &&
+    input.renderedWidth > 0 &&
+    input.layoutWidth > 0
+  ) {
+    return input.renderedWidth / input.layoutWidth;
+  }
+  if (typeof input.domAttrZoom === 'number' && Number.isFinite(input.domAttrZoom) && input.domAttrZoom > 0) {
+    return input.domAttrZoom;
+  }
+  if (typeof input.logicalZoom === 'number' && Number.isFinite(input.logicalZoom) && input.logicalZoom > 0) {
+    return input.logicalZoom;
+  }
+  return 1;
+}
+
 /** Computes viewport coordinate offset between iframe and its selection artboard wrapper */
 export function getIframeArtboardOffset(frameEl: HTMLIFrameElement | null) {
   if (!frameEl) return { offsetTop: 0, offsetLeft: 0 };
