@@ -1022,16 +1022,18 @@ export function resolveRenderedScale(input: {
   return 1;
 }
 
-/** Computes viewport coordinate offset between iframe and its selection artboard wrapper */
+/** Computes artboard coordinate offset between iframe and its selection artboard wrapper (normalized for rendered zoom scale). */
 export function getIframeArtboardOffset(frameEl: HTMLIFrameElement | null) {
   if (!frameEl) return { offsetTop: 0, offsetLeft: 0 };
   const artboardEl = frameEl.closest?.('[data-selection-artboard]') || frameEl.parentElement;
   if (!artboardEl) return { offsetTop: 0, offsetLeft: 0 };
   const artboardRect = artboardEl.getBoundingClientRect();
   const iframeRect = frameEl.getBoundingClientRect();
+  const scaleX = frameEl.offsetWidth > 0 && iframeRect.width > 0 ? iframeRect.width / frameEl.offsetWidth : 1;
+  const scaleY = frameEl.offsetHeight > 0 && iframeRect.height > 0 ? iframeRect.height / frameEl.offsetHeight : 1;
   return {
-    offsetTop: iframeRect.top - artboardRect.top,
-    offsetLeft: iframeRect.left - artboardRect.left,
+    offsetTop: (iframeRect.top - artboardRect.top) / (scaleY || 1),
+    offsetLeft: (iframeRect.left - artboardRect.left) / (scaleX || 1),
   };
 }
 

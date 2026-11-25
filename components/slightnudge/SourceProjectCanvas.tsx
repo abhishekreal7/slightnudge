@@ -17,7 +17,7 @@ export interface SourceSelection {
   renderPatches?: CanvasRenderPatch[];
   key?: string; parentKey?: string; name?: string;
   path: string; line: number; column: number; tagName: string; elementId?: string; instance?: string;
-  className: string; textContent: string; computed: Record<string, string>;
+  className: string; textContent: string; hasNonTextChildren?: boolean; computed: Record<string, string>;
   attributes?: Record<string, string | null>;
   rect: { top: number; left: number; width: number; height: number };
   transformChain?: SerializedTransformFrame[];

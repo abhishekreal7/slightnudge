@@ -159,12 +159,15 @@ export function getBridgeClient(targetRepositoryId = '') {
       send('source-rect', selected);
     });
 
-    let scrollAdapterTimer = null;
+    let scrollAdapterRaf = 0;
     window.addEventListener('scroll', () => {
-      if (scrollAdapterTimer) clearTimeout(scrollAdapterTimer);
-      scrollAdapterTimer = setTimeout(() => {
-        if (selected) send('source-rect', selected);
-      }, 150);
+      if (selected) send('source-rect', selected);
+      if (!scrollAdapterRaf) {
+        scrollAdapterRaf = requestAnimationFrame(() => {
+          scrollAdapterRaf = 0;
+          if (selected) send('source-rect', selected);
+        });
+      }
     }, { passive: true });
     window.addEventListener('resize', () => { if (selected) send('source-rect', selected); }, { passive: true });
     const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => window.parent.postMessage({ channel: 'slightnudge', session, type: 'bridge-ready' }, parentOrigin)));

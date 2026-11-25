@@ -1783,11 +1783,43 @@ export function SlightNudgeOverlay({
     setNotice(reviewNotice);
   };
 
+  const overlayCaps = selected
+    ? capabilitiesFor(
+        {
+          tag: selected.tagName,
+          classes: selected.className,
+          rect: selected.rect,
+          editability: selected.safeToEdit === false ? 'readonly' : 'static',
+          safeToEdit: selected.safeToEdit,
+          refusalReason: selected.refusalReason,
+          textEditable: selected.textEditable,
+        },
+        { zoom: 1, usesDrafts: false }
+      )
+    : null;
+
+  const HANDLE_COORDS: Record<string, { left: string; top: string; label: string; cursor: string }> = {
+    nw: { left: '0%', top: '0%', label: 'Resize from top left', cursor: 'nwse-resize' },
+    n: { left: '50%', top: '0%', label: 'Resize from top', cursor: 'ns-resize' },
+    ne: { left: '100%', top: '0%', label: 'Resize from top right', cursor: 'nesw-resize' },
+    e: { left: '100%', top: '50%', label: 'Resize width from right', cursor: 'ew-resize' },
+    se: { left: '100%', top: '100%', label: 'Resize from bottom right', cursor: 'nwse-resize' },
+    s: { left: '50%', top: '100%', label: 'Resize height from bottom', cursor: 'ns-resize' },
+    sw: { left: '0%', top: '100%', label: 'Resize from bottom left', cursor: 'nesw-resize' },
+    w: { left: '0%', top: '50%', label: 'Resize width from left', cursor: 'ew-resize' },
+  };
+
   return <div id="slightnudge-ui" onPointerDownCapture={guardReviewInteraction} onClickCapture={guardReviewInteraction} onKeyDownCapture={guardReviewInteraction}>
     {active && hoveredRect && !selected && <div className="sn-hover-outline" style={{ top: hoveredRect.top, left: hoveredRect.left, width: hoveredRect.width, height: hoveredRect.height }} aria-hidden="true"/>}
     {selected && (
       <div
         id="slightnudge-selected-box"
+        data-sn-selection-box="true"
+        data-sn-file={selected.filePath}
+        data-sn-line={String(selected.line)}
+        data-sn-col={String(selected.column || '')}
+        data-sn-tag={selected.tagName}
+        data-sn-archetype={overlayCaps?.archetype}
         className={`sn-selection-outline ${warning ? 'is-warning' : ''} ${isInlineEditing ? 'is-editing' : ''} ${isDraggingMove ? 'is-dragging' : ''} ${dropIndicator?.isInvalid ? 'is-invalid-drop' : ''}`}
         style={{
           top: selected.rect.top,
@@ -1799,26 +1831,10 @@ export function SlightNudgeOverlay({
         }}
         aria-hidden="true"
       >
-        {!isInlineEditing && !isDraggingMove && (
-          <button
-            type="button"
-            className="sn-corner-dismiss"
-            title="Deselect element (Esc)"
-            aria-label="Deselect element (Esc)"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (pendingEdit) void discardPreview();
-              setSelected(null);
-              window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null }));
-              selectedNodeRef.current = null;
-              originalStyleRef.current = null;
-            }}
-          >
-            <X size={10} />
-          </button>
-        )}
-        {selected.safeToEdit !== false && !isInlineEditing && (
+        {overlayCaps?.move.anchorVisible && !isInlineEditing && (
           <div
+            data-sn-move-anchor="true"
+            data-move-placement={selected.rect.top < 42 ? 'below' : 'above'}
             className={`sn-drag-move-bar ${isDraggingMove ? 'is-dragging' : ''} ${dropIndicator?.isInvalid ? 'is-invalid' : ''}`}
             onPointerDown={handleMoveDragStart}
             title="Drag to swap order with siblings (or use Arrow keys to nudge margin)"
@@ -1827,15 +1843,27 @@ export function SlightNudgeOverlay({
             {moveNotice && !isDraggingMove && <span className={`sn-move-feedback-badge ${dropIndicator?.isInvalid ? 'is-invalid' : ''}`}>{moveNotice}</span>}
           </div>
         )}
-        {selected.safeToEdit !== false && !isInlineEditing && !isDraggingMove && (
-          <div
-            className={`sn-corner-slider ${isResizing ? 'is-resizing' : ''}`}
-            onPointerDown={handleResizeStart}
-            title="Drag corner slider to resize"
-          >
-            {resizeBadge && <div className="sn-resize-badge">{resizeBadge}</div>}
-          </div>
-        )}
+        {!isInlineEditing && !isDraggingMove && overlayCaps && overlayCaps.handles.visible.map((dir) => {
+          const meta = HANDLE_COORDS[dir];
+          if (!meta) return null;
+          return (
+            <button
+              key={dir}
+              type="button"
+              data-handle-dir={dir}
+              data-resize-handle={dir}
+              aria-label={meta.label}
+              title={meta.label}
+              className={`sn-resize-handle ${isResizing ? 'is-resizing' : ''}`}
+              style={{ left: meta.left, top: meta.top, cursor: meta.cursor }}
+              onPointerDown={handleResizeStart}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="sn-handleDot" />
+            </button>
+          );
+        })}
+        {resizeBadge && <div className="sn-resize-badge">{resizeBadge}</div>}
       </div>
     )}
 

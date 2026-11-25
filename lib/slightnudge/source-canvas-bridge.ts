@@ -167,6 +167,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     return { ...locator(element), key: key(element), parentKey: parent && parent !== root ? key(parent) : undefined,
       tagName, sourceTagName: tagName, className: element.getAttribute('class') || '', textContent: text,
       name: (['h1','h2','h3','h4','h5','h6','p','a','button','label'].includes(tagName) ? text.trim().replace(/\s+/g, ' ').slice(0, 60) : (element.getAttribute('class') || '').split(' ').find(value => value.startsWith('sn-playground-'))?.replace('sn-playground-', '').replaceAll('-', ' ') || tagName),
+      hasNonTextChildren: Array.from(element.children).some((ch) => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(ch.tagName)),
       attributes: element instanceof SVGSVGElement ? Object.fromEntries(['width', 'height', 'stroke-width', 'stroke'].map(name => [name, element.getAttribute(name)])) : element.tagName === 'IMG' ? { src: element.getAttribute('src'), alt: element.getAttribute('alt'), srcSet: element.getAttribute('srcset'), responsive: element.closest('picture') || element.hasAttribute('srcset') ? 'true' : null } : element instanceof HTMLAnchorElement ? { href: element.getAttribute('href'), target: element.getAttribute('target'), rel: element.getAttribute('rel') } : element instanceof HTMLButtonElement ? { type: element.getAttribute('type'), disabled: element.getAttribute('disabled') } : undefined, computed: { ...Object.fromEntries(properties.map(property => [property, style[property as any]])), parentDisplay: element.parentElement ? getComputedStyle(element.parentElement).display : "" },
       rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
       transformChain: includeChain ? readTransformChain(element) : undefined };
@@ -745,12 +746,15 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     const initialFontSize = parseFloat(getComputedStyle(probe).fontSize); probe.remove();
     send('source-viewport', { width: innerWidth, height: innerHeight, initialFontSize });
   };
-  let scrollBridgeTimeout: any = null;
+  let scrollRaf = 0;
   const onScrollBridge = () => {
-    if (scrollBridgeTimeout) clearTimeout(scrollBridgeTimeout);
-    scrollBridgeTimeout = setTimeout(() => {
-      geometry();
-    }, 100);
+    geometry();
+    if (!scrollRaf) {
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        geometry();
+      });
+    }
   };
   window.addEventListener('scroll', onScrollBridge, { passive: true }); window.addEventListener('resize', () => { viewport(); catalog(); changed(); });
   const observer = new ResizeObserver(changed); observer.observe(root);

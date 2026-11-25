@@ -3481,8 +3481,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (destinationSource.current) { cancelDestination(); return; }
         if (windowMode && (windowPanel || (leftDockVisible && leftDockTool !== null) || (rightDockVisible && rightDockTool !== null)) && !isDraggingMove && !isResizing) {
           setWindowPanel(null);
-          if (leftDockVisible) setLeftDockVisible(false);
-          if (rightDockVisible) setRightDockTool(null);
+          if (leftDockVisible && leftDockTool !== null) setLeftDockTool(null);
+          if (rightDockVisible && rightDockTool !== null) setRightDockTool(null);
           return;
         }
         if (isDraggingMove) {
@@ -4657,7 +4657,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       role: selection.attributes?.role || undefined,
       rect: { width: boxW, height: boxH, left: selection.rect.left, top: selection.rect.top },
       computed: selection.computed,
-      hasNonTextChildren: targetEl ? Array.from(targetEl.children).some(ch => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(ch.tagName)) : undefined,
+      hasNonTextChildren: targetEl ? Array.from(targetEl.children).some(ch => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(ch.tagName)) : selection.hasNonTextChildren,
       instance: selection.instance,
       editingDefinitionStyles: definitionStyleKey === layerKey,
       attributes: selection.attributes,
@@ -4750,6 +4750,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         data-sn-line={String(selection.line)}
         data-sn-col={String(selection.column)}
         data-sn-tag={(renderedElem.tag || selection.tagName).toLowerCase()}
+        data-sn-instance={selection.instance || undefined}
         data-selection-variant={elCaps.selection.variant}
         data-selection-archetype={elCaps.archetype}
         data-sn-archetype={elCaps.archetype}

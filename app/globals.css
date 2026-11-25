@@ -1118,7 +1118,7 @@ body { font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif
 
 .sn-drag-move-bar {
   position: absolute;
-  top: -12px;
+  bottom: calc(100% + 14px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1139,6 +1139,44 @@ body { font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
   transition: all 0.12s ease;
   z-index: 95;
+}
+
+.sn-drag-move-bar[data-move-placement='below'] {
+  bottom: auto;
+  top: calc(100% + 14px);
+}
+
+.sn-resize-handle {
+  position: absolute;
+  z-index: 95;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.sn-handleDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.5px solid #059669;
+  box-shadow: none;
+  pointer-events: none;
+  transition: transform 80ms ease, box-shadow 80ms ease;
+}
+
+.sn-resize-handle:hover .sn-handleDot,
+.sn-resize-handle.is-resizing .sn-handleDot {
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.28);
+  transform: scale(1.15);
 }
 
 .sn-drag-move-bar:hover {

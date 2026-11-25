@@ -493,6 +493,7 @@ interface HostChromeData {
   line: string;
   col: string;
   tag: string;
+  instance?: string;
   selectionBoxRect: RectBox;
   selectionVariant: string;
   selectionArchetype: string;
@@ -549,6 +550,7 @@ interface LiveChromeMeasurement {
   targetFile: string;
   targetLine: string;
   targetCol: string;
+  targetInstance?: string;
   targetComputed: Record<string, string>;
   targetHostRect: RectBox;
   parentComputedDisplay: string;
@@ -770,6 +772,7 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
       line: selBox.dataset.snLine || '',
       col: selBox.dataset.snCol || '',
       tag: selBox.dataset.snTag || '',
+      instance: selBox.dataset.snInstance || undefined,
       selectionBoxRect: toBox(selBox.getBoundingClientRect()),
       selectionVariant: selBox.dataset.selectionVariant || '',
       selectionArchetype: selBox.dataset.snArchetype || selBox.dataset.selectionArchetype || '',
@@ -1068,7 +1071,8 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
   for (const sr of childData.siblingRects) {
     const sHost = mapBox(sr);
     const inter = rectsOverlapArea(host.selectionBoxRect, sHost);
-    if (inter > Math.max(16, sHost.width * sHost.height * 0.25)) {
+    const interTarget = rectsOverlapArea(targetHostRect, sHost);
+    if (inter - interTarget > 4 && inter > Math.max(16, sHost.width * sHost.height * 0.25)) {
       siblingOverlapsSelection += 1;
     }
   }
@@ -1080,6 +1084,7 @@ async function measureActiveSelection(page: Page, inIframeCanvas: boolean): Prom
     targetFile: host.file,
     targetLine: host.line,
     targetCol: host.col,
+    targetInstance: host.instance,
     targetComputed: childData.computed,
     targetHostRect,
     parentComputedDisplay: childData.parentComputedDisplay,
@@ -1213,6 +1218,7 @@ async function auditMeasurement(
         left: m.targetHostRect.left,
       },
       hasNonTextChildren: m.hasNonTextChildren,
+      instance: m.targetInstance,
       parentLayout: m.parentRect
         ? {
             display: m.parentComputedDisplay,
@@ -1586,7 +1592,8 @@ async function run(): Promise<void> {
               ({ px, py, file, line }) => {
                 if (px < 0 || py < 0 || px > document.documentElement.clientWidth || py > window.innerHeight) return false;
                 const hit = document.elementFromPoint(px, py);
-                const matched = hit?.closest<HTMLElement>('[data-source-file]');
+                const interactive = hit?.closest<HTMLElement>('a[data-source-file], button[data-source-file]');
+                const matched = interactive || hit?.closest<HTMLElement>('[data-source-file]');
                 return Boolean(matched && matched.dataset.sourceFile === file && (!line || matched.dataset.sourceLine === line));
               },
               { px: ix, py: iy, file: m.targetFile, line: m.targetLine }
@@ -1598,16 +1605,19 @@ async function run(): Promise<void> {
                 await collapseBtn.first().click();
                 await waitForUiSettle(page, 60);
               }
+              const clearBtn = page.locator('button[title*="Click to deselect"]').first();
+              if (await clearBtn.count()) {
+                await clearBtn.click();
+                await waitForUiSettle(page, 50);
+              }
               const occludedByDock = await page.evaluate(
                 ({ x, y }) => {
                   const hit = document.elementFromPoint(x, y);
-                  return Boolean(hit && hit.closest('[data-editor-panel], [data-editor-rail], [data-sn-hud]'));
+                  return Boolean(hit && hit.closest('header, [data-editor-panel], [data-editor-rail], [data-sn-hud]'));
                 },
                 { x: cx, y: cy }
               );
               if (!occludedByDock) {
-                await page.mouse.click(4, 4);
-                await waitForUiSettle(page, 50);
                 await page.mouse.click(cx, cy);
                 await waitForUiSettle(page, 90);
                 const clickedM = await measureActiveSelection(page, true);

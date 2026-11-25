@@ -58,19 +58,14 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
 }: LeftToolDockProps<TPage>) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && visible) {
-        if (activeTool !== null) {
-          e.stopPropagation();
-          onToggleTool(null);
-        } else if (onClose) {
-          e.stopPropagation();
-          onClose();
-        }
+      if (e.key === 'Escape' && visible && activeTool !== null) {
+        e.stopPropagation();
+        onToggleTool(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTool, visible, onToggleTool, onClose]);
+  }, [activeTool, visible, onToggleTool]);
 
   return (
     <>
