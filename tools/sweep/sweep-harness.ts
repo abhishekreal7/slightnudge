@@ -574,7 +574,7 @@ async function getCanvasChildFrame(page: Page): Promise<Frame | null> {
   return iframeHandle.contentFrame();
 }
 
-async function ensureLayersOpen(page: Page): Promise<void> {
+async function ensureLayersOpen(page: Page, recoveryUrl?: string): Promise<void> {
   const openLayers = page.locator('[data-editor-panel="layers"][data-dock-visible="true"]');
   if (await openLayers.count()) {
     if (await openLayers.locator('[aria-label="Source layers"]').count()) return;
@@ -589,11 +589,17 @@ async function ensureLayersOpen(page: Page): Promise<void> {
   if (await railLayersBtn.count()) {
     await railLayersBtn.first().click();
     await page.waitForSelector('[data-editor-panel="layers"][data-dock-visible="true"] [aria-label="Source layers"]', { timeout: 10000 }).catch(() => {});
-  } else {
-    const legacyLayersTab = page.locator('button[aria-label="Source layers"], aside button:has-text("Layers")');
-    if (await legacyLayersTab.count()) {
-      await legacyLayersTab.first().click();
-    }
+    return;
+  }
+  const legacyLayersTab = page.locator('button[aria-label="Source layers"], aside button:has-text("Layers")');
+  if (await legacyLayersTab.count()) {
+    await legacyLayersTab.first().click();
+    return;
+  }
+  if (recoveryUrl) {
+    await page.goto(recoveryUrl, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-source-ready="true"]').waitFor({ timeout: 30000 });
+    await page.waitForSelector('[aria-label="Source layers"] button[aria-pressed]', { timeout: 15000 });
   }
 }
 
@@ -1391,12 +1397,18 @@ async function waitForUiSettle(page: Page, ms = 85): Promise<void> {
 
 async function setPreviewWidth(page: Page, width: number): Promise<void> {
   const settingsBtn = page.locator('[data-editor-rail="right"] button[aria-label="Canvas settings and responsive viewport"]');
-  if (await settingsBtn.count()) {
-    const pressed = await settingsBtn.getAttribute('class');
-    const panelOpen = await page.locator('[data-editor-panel="inspector"] input[aria-label="Preview width"]').count();
-    if (!panelOpen) {
-      await settingsBtn.click();
+  if ((await settingsBtn.count()) && !(await page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] input[aria-label="Preview width"]').count())) {
+    await settingsBtn.click();
+    await waitForUiSettle(page, 60);
+  } else if (!(await page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] input[aria-label="Preview width"]').count())) {
+    const closeRight = page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] button[aria-label="Close panel"]');
+    if (await closeRight.count()) {
+      await closeRight.first().click();
       await waitForUiSettle(page, 60);
+      if (await settingsBtn.count()) {
+        await settingsBtn.click();
+        await waitForUiSettle(page, 60);
+      }
     }
   }
   const widthInput = page.locator('input[aria-label="Preview width"]');
@@ -1409,15 +1421,20 @@ async function setPreviewWidth(page: Page, width: number): Promise<void> {
 
 async function setThemeVariant(page: Page, theme: 'light' | 'dark'): Promise<void> {
   const statesBtn = page.locator('[data-editor-rail="right"] button[aria-label="States"]');
+  const closeRight = page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] button[aria-label="Close panel"]');
+  if (!(await statesBtn.count()) && (await closeRight.count())) {
+    await closeRight.first().click();
+    await waitForUiSettle(page, 60);
+  }
   if (await statesBtn.count()) {
     await statesBtn.click();
     await waitForUiSettle(page, 60);
-    const label = theme === 'dark' ? 'Dark' : 'Default';
-    const btn = page.locator(`[data-editor-panel="inspector"] button`, { hasText: label }).first();
-    if (await btn.count()) {
-      await btn.click();
-      await waitForUiSettle(page, 80);
-    }
+  }
+  const label = theme === 'dark' ? 'Dark' : 'Default';
+  const btn = page.locator(`[data-editor-panel="inspector"] button`, { hasText: label }).first();
+  if (await btn.count()) {
+    await btn.click();
+    await waitForUiSettle(page, 80);
   }
 }
 
@@ -1691,8 +1708,10 @@ async function run(): Promise<void> {
       page.on('request', onReq);
 
       for (const idx of cohortIndices.slice(0, QUICK_MODE ? 3 : 6)) {
-        await ensureLayersOpen(page);
-        await page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx).click();
+        await ensureLayersOpen(page, target.url);
+        const targetLayerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(idx);
+        if (!(await targetLayerBtn.count())) continue;
+        await targetLayerBtn.click();
         await waitForUiSettle(page, 60);
         // Collapse open floating panels back to their rails so handles cannot be occluded during drags.
         const collapseLeft = page.locator('[data-editor-panel="layers"][data-dock-visible="true"] button[aria-label="Collapse to rail"]');
@@ -1731,6 +1750,24 @@ async function run(): Promise<void> {
           await page.keyboard.press('Escape');
           await page.mouse.up().catch(() => {});
           await waitForUiSettle(page, 80);
+
+          const leftStranded = await page.evaluate(() => {
+            const rail = document.querySelector('[data-editor-rail="left"][data-dock-visible="true"]');
+            const panel = document.querySelector('[data-editor-panel="layers"][data-dock-visible="true"]');
+            return !rail && !panel;
+          });
+          if (leftStranded) {
+            await recorder.record(page, {
+              invariantId: 'INV-21',
+              fingerprint: 'overlays.escape-strands-left-dock',
+              target: target.name,
+              route: target.url,
+              matrix: `handle=${dir} escape-probe`,
+              elementSummary: `handle ${dir} at layer ${idx}`,
+              message: `Escape during handle probe stranded the LeftToolDock (both rail and panel hidden with no re-open control)`,
+            });
+            break;
+          }
 
           handleDragEscapeProbes += 1;
           if (writeRequests.length > 0) {
@@ -1858,13 +1895,18 @@ async function run(): Promise<void> {
         currentRepoUrl = entry.repo.url;
       }
 
-      await ensureLayersOpen(page);
+      await ensureLayersOpen(page, entry.repo.url);
       const layerBtn = page.locator('[aria-label="Source layers"] button[aria-pressed]').nth(entry.layerIdx);
       if (!(await layerBtn.count())) continue;
       await layerBtn.click();
       await waitForUiSettle(page, 60);
 
       const action = candidateActions[realEditAttempted % candidateActions.length];
+      const closeInspectorFirst = page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] button[aria-label="Close panel"]');
+      if (await closeInspectorFirst.count()) {
+        await closeInspectorFirst.first().click();
+        await waitForUiSettle(page, 40);
+      }
       const toolBtn = page.locator(`[data-editor-rail="right"] button[aria-label="${action.toolAria}"]`);
       if ((await toolBtn.count()) && (await toolBtn.isEnabled())) {
         await toolBtn.click();
@@ -1958,7 +2000,12 @@ async function run(): Promise<void> {
             }
           }
 
-          await page.keyboard.press('Control+z');
+          const undoBtn = page.locator('button[aria-label="Undo"]').first();
+          if ((await undoBtn.count()) && (await undoBtn.isEnabled())) {
+            await undoBtn.click();
+          } else {
+            await page.keyboard.press('Control+z');
+          }
           await waitForUiSettle(page, 400);
           const afterUndoHashes = hashDirectoryFiles(repoDir);
           const dirtyAfterUndo = Object.keys(beforeHashes).filter((k) => beforeHashes[k] !== afterUndoHashes[k]);
@@ -2005,6 +2052,11 @@ async function run(): Promise<void> {
       await waitForUiSettle(page, 80);
 
       for (const toolAria of ['Layout and display', 'Borders and radius']) {
+        const closeRightBtn = page.locator('[data-editor-panel="inspector"][data-dock-visible="true"] button[aria-label="Close panel"]');
+        if (await closeRightBtn.count()) {
+          await closeRightBtn.first().click();
+          await waitForUiSettle(page, 40);
+        }
         const tb = page.locator(`[data-editor-rail="right"] button[aria-label="${toolAria}"]`);
         if ((await tb.count()) && (await tb.isEnabled())) {
           await tb.click();
