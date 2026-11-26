@@ -518,6 +518,12 @@ const CASES: CapabilityCase[] = [
     element: { tag: 'div', rect: baseRect, classes: 'w-80' },
     expect: { typographyVisible: false, typeToolVisible: false },
   },
+  {
+    name: '88. root full-width div without parentLayout spanning viewportWidth treated as full-width-section with [s]',
+    element: { tag: 'div', rect: { width: 1280, height: 180 }, classes: 'p-8', computed: { display: 'block', position: 'static' } },
+    context: { viewportWidth: 1280 },
+    expect: { archetype: 'full-width-section', handles: ['s'] },
+  },
 ];
 
 describe('capabilitiesFor table-driven contract (>= 80 cases)', () => {

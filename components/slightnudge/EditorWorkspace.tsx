@@ -4765,6 +4765,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         data-sn-line={String(selection.line)}
         data-sn-col={String(selection.column)}
         data-sn-tag={(renderedElem.tag || selection.tagName).toLowerCase()}
+        data-sn-id={renderedElem.id || selection.elementId || undefined}
         data-sn-instance={selection.instance || undefined}
         data-selection-variant={elCaps.selection.variant}
         data-selection-archetype={elCaps.archetype}

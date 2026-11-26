@@ -506,10 +506,11 @@ export function capabilitiesFor(
   // Full-width in-flow container classification
   const hasAuthoredWidth = /\b(?:w-|max-w-|min-w-)/.test(classes);
   const inFlow = position === 'static' || position === 'relative' || position === 'sticky';
+  const containerWidth = elementInfo.parentLayout?.rect?.width ?? context.viewportWidth;
   const spansParentWidth =
-    Boolean(elementInfo.parentLayout?.rect?.width) &&
+    Boolean(containerWidth) &&
     Boolean(elementInfo.rect?.width) &&
-    elementInfo.rect!.width >= elementInfo.parentLayout!.rect!.width - 4 &&
+    elementInfo.rect!.width >= containerWidth! - 4 &&
     !/^inline/.test(display);
 
   const isSectionLandmark = SECTION_LANDMARK_TAGS.has(tag) && !hasAuthoredWidth && inFlow;

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { applyMarginInline } from '../components/slightnudge/SlightNudgeOverlay';
@@ -31,4 +33,9 @@ test('applyMarginInline still applies plain base margin tokens when no responsiv
   applyMarginInline(el, 'px-4');
   assert.equal(el.style.marginTop, '');
   assert.equal(el.style.marginLeft, '');
+});
+
+test('INV-08: EditorWorkspace selection box forwards data-sn-id so shared call-site instances match exact host node', () => {
+  const editor = fs.readFileSync(path.join(process.cwd(), 'components/slightnudge/EditorWorkspace.tsx'), 'utf8');
+  assert.match(editor, /data-sn-selection-box="true"[\s\S]{0,260}data-sn-id=\{/);
 });
