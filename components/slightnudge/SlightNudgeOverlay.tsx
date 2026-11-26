@@ -98,21 +98,23 @@ const utilityPatterns: Record<string, RegExp> = {
   margin: /^(-?)m[trblxy]?-(?:\d+(?:\.\d+)?|\[)/,
 };
 
-function applyMarginInline(element: HTMLElement, className: string) {
+export function applyMarginInline(element: HTMLElement, className: string) {
   if (!element || !element.style) return;
   const tokens = (className || '').split(/\s+/).filter(Boolean);
+  const hasResponsiveMt = tokens.some((t) => /^(?:sm|md|lg|xl|2xl):-?mt-/.test(t));
+  const hasResponsiveMl = tokens.some((t) => /^(?:sm|md|lg|xl|2xl):-?ml-/.test(t));
   let foundMt = false;
   let foundMl = false;
 
   for (const t of tokens) {
-    const mtMatch = t.match(/^(-?)mt-([0-9.]+)$/);
+    const mtMatch = !hasResponsiveMt ? t.match(/^(-?)mt-([0-9.]+)$/) : null;
     if (mtMatch) {
       foundMt = true;
       const sign = mtMatch[1] ? -1 : 1;
       const num = parseFloat(mtMatch[2]);
       element.style.marginTop = `${sign * num * 4}px`;
     }
-    const mlMatch = t.match(/^(-?)ml-([0-9.]+)$/);
+    const mlMatch = !hasResponsiveMl ? t.match(/^(-?)ml-([0-9.]+)$/) : null;
     if (mlMatch) {
       foundMl = true;
       const sign = mlMatch[1] ? -1 : 1;

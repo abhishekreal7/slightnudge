@@ -1537,11 +1537,11 @@ async function run(): Promise<void> {
           { name: 'saas-sample', url: `${env.hostUrl}/editor/saas-sample?view=full&panel=layers&preview=${encodeURIComponent(saasRepo.baseUrl)}`, repoDir: saasRepo.dir },
           { name: 'm0-control-lab', url: `${env.hostUrl}/editor/m0-control-lab?view=full&panel=layers&preview=${encodeURIComponent(controlRepo.baseUrl)}`, repoDir: controlRepo.dir },
           { name: 'm0-overfit-lab', url: `${env.hostUrl}/editor/m0-overfit-lab?view=full&panel=layers&preview=${encodeURIComponent(overfitRepo.baseUrl)}`, repoDir: overfitRepo.dir },
-          { name: 'editor-fixture-1', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Hero Fixture' },
-          { name: 'editor-fixture-2', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Features Fixture' },
-          { name: 'editor-fixture-3', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Conditional Fixture' },
-          { name: 'editor-fixture-4', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Shared Button Fixture' },
-          { name: 'editor-fixture-5', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Responsive Fixture' },
+          { name: 'editor-fixture-1', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Product Overview' },
+          { name: 'editor-fixture-2', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Feature Section' },
+          { name: 'editor-fixture-3', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Pricing Panel' },
+          { name: 'editor-fixture-4', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Customer Cards' },
+          { name: 'editor-fixture-5', url: `${env.hostUrl}/editor?view=full&panel=layers`, repoDir: undefined, pageTitle: 'Responsive Layout' },
         ];
 
     const zooms = [0.5, 1, 2];
@@ -1752,9 +1752,18 @@ async function run(): Promise<void> {
 
       // ── STAGE B: Handle Probe (1-4 px drag + Escape -> 0 network writes, clean overlay) ──
       const writeRequests: string[] = [];
-      const onReq = (req: { url: () => string; method: () => string }) => {
+      const onReq = (req: { url: () => string; method: () => string; postData?: () => string | null }) => {
         if (req.method() !== 'GET' && /\/api\/slightnudge\/(edit|commit|restore|preview)/.test(req.url())) {
-          writeRequests.push(`${req.method()} ${req.url()}`);
+          const raw = typeof req.postData === 'function' ? req.postData() : null;
+          let meta = '';
+          if (raw && req.url().includes('/api/slightnudge/preview')) {
+            try {
+              const parsed = JSON.parse(raw) as { operation?: string; kind?: string; property?: string };
+              if (parsed.operation === 'inspect') return; // Read-only source metadata query (no draft/file mutation)
+              meta = ` (${parsed.kind || 'unknown'}:${parsed.property || parsed.operation || ''})`;
+            } catch {}
+          }
+          writeRequests.push(`${req.method()} ${req.url()}${meta}`);
         }
       };
       page.on('request', onReq);
