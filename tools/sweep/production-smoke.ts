@@ -358,7 +358,7 @@ async function run(): Promise<void> {
     // 4. Reload & confirm ready + persisted change (give connected Next dev server a moment to flush updated Tailwind CSS on reload)
     let boxAfterReload: { width: number; height: number } | null = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      await page.reload({ waitUntil: 'networkidle' }).catch(() => page.reload({ waitUntil: 'domcontentloaded' }));
+      await page.reload({ waitUntil: 'domcontentloaded' });
       await waitForEditorReady(page);
       const childAfterReload = await getCanvasChildFrame(page);
       assert.ok(childAfterReload, 'Preview iframe must reload cleanly');
