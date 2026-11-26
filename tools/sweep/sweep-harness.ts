@@ -1728,7 +1728,7 @@ async function run(): Promise<void> {
             await ensureLayersOpen(page);
             for (const idx of sampleLimit) {
               await page.locator('[aria-label="Source layers"] button[aria-pressed]:not([disabled])').nth(idx).click();
-              await waitForUiSettle(page, 25);
+              await waitForUiSettle(page, 60);
               const m = await measureActiveSelection(page, true);
               selectionChecks += await auditMeasurement(m, {
                 page,
