@@ -8,7 +8,7 @@ export function ProjectCompatibility({ report }: { report: Report }) {
   const capabilities = editingCapabilities(report);
   const icons = { text: Type, styles: SlidersHorizontal, responsive: Monitor, generated: Braces };
   return <details className={styles.panel}>
-    <summary><span>Editing compatibility{report.editingBeta && <small> · Beta</small>}</span><span className={styles.status}>{!report.sourceMapping ? 'Source editing unavailable' : needsSetup ? 'Setup needed' : 'Review capabilities'}</span></summary>
+    <summary><span>Editing compatibility</span>{report.editingBeta && <small> · Beta</small>}<span className={styles.status}>{!report.sourceMapping ? 'Source editing unavailable' : needsSetup ? 'Setup needed' : 'Review capabilities'}</span></summary>
     {report.editingBeta && <p className={styles.note}>Editing support for this project type is not fully verified</p>}
     <p className={styles.note}>These checks read project metadata. Connecting the preview verifies the adapter; individual edits are checked before Save.</p>
     <section className={styles.capabilities} aria-label="Editing capabilities">

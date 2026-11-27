@@ -22,7 +22,7 @@ export async function POST(request: Request) {
     const filePath = repositoryId && sourcePath ? (await resolveRepositorySourcePath(repositoryId, sourcePath)).filePath : undefined;
     const result = getSourceApplyOutcome(body.previewId, repositoryId, sourcePath, filePath);
     if (!result) return NextResponse.json({ success: false, code: 'APPLY_UNCERTAIN', error: 'The save outcome is not confirmed yet. Check its status again before continuing.' }, { status: 409, headers });
-    return NextResponse.json(result, { status: result.success ? 200 : 409, headers });
+    return NextResponse.json(result, { status: result.success || result.code === 'APPLY_NOT_APPLIED' ? 200 : 409, headers });
   } catch {
     return NextResponse.json({ success: false, code: 'APPLY_UNCERTAIN', error: 'The save outcome could not be checked. Check its status again before continuing.' }, { status: 400, headers });
   }

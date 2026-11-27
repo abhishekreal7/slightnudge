@@ -1152,7 +1152,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         for (const head of Object.values(draftHeads(edit))) {
           const token = await getClientSessionToken();
           const response = await fetch('/api/slightnudge/draft-view', { signal: AbortSignal.timeout(30000), method: 'POST', headers: { 'content-type': 'application/json', 'x-slightnudge-token': token }, body: JSON.stringify({ previewId: head.id, filePath: head.filePath, repositoryId, sourcePath: editPath(head) }) });
-          const result = await readApiJson(response); if (!response.ok) throw new Error(result.error); patches.push(...result.renderPatches);
+          const result = await readApiJson(response);
+          if (!response.ok) {
+            const msg = typeof result.error === 'string' ? result.error : 'The draft could not be rendered.';
+            if (edit && !uncertainApplyId && !recoveryRecordRef.current && /no longer available|expired|not available/i.test(msg)) {
+              const baseline = draftRef.current?.frames[0];
+              if (baseline) { setElements(baseline.elements); setChildOrder(baseline.order); }
+              setReview(null); storeDraft(null); needsDraftReplay.current = false;
+              showToast('Previous unsaved draft expired. Canvas synced with current source.');
+              return false;
+            }
+            throw new Error(msg);
+          }
+          patches.push(...result.renderPatches);
         }
         await sourceCanvas.current?.command('restore', null, { patches }); needsDraftReplay.current = false; return true;
       } catch (error) { showToast(error instanceof Error ? error.message : 'The draft could not be rendered.'); return false; }
@@ -3915,9 +3927,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const discardPendingEdit = async () => {
     if (usesDrafts && draftRef.current && !uncertainApplyId && !operationRef.current) {
       inlineSessionRef.current = null; setIsInlineEditing(false);
+      const staleIds = new Set<string>();
+      for (const frame of draftRef.current.frames) {
+        for (const head of Object.values(draftHeads(frame.edit))) {
+          if (head.id) staleIds.add(head.id);
+        }
+      }
       const baseline = draftRef.current.frames[0];
       void replaySourceDraft(null);
       setElements(baseline.elements); setChildOrder(baseline.order); setReview(null); storeDraft(null); setReviewOpen(false);
+      for (const id of staleIds) void discardEditAPI(id);
       showToast('Draft discarded'); return;
     }
     const edit = reviewRef.current;
@@ -5000,6 +5019,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         {!isIdle ? (
           <span
             role="status"
+            aria-label="Draft status"
             aria-live="polite"
             className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 transition-colors ${
               isTransient

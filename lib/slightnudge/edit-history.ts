@@ -521,7 +521,7 @@ function pruneExpiredPreviews() {
       const age = Date.now() - statSync(entryPath).mtimeMs;
       if (!existsSync(applyIntentPath(entry.slice(0, -5))) && age > 30 * 60 * 1000) {
         const persisted = JSON.parse(readFileSync(entryPath, 'utf8'));
-        if (!persisted.draft || age > 30 * 24 * 60 * 60 * 1000) unlinkSync(entryPath);
+        if (!persisted.draft || age > 7 * 24 * 60 * 60 * 1000) unlinkSync(entryPath);
       }
     }
   } catch (error) {

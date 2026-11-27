@@ -188,7 +188,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     element.setAttribute('class', runtimeClasses(classes, element.getAttribute('class')));
     element.replaceChildren(...shape.nodes.map(([tag, attributes]) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value); return node; }));
   };
-  const intact = (element: HTMLElement) => { const value = snapshots.get(element); return !value || (!value.icon || iconMatches(element, value.icon.after, value.icon.afterClassName) && iconNodesMatch(value.icon.beforeNodes, value.icon.before)) && Object.entries(value.attributes || {}).every(([name, attr]) => element.getAttribute(name) === attr.after) && classMatches(element.getAttribute('class'), value.afterClass || null) && element.getAttribute('style') === value.afterStyle && (editing === element || stagedText.has(element) || value.afterText === undefined || readText(element) === value.afterText); };
+  const intact = (element: HTMLElement) => { const value = snapshots.get(element); return !value || (!value.icon || iconMatches(element, value.icon.after, value.icon.afterClassName) && iconNodesMatch(value.icon.beforeNodes, value.icon.before)) && Object.entries(value.attributes || {}).every(([name, attr]) => element.getAttribute(name) === attr.after) && classMatches(element.getAttribute('class'), value.afterClass || null) && (element.getAttribute('style') || null) === (value.afterStyle || null) && (editing === element || stagedText.has(element) || value.afterText === undefined || readText(element) === value.afterText); };
   const remember = (element: HTMLElement) => {
     if (!snapshots.has(element)) snapshots.set(element, { classes: element.getAttribute('class'), text: readText(element), html: element.innerHTML, style: element.getAttribute('style'), afterClass: element.getAttribute('class'), afterStyle: element.getAttribute('style'), checks: new Set() });
     return snapshots.get(element)!;
@@ -293,7 +293,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       if (!element.isConnected) throw new Error('The page changed. Reload its source preview.');
       const classes = runtimeClasses(value.classes || '', element.getAttribute('class'));
       if (value.classes === null && !classes) element.removeAttribute('class'); else element.setAttribute('class', classes);
-      if (value.style === null) element.removeAttribute('style'); else element.setAttribute('style', value.style);
+      if (value.style === null) { element.style.cssText = ''; element.removeAttribute('style'); } else element.setAttribute('style', value.style);
       if (value.icon) element.replaceChildren(...value.icon.beforeNodes);
       if (value.afterText !== undefined) writeText(element, value.text);
       for (const [name, attr] of Object.entries(value.attributes || {})) { if (attr.before === null) element.removeAttribute(name); else element.setAttribute(name, attr.before); }
@@ -353,7 +353,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
           await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
           actual = getComputedStyle(element)[property as any];
         }
-        if (prevStyleAttr === null) element.removeAttribute('style'); else element.setAttribute('style', prevStyleAttr);
+        if (prevStyleAttr === null) { element.style.cssText = ''; element.removeAttribute('style'); } else element.setAttribute('style', prevStyleAttr);
         if (!equivalent(actual) || !message.css && actual === previousValue) {
           if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass);
           const propertyLabel = String(property).replace(/([A-Z])/g, ' $1').toLowerCase();
@@ -748,7 +748,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       await preview(element, message); pendingReview = !continuous; catalog(); geometry(); reply(true, '', describe(element));
     } catch (error) {
       if (message.operation === 'preview') for (const element of matches(message.selection)) { const value = stagedText.get(element); if (value) { writeText(element, value.before); stagedText.delete(element); } }
-      if (!continuous && !pendingReview) restore();
+      if (!continuous && !pendingReview) try { restore(); } catch {}
       catalog(); geometry(); reply(false, error instanceof Error ? error.message : 'The source page could not verify this operation.');
     }
   });
