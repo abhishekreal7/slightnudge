@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { reorderElement } from '../lib/slightnudge/ast-nudger';
 import { POST as previewHandler } from '../app/api/slightnudge/preview/route';
+import { getSessionToken } from '../lib/slightnudge/auth';
 import { setupIsolatedEnv } from './helpers/test-server';
 
 const isolatedEnv = setupIsolatedEnv('reorder-safety');
@@ -225,6 +226,7 @@ function runTests() {
         'Content-Type': 'application/json',
         origin: 'http://localhost:3000',
         host: 'localhost:3000',
+        'x-slightnudge-token': getSessionToken(),
       },
       body: JSON.stringify({
         kind: 'reorder',
@@ -262,6 +264,7 @@ function runTests() {
         'Content-Type': 'application/json',
         origin: 'http://localhost:3000',
         host: 'localhost:3000',
+        'x-slightnudge-token': getSessionToken(),
       },
       body: JSON.stringify({
         kind: 'reorder',
@@ -396,6 +399,8 @@ function runTests() {
 runTests()
   .then(() => process.exit(0))
   .catch((err) => {
+    try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch {}
+    try { isolatedEnv.cleanup(); } catch {}
     console.error('Test failure:', err);
     process.exit(1);
   });

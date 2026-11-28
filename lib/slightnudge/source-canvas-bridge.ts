@@ -29,12 +29,40 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
   const snapshots = new Map<HTMLElement, { classes: string | null; text: string; html: string; style: string | null; afterClass?: string | null; afterText?: string; afterStyle?: string | null; checks: Set<string>; attributes?: Record<string, { before: string | null; after: string | null }>; icon?: { beforeNodes: ChildNode[]; before: IconShape; after: IconShape; afterClassName: string } }>();
   const orders = new Map<HTMLElement, { before: ChildNode[]; expected: ChildNode[] }>();
   const sheet = document.createElement('style'); sheet.dataset.slightnudgeDraft = ''; document.head.append(sheet);
+  const unlayeredSheet = document.createElement('style'); unlayeredSheet.dataset.slightnudgeDraftUnlayered = '';
   const editingStyle = document.createElement('style'); editingStyle.textContent = '[contenteditable="plaintext-only"]{outline:none;user-select:text}[contenteditable="plaintext-only"][aria-label="Edit selected text"]{caret-color:#16845b}html[data-slightnudge-destination] *{cursor:crosshair!important}'; document.head.append(editingStyle);
   const cssRules = new Set<string>();
+  const unlayeredCssRules = new Set<string>();
+  const SYSTEM_FONT_BASES = new Set(['-apple-system', 'blinkmacsystemfont', 'sf pro display', 'sf pro text', 'sf mono', 'new york', 'iowan old style', 'segoe ui', 'helvetica neue', 'helvetica', 'arial', 'georgia', 'times new roman', 'ui-sans-serif', 'ui-serif', 'ui-monospace', 'menlo', 'monaco', 'consolas', 'sans-serif', 'serif', 'monospace', 'system-ui']);
+  const ensureFontUrl = (href: string) => {
+    if (!/^https:\/\/fonts\.googleapis\.com\/css2\?/i.test(href)) return;
+    if (document.head.querySelector(`link[data-slightnudge-font="${CSS.escape(href)}"]`)) return;
+    const fontLink = document.createElement('link');
+    fontLink.rel = 'stylesheet';
+    fontLink.href = href;
+    fontLink.dataset.slightnudgeFont = href;
+    document.head.appendChild(fontLink);
+  };
+  const syncDocumentFonts = () => {
+    const els = root.querySelectorAll('[class*="font-["]');
+    for (const el of els) {
+      const cls = el.getAttribute('class') || '';
+      for (const tok of cls.split(/\s+/)) {
+        const bare = tok.split(':').pop() || '';
+        const q = bare.match(/^font-\[[^[]*?'([^']+)'/);
+        const raw = q?.[1] || bare.match(/^font-\[([^\],]+)/)?.[1];
+        if (!raw) continue;
+        const name = raw.replace(/['"]/g, '').replace(/_/g, ' ').trim();
+        if (!name || /^\d+(?:px|rem|em|%)?$/.test(name) || SYSTEM_FONT_BASES.has(name.toLowerCase())) continue;
+        const fam = encodeURIComponent(name).replace(/%20/g, '+');
+        ensureFontUrl(`https://fonts.googleapis.com/css2?family=${fam}:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&display=swap`);
+      }
+    }
+  };
   const send = (type: string, extra: Record<string, unknown> = {}) => window.parent.postMessage({ channel: 'slightnudge', session, type, repositoryId, pageUrl: location.href, ...extra }, origin);
-  const properties = ['fontSize', 'fontWeight', 'fontFamily', 'fontStyle', 'lineHeight', 'letterSpacing', 'textAlign', 'textDecorationLine', 'textTransform', 'color', 'backgroundColor', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'height', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius', 'borderWidth', 'borderColor', 'display', 'width', 'maxWidth', 'gap', 'flexDirection', 'justifyContent', 'alignItems', 'order', 'transform', 'translate', 'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction'];
-  properties.push('position', 'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'flexGrow', 'flexShrink', 'alignSelf', 'gridTemplateColumns', 'flexWrap', 'objectFit', 'objectPosition');
-  const propertyNames: Record<string, string> = { alignment: 'textAlign', textColor: 'color', textDecoration: 'textDecorationLine', padding: 'paddingTop' };
+  const properties = ['fontSize', 'fontWeight', 'fontFamily', 'fontStyle', 'lineHeight', 'letterSpacing', 'textAlign', 'textDecorationLine', 'textTransform', 'color', 'backgroundColor', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'height', 'maxHeight', 'overflow', 'filter', 'backdropFilter', 'opacity', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius', 'borderWidth', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'borderColor', 'display', 'width', 'maxWidth', 'gap', 'columnGap', 'rowGap', 'flexDirection', 'justifyContent', 'alignItems', 'order', 'transform', 'translate', 'scale', 'rotate', 'zIndex', 'top', 'right', 'bottom', 'left', 'inset', 'cursor', 'whiteSpace', 'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction'];
+  properties.push('position', 'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'flexGrow', 'flexShrink', 'alignSelf', 'gridTemplateColumns', 'gridTemplateRows', 'flexWrap', 'objectFit', 'objectPosition');
+  const propertyNames: Record<string, string> = { alignment: 'textAlign', textColor: 'color', textDecoration: 'textDecorationLine', padding: 'paddingTop', paddingInline: 'paddingLeft', paddingBlock: 'paddingTop', margin: 'marginTop', marginInline: 'marginLeft', marginBlock: 'marginTop', blur: 'filter', backdropBlur: 'backdropFilter', roundedTl: 'borderTopLeftRadius', roundedTr: 'borderTopRightRadius', roundedBr: 'borderBottomRightRadius', roundedBl: 'borderBottomLeftRadius', ringWidth: 'boxShadow', ringColor: 'boxShadow', whitespace: 'whiteSpace', lineClamp: 'overflow' };
   const locator = (element: HTMLElement) => ({ path: element.dataset.sourceFile || '', line: Number(element.dataset.sourceLine), column: Number(element.dataset.sourceColumn) || (element.id ? 1 : 0), elementId: element.id || undefined, instance: instanceTrace(element.dataset.slightnudgeCallsite) ? element.dataset.slightnudgeCallsite : undefined });
   const key = (element: HTMLElement) => { const value = locator(element); return (value.elementId ? `${value.path}#${value.elementId}` : `${value.path}:${value.line}:${value.column}:${element.tagName.toLowerCase()}`)+(value.instance?`@${value.instance}`:''); };
   const nodes = () => [...root.querySelectorAll<HTMLElement>('[data-source-file]')].filter(element => { const value = locator(element); return value.path && Number.isSafeInteger(value.line) && value.line > 0 && Number.isSafeInteger(value.column) && value.column > 0; });
@@ -227,7 +255,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     return close(axes[0], x) && close(axes[1] || 0, y) && close(matrix.e, 0) && close(matrix.f, 0);
   };
   const applyCss = (css: unknown) => {
-    if (typeof css !== 'string' || css.length >= 500000 || cssRules.has(css)) return;
+    if (typeof css !== 'string' || !css.trim() || css.length >= 500000) return;
     if (css.includes('/*slightnudge-theme*/')) {
       const compiled = new CSSStyleSheet(); compiled.replaceSync(css);
       const existing = getComputedStyle(document.documentElement);
@@ -240,9 +268,19 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       }
       css = [...compiled.cssRules].map(rule => rule.cssText).join('\n');
     }
-    if (!cssRules.has(css as string)) {
-      if (!(css as string).includes('@layer') && sheet.parentNode) document.head.prepend(sheet);
-      cssRules.add(css as string);
+    const text = css as string;
+    if (!text.trim()) return;
+    if (!text.includes('@layer')) {
+      if (!unlayeredCssRules.has(text)) {
+        if (!unlayeredSheet.parentNode || unlayeredSheet !== document.head.firstElementChild) document.head.prepend(unlayeredSheet);
+        unlayeredCssRules.add(text);
+        unlayeredSheet.textContent = [...unlayeredCssRules].join('\n');
+      }
+      return;
+    }
+    if (!cssRules.has(text)) {
+      if (!sheet.parentNode) document.head.append(sheet);
+      cssRules.add(text);
       sheet.textContent = [...cssRules].join('\n');
     }
   };
@@ -298,7 +336,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       if (value.afterText !== undefined) writeText(element, value.text);
       for (const [name, attr] of Object.entries(value.attributes || {})) { if (attr.before === null) element.removeAttribute(name); else element.setAttribute(name, attr.before); }
     }
-    snapshots.clear(); cssRules.clear(); sheet.textContent = ''; pendingReview = false;
+    snapshots.clear(); cssRules.clear(); sheet.textContent = ''; unlayeredCssRules.clear(); unlayeredSheet.textContent = ''; pendingReview = false;
   };
   const preview = async (element: HTMLElement, message: any) => {
     restoreGesture();
@@ -307,13 +345,26 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     if (!intact(element)) throw new Error('The page changed after its last draft revision. Reload before editing.');
     const value = remember(element), beforeClass = element.getAttribute('class'), beforeText = readText(element);
     const previousRules = [...cssRules];
+    const previousUnlayeredRules = [...unlayeredCssRules];
     const property = propertyNames[message.property] || message.property;
-    if (message.kind !== 'text' && message.kind !== 'move' && (!properties.includes(property) || typeof message.utility !== 'string' || message.utility.includes(':') && !message.responsiveMedia)) throw new Error('This style scope is not available in the source canvas yet.');
+    const isStateVariantUtility = typeof message.utility === 'string' && /^(?:hover|focus|focus-visible|active|dark):/.test(message.utility);
+    if (message.kind !== 'text' && message.kind !== 'move' && (!properties.includes(property) || typeof message.utility !== 'string' || message.utility.includes(':') && !message.responsiveMedia && !isStateVariantUtility)) throw new Error('This style scope is not available in the source canvas yet.');
     if (message.responsiveMedia && (typeof message.responsiveMedia !== 'string' || !matchMedia(message.responsiveMedia).matches)) throw new Error('This breakpoint is outside the current preview width. Choose its matching width before editing.');
     const previousValue = message.kind !== 'text' && message.kind !== 'move' ? getComputedStyle(element)[property as any] : undefined;
     try {
-    if (message.replaceCss === true) cssRules.clear();
-    applyCss(message.css);
+    if (typeof message.fontUrl === 'string') {
+      ensureFontUrl(message.fontUrl);
+    }
+    syncDocumentFonts();
+    if (message.replaceCss === true) {
+      cssRules.clear(); sheet.textContent = '';
+      unlayeredCssRules.clear(); unlayeredSheet.textContent = '';
+    }
+    if (message.replaceCss === true && Array.isArray(message.patches)) {
+      for (const patch of message.patches) applyCss(patch?.css);
+    } else {
+      applyCss(message.css);
+    }
     if (message.kind === 'text') {
       if (typeof message.value !== 'string' || message.value.length > 2000) throw new Error('Only a static plain-text label can be edited in place.');
       writeText(element, message.value);
@@ -321,7 +372,19 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     } else {
       if (typeof message.value !== 'string' || message.value.length > 12000) throw new Error('A complete verified class list is required.');
       element.setAttribute('class', runtimeClasses(message.value, beforeClass));
-      if (message.kind !== 'move') {
+      if (message.kind === 'move') {
+        if (!positionMatches(element, message.x, message.y)) { if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass); throw new Error('This position could not be rendered by the project CSS.'); }
+        value.checks.add('translate'); value.checks.add('transform');
+      } else if (Array.isArray(message.utilities) && message.utilities.length > 0 && !isStateVariantUtility) {
+        for (const item of message.utilities) {
+          const uProp = propertyNames[item.property] || item.property;
+          if (!properties.includes(uProp) || typeof item.utility !== 'string') continue;
+          value.checks.add(uProp);
+          if (uProp === 'fontSize') value.checks.add('lineHeight');
+        }
+      } else if (new Set(['ringWidth', 'ringColor', 'lineClamp', 'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'gridTemplateRows']).has(message.property)) {
+        value.checks.add(property);
+      } else if (!isStateVariantUtility) {
         const probeSheet = document.createElement('style'); probeSheet.textContent = typeof message.probeCss === 'string' ? message.probeCss : ''; document.head.append(probeSheet);
         const probe = document.createElement('span'); probe.className = message.utility; probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none';
         if(property==='boxShadow')for(const name of ['--tw-ring-shadow','--tw-ring-offset-shadow','--tw-inset-ring-shadow']){const value=getComputedStyle(element).getPropertyValue(name);if(value)probe.style.setProperty(name,value);}
@@ -360,9 +423,6 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
           throw new Error(`Project CSS overrides this ${propertyLabel} utility, or the utility is unavailable. The source was not changed.`);
         }
         value.checks.add(property); if (property === 'fontSize') value.checks.add('lineHeight');
-      } else {
-        if (!positionMatches(element, message.x, message.y)) { if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass); throw new Error('This position could not be rendered by the project CSS.'); }
-        value.checks.add('translate'); value.checks.add('transform');
       }
     }
     value.afterClass = element.getAttribute('class'); value.afterStyle = element.getAttribute('style');
@@ -370,6 +430,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     return { beforeClass, beforeText };
     } catch (error) {
       cssRules.clear(); for (const rule of previousRules) cssRules.add(rule); sheet.textContent = previousRules.join('\n');
+      unlayeredCssRules.clear(); for (const rule of previousUnlayeredRules) unlayeredCssRules.add(rule); unlayeredSheet.textContent = previousUnlayeredRules.join('\n');
       if (beforeClass === null) element.removeAttribute('class'); else element.setAttribute('class', beforeClass);
       throw error;
     }
@@ -481,6 +542,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
     if (element.tagName === 'A' || element.closest('a') || element.tagName === 'BUTTON' || element.closest('button')) {
       event.preventDefault();
     }
+    if (selected === element) return;
     updateHoverOutline(null);
     if (!continuous && pendingReview) return;
     const loc = locator(element);
@@ -561,11 +623,23 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       return;
     }
   }, true);
-  window.addEventListener('message', async event => {
+  let messageQueue: Promise<void> = Promise.resolve();
+  window.addEventListener('message', event => {
     if (event.source !== window.parent || event.origin !== origin || event.data?.channel !== 'slightnudge' || event.data.session !== session || !['source-edit', 'bridge-ack'].includes(event.data.type)) return;
     clearInterval(readyRetry);
     if (event.data.type === 'bridge-ack') return;
     const message = event.data;
+    if (message.operation === 'gesture' || message.operation === 'cancel-gesture') {
+      // Gestures are synchronous direct-DOM updates; apply immediately without queuing behind async previews.
+      const replyNow = (success: boolean, reason = '', selection?: unknown) => send('edit-result', { requestId: message.requestId, success, reason, selection });
+      try {
+        if (message.operation === 'cancel-gesture') { restoreGesture(); geometry(); replyNow(true); return; }
+      } catch (error) {
+        replyNow(false, error instanceof Error ? error.message : 'Could not update gesture.');
+        return;
+      }
+    }
+    messageQueue = messageQueue.then(async () => {
     const reply = (success: boolean, reason = '', selection?: unknown) => send('edit-result', { requestId: message.requestId, success, reason, selection });
     try {
       if (message.operation === 'set-mode') { if (editing) finishText(true); inspectEnabled = message.edit !== false; destinationMode = inspectEnabled && message.destination === true; document.documentElement.toggleAttribute('data-slightnudge-destination', destinationMode); hoverSignature = ''; updateHoverOutline(null); if (!destinationMode) { cancelAnimationFrame(hoverFrame); hoverFrame = 0; send('destination-hover', { selection: null }); } (window as any).__slightnudge_inspect = inspectEnabled; if (!inspectEnabled) selected = null; reply(true); return; }
@@ -682,6 +756,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       }
       if (message.operation === 'cancel-gesture') { restoreGesture(); geometry(); reply(true); return; }
       if (message.operation === 'check' && continuous) {
+        restoreGesture();
         await waitForTargets((message.patches || []).map((patch: any) => patch.before));
         if ([...snapshots.keys()].some(element => !intact(element))) throw new Error('The source page changed after the draft.');
         if (!orderIntact()) throw new Error('The page structure changed after the draft.');
@@ -751,6 +826,7 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
       if (!continuous && !pendingReview) try { restore(); } catch {}
       catalog(); geometry(); reply(false, error instanceof Error ? error.message : 'The source page could not verify this operation.');
     }
+    }).catch(() => {});
   });
   let scheduled = false;
   const changed = () => { if (scheduled) return; scheduled = true; requestAnimationFrame(() => { scheduled = false; geometry(); }); };
@@ -772,10 +848,16 @@ function sourceCanvasRuntime(continuous: boolean, repositoryId = '', protocol = 
   window.addEventListener('scroll', onScrollBridge, { passive: true }); window.addEventListener('resize', () => { viewport(); catalog(); changed(); });
   const observer = new ResizeObserver(changed); observer.observe(root);
   let route = location.pathname + location.search;
-  const routes = new MutationObserver(() => { const next = location.pathname + location.search; if (next === route) return; route = next; selected = null; catalog(); send('source-route'); });
+  const routes = new MutationObserver(() => {
+    syncDocumentFonts();
+    const next = location.pathname + location.search;
+    if (next === route) return;
+    route = next; selected = null; catalog(); send('source-route');
+  });
   routes.observe(root, { childList: true, subtree: true });
   window.addEventListener('beforeunload', () => send('source-navigating'));
   const ready = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    syncDocumentFonts();
     if (canvas) setupCanvas?.(send);
     const announce = () => { send('bridge-ready', { protocol }); viewport(); catalog(); };
     announce();

@@ -651,7 +651,10 @@ export function capabilitiesFor(
     elementInfo.textEditable !== false &&
     archetype !== 'multi-selection' &&
     !isMedia;
-  const editTextDisabledReason = !canMutateElement
+  const canEditInlineTextContent =
+    (canEditStyles || (ownership === 'shared-instance' && !interactionLockReason)) &&
+    isBaseStateAndScope;
+  const editTextDisabledReason = !canMutateElement && ownership !== 'shared-instance'
     ? primaryRefusal
     : interactionLockReason
       ? interactionLockReason
@@ -799,7 +802,7 @@ export function capabilitiesFor(
       visible: nonMulti && !isIcon,
       instanceOnlyBanner: ownership === 'shared-instance',
       controls: {
-        editText: status(canEditText, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
+        editText: status(canEditText, canEditInlineTextContent, editTextDisabledReason),
         moveGrip: status(nonMulti && usesDrafts, dragEnabled, primaryRefusal || 'Drag is unavailable for this element.'),
         fontFamily: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
         fontSize: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
@@ -907,7 +910,7 @@ export function capabilitiesFor(
         borderColor: styleCtrl(nonMulti),
         borderRadius: styleCtrl(nonMulti),
         boxShadow: status(nonMulti, canEditStyles && !isInteractionState, constraintReason),
-        opacity: status(nonMulti, false, opacityUnsupportedReason),
+        opacity: styleCtrl(nonMulti),
         blur: styleCtrl(nonMulti),
         transitionDuration: styleCtrl(nonMulti),
         transitionTimingFunction: styleCtrl(nonMulti),

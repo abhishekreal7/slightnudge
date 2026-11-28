@@ -5,6 +5,19 @@ import { AppearanceControls } from './AppearanceControls';
 import { ConstraintControls } from './ConstraintControls';
 import { LeftToolDock, type LeftTool } from './LeftToolDock';
 import { RightToolDock, type DockTool } from './RightToolDock';
+import { TypographyPicker } from './TypographyPicker';
+import {
+  TYPOGRAPHY_FONT_OPTIONS,
+  TEXT_STYLE_PRESETS,
+  isValidFontFamilyUtility,
+  googleFontsStylesheetUrlForUtility,
+  formatFontFamilyLabel,
+  type TextStylePreset,
+} from '@/lib/slightnudge/typography-presets';
+import {
+  matchPropertyToken,
+  extractHexFromColorToken,
+} from '@/lib/slightnudge/surface-presets';
 
 
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
@@ -88,6 +101,8 @@ import {
   parseBorderRadius,
   RADIUS_SCALE_STEPS,
   findNearestRadiusStep,
+  exactRadiusStep,
+  replaceScopedUtilityToken,
   type SelectionVariant,
   type SelectionChromeStyle,
   type SelectionChromeGeometry,
@@ -96,6 +111,7 @@ import {
 import {
   findNearestFontSizeStep,
   calculateScrubbedFontSize,
+  exactFontSizeStep,
   type FontSizeStep,
 } from '@/components/slightnudge/text-size-scrubber';
 import {
@@ -456,15 +472,23 @@ function isRecoveryElement(value: unknown): value is ElementMeta {
 
 function sourceKey(selection: SourceSelection) { return selection.key || (selection.elementId ? `${selection.path}#${selection.elementId}` : `${selection.path}:${selection.line}:${selection.column}:${selection.tagName}`); }
 function elementFromSource(selection: SourceSelection): ElementMeta {
-  const c = selection.computed, tokens = selection.className.split(/\s+/).map(token => token.replace(/^!|!$/g, ''));
+  const c = selection.computed;
+  const baseTokens = selection.className
+    .split(/\s+/)
+    .map(token => token.replace(/^!|!$/g, ''))
+    .filter(token => Boolean(token) && !token.includes(':'));
+  const bgColorToken = baseTokens.find(token =>
+    /^bg-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)|transparent|white|black|current|inherit)$|^bg-\[(?:#|rgb|hsl|oklch)/i.test(token)
+  );
+  const padUnit = baseTokens.find(token => /^p-(\d+)$/.test(token))?.slice(2);
   return {
     ...defaultElements.hero, id: selection.elementId || '', name: selection.name || selection.textContent.trim().slice(0, 60) || selection.tagName,
     instance: selection.instance, tag: selection.tagName, filePath: selection.path, line: selection.line, column: selection.column, classes: selection.className, text: selection.textContent,
-    display: c.display || '', width: tokens.find(token => /^w-/.test(token)) || '', maxWidth: tokens.find(token => /^max-w-/.test(token)) || '', height: c.height || '',
-    fontWeight: c.fontWeight || '', typeface: c.fontFamily || '', textColor: c.color || '', bgFill: tokens.find(token => /^bg-/.test(token))?.slice(3) || c.backgroundColor || '',
-    paddingTop: c.paddingTop || '', paddingRight: c.paddingRight || '', paddingBottom: c.paddingBottom || '', paddingLeft: c.paddingLeft || '',
+    display: c.display || '', width: baseTokens.find(token => /^w-/.test(token)) || '', maxWidth: baseTokens.find(token => /^max-w-/.test(token)) || '', height: c.height || '',
+    fontWeight: c.fontWeight || '', typeface: c.fontFamily || '', textColor: c.color || '', bgFill: bgColorToken ? bgColorToken.slice(3) : c.backgroundColor || '',
+    paddingTop: padUnit || c.paddingTop || '', paddingRight: padUnit || c.paddingRight || '', paddingBottom: padUnit || c.paddingBottom || '', paddingLeft: padUnit || c.paddingLeft || '',
     marginTop: c.marginTop || '', marginRight: c.marginRight || '', marginBottom: c.marginBottom || '', marginLeft: c.marginLeft || '',
-    borderRadius: tokens.find(token => /^rounded(?:-|$)/.test(token)) || '',
+    borderRadius: baseTokens.find(token => /^rounded(?:-|$)/.test(token)) || '',
     previewStyle: { fontSize: c.fontSize, fontWeight: c.fontWeight, fontFamily: c.fontFamily, fontStyle: c.fontStyle, textAlign: c.textAlign as React.CSSProperties['textAlign'], lineHeight: c.lineHeight, letterSpacing: c.letterSpacing, color: c.color, backgroundColor: c.backgroundColor, borderRadius: c.borderRadius },
   };
 }
@@ -501,7 +525,7 @@ function isRecoveryView(value: unknown, record: StudioRecoveryRecord): value is 
 }
 
 const styleOptions = {
-  fontSize: ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl'],
+  fontSize: ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl', 'text-8xl', 'text-9xl'],
   fontWeight: ['font-thin', 'font-extralight', 'font-light', 'font-normal', 'font-medium', 'font-semibold', 'font-bold', 'font-extrabold', 'font-black'],
   fontFamily: ['font-sans', 'font-serif', 'font-mono'],
   lineHeight: ['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose'],
@@ -610,13 +634,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           el.removeAttribute('aria-label');
           if (el instanceof HTMLElement) {
             el.contentEditable = 'false';
-            try { el.blur(); } catch {}
+            try { el.blur(); } catch { }
           }
         });
         const sel = iframeDoc.defaultView?.getSelection();
         sel?.removeAllRanges();
       }
-    } catch {}
+    } catch { }
   }, []);
   const [definitionStyleKey, setDefinitionStyleKey] = useState<string | null>(null);
   useEffect(() => { setDefinitionStyleKey(null); }, [selectedLayer]);
@@ -645,14 +669,39 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const queuedNudgeRef = useRef<{ dir: 'up' | 'down' | 'left' | 'right'; step: number } | null>(null);
   const reviewNotice = repositoryId ? 'Apply or discard the current preview before making another change. Source has not been changed.' : 'Finishing the current edit…';
   const setSelectedLayer = (key: string | null) => {
-    if (moveGesture.current) { showToast('Release the Move handle or press Escape to cancel.'); return; }
-    if (resizeGesture.current) { showToast('Release the width handle or press Escape to cancel resizing.'); return; }
-    if (inlineSessionRef.current && inlineSessionRef.current !== key) {
-      queuedSelectionRef.current = key;
-      void sourceCanvas.current?.command('finish-text', sourceSelections.current[inlineSessionRef.current]).then(() => {
-        if (!operationRef.current && queuedSelectionRef.current !== undefined) { const next = queuedSelectionRef.current; queuedSelectionRef.current = undefined; setSelectedLayer(next); }
-      }).catch(() => { });
+    if (directDragRef.current) {
+      const kind = directDragRef.current.type;
+      showToast(
+        kind === 'move'
+          ? 'Release the Move handle or press Escape to cancel.'
+          : kind === 'resize'
+            ? 'Release the width handle or press Escape to cancel resizing.'
+            : 'Finish the current drag or press Escape to cancel.'
+      );
       return;
+    }
+    if (inlineSessionRef.current && inlineSessionRef.current !== key) {
+      const inlineKey = inlineSessionRef.current;
+      const inlineSelection = sourceSelections.current[inlineKey];
+      if (!sourceCanvas.current || !inlineSelection) {
+        inlineSessionRef.current = null;
+        setIsInlineEditing(false);
+      } else {
+        queuedSelectionRef.current = key;
+        void sourceCanvas.current.command('finish-text', inlineSelection).then(() => {
+          inlineSessionRef.current = null;
+          setIsInlineEditing(false);
+          if (!operationRef.current && queuedSelectionRef.current !== undefined) {
+            const next = queuedSelectionRef.current;
+            queuedSelectionRef.current = undefined;
+            setSelectedLayer(next);
+          }
+        }).catch(() => {
+          queuedSelectionRef.current = undefined;
+          showToast('Finish editing text before switching selection.');
+        });
+        return;
+      }
     }
     if (operationRef.current && usesDrafts) { queuedSelectionRef.current = key; return; }
     if (operationRef.current || blocksReview() || undoRecoveryRef.current) { showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice); return; }
@@ -679,8 +728,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     }
   };
   const inspectorActive = true;
+  const [showFontPicker, setShowFontPicker] = useState(false);
   useEffect(() => {
     setMoveOpen(false);
+    setShowFontPicker(false);
     pendingOverlayResetKeyRef.current = null;
     if (guideVRef.current) guideVRef.current.style.display = 'none';
     if (guideHRef.current) guideHRef.current.style.display = 'none';
@@ -783,6 +834,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const [showQuickActions, setShowQuickActions] = useState<boolean>(false);
   const formattingRef = useRef<HTMLDivElement>(null);
   const formattingMoreRef = useRef<HTMLButtonElement>(null);
+  const quickColorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (quickColorTimerRef.current) clearTimeout(quickColorTimerRef.current); }, []);
   useEffect(() => { setShowQuickActions(false); }, [selectedLayer, breakpoint, activeVariant]);
   useEffect(() => {
     if (!showQuickActions) return;
@@ -972,6 +1025,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     nextFontSizeStep?: FontSizeStep;
     isCentered?: boolean;
     resizeWidthProperty?: 'width' | 'maxWidth';
+    resizeHeightProperty?: 'height' | 'minHeight';
     latestPointer: { x: number; y: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey?: boolean };
     rafPending: boolean;
     moved: boolean;
@@ -998,7 +1052,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   // Dynamic DOM refs & element bounding dimensions
   const elementRefs = useRef<Record<string, HTMLElement | null>>({});
   const pendingOverlayResetKeyRef = useRef<string | null>(null);
-  const pendingDirectStyleRef = useRef<Record<string, { targetEl: HTMLElement | null; initialStyle: string | null }>>({});
+  const pendingDirectStyleRef = useRef<Record<string, { id: number; targetEl: HTMLElement | null; initialStyle: string | null }>>({});
+  const pendingDirectStyleIdRef = useRef(0);
+  const cancelledContentRef = useRef(false);
   const inFlightMoveRef = useRef<Record<string, Translation>>({});
   const [overlayResetTick, setOverlayResetTick] = useState(0);
   const resetOverlayNode = useCallback((key: string | null | undefined, bumpTick = true) => {
@@ -1009,6 +1065,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       node.style.height = '100%';
       node.style.transform = '';
       node.style.willChange = '';
+      if (node.dataset.basePadX) node.style.setProperty('--pad-x', `${node.dataset.basePadX}px`);
+      if (node.dataset.basePadY) node.style.setProperty('--pad-y', `${node.dataset.basePadY}px`);
     }
     const keyHandles = handleButtonRefs.current[key];
     if (keyHandles) {
@@ -1025,10 +1083,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     }
     if (bumpTick) setOverlayResetTick(tick => tick + 1);
   }, []);
-  const restorePendingDirectStyle = useCallback((key: string | null | undefined) => {
+  const restorePendingDirectStyle = useCallback((key: string | null | undefined, expectedId?: number) => {
     if (!key) return;
     const pending = pendingDirectStyleRef.current[key];
     if (!pending) return;
+    if (expectedId !== undefined && pending.id !== expectedId) return;
     delete pendingDirectStyleRef.current[key];
     if (pending.targetEl) {
       if (pending.initialStyle === null) pending.targetEl.removeAttribute('style');
@@ -1179,14 +1238,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     void replaySourceDraft(reviewRef.current);
   }, [sourceReady, recoveryBooting, recoveryChecking, operationBusy, isApplying]);
   useEffect(() => {
-    if (!usesDrafts || busy || isApplying || operationRef.current || inlineSessionRef.current || inlineCommittingRef.current || deferredInlineCommit.current || queuedSelectionRef.current === undefined) return;
+    if (!usesDrafts || busy || isApplying || draftReplaying || operationRef.current || draftReplayPromise.current || inlineSessionRef.current || inlineCommittingRef.current || deferredInlineCommit.current || queuedSelectionRef.current === undefined) return;
     const key = queuedSelectionRef.current; queuedSelectionRef.current = undefined;
     setSelectedLayerState(key);
     if (key && sourceSelections.current[key]) {
       sourceSelection.current = sourceSelections.current[key];
       void sourceCanvas.current?.command('select', sourceSelections.current[key]).catch(() => setSelectedLayerState(null));
+    } else if (key === null) {
+      sourceSelection.current = null;
+      void sourceCanvas.current?.command('select', null).catch(() => { });
     }
-  }, [busy, isApplying, repositoryId]);
+  }, [busy, isApplying, draftReplaying, repositoryId]);
 
   useLayoutEffect(() => {
     if (!selectedLayer || liveMove || isResizing || isDraggingMove) {
@@ -1425,7 +1487,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const canvas = document.querySelector('main[data-editor-canvas]');
     if (canvas) canvas.addEventListener('scroll', schedule, { passive: true });
 
-    const iframeEl = document.querySelector('iframe');
+    const iframeEl = sourceCanvas.current?.getFrame?.() || document.querySelector('iframe');
     try {
       iframeWin = iframeEl?.contentWindow || null;
       if (iframeWin) iframeWin.addEventListener('scroll', schedule, { passive: true });
@@ -1441,7 +1503,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         try { iframeWin.removeEventListener('scroll', schedule); } catch { }
       }
     };
-  }, [selectedLayer, repositoryId, elements, breakpoint, showQuickActions, liveMove, isResizing, isDraggingMove, childOrder, elementDimensions, sourceLayers, sourceSelection.current?.rect?.left, sourceSelection.current?.rect?.top, windowMode, windowPanel, windowDock.position, definitionStyleKey]);
+  }, [selectedLayer, sourceReady, repositoryId, elements, breakpoint, showQuickActions, liveMove, isResizing, isDraggingMove, childOrder, elementDimensions, sourceLayers, sourceSelection.current?.rect?.left, sourceSelection.current?.rect?.top, windowMode, windowPanel, windowDock.position, definitionStyleKey]);
 
   const resolveStageScale = (layerKey?: string): number => {
     const iframeEl = sourceCanvas.current?.getFrame?.();
@@ -1555,13 +1617,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       // Check same-origin iframe target element
       const iframeDoc = sourceCanvas.current?.getDocument?.();
       const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+      const initialTargetStyle =
+        pendingDirectStyleRef.current[layerKey]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
       if (targetEl) {
         targetEl.style.setProperty('transition', 'none', 'important');
         targetEl.style.willChange = 'translate, transform';
       }
       sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-      const initialTargetStyle =
-        pendingDirectStyleRef.current[layerKey]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
 
       const siblings = collectSiblingSnapRects(layerKey);
       const snapSession = createDirectSnapSession(siblings);
@@ -1603,7 +1665,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           const parentLayer = sourceLayers.find(layer => layer.key === actualSelection.parentKey);
           const parentDisplay = actualSelection.computed.parentDisplay || parentLayer?.computed?.display || '';
           const isGrid = parentDisplay === 'grid' || parentDisplay === 'inline-grid';
-          const isFlexRow = parentDisplay === 'flex' && (parentLayer?.computed?.flexDirection === 'row' || !parentLayer?.computed?.flexDirection);
+          const flexDirection = parentLayer?.computed?.flexDirection;
+          const isFlexRow = (parentDisplay === 'flex' || parentDisplay === 'inline-flex') && (flexDirection === 'row' || flexDirection === 'row-reverse' || !flexDirection);
           reorderContext = {
             isOutOfFlow: false,
             isFlexRow,
@@ -1673,6 +1736,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     // Check same-origin iframe target element
     const iframeDoc = sourceCanvas.current?.getDocument?.();
     const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const initialTargetStyle =
+      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
     const node = elementRefs.current[key];
     if (node) {
       node.style.setProperty('transition', 'none', 'important');
@@ -1682,8 +1747,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'width, max-width, height';
     }
-    const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
 
     const siblings = collectSiblingSnapRects(key);
     const snapSession = createDirectSnapSession(siblings);
@@ -1778,12 +1841,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         (typeof targetEl?.className === 'string' && /\b(mx-auto|m-auto)\b/.test(targetEl.className)) ||
         (targetEl && targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl).marginLeft === 'auto')
       ),
-      widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || capabilitiesFor({ tag: renderedElement.tag || actualSelection?.tagName || 'div', computed: actualSelection?.computed }).archetype === 'text'),
-      lockedAspect: aspectLockOverrides.current[key] ?? /^(img|video|svg|canvas)$/i.test(renderedElement.tag || actualSelection?.tagName || ''),
+      widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || capabilitiesFor({ tag: renderedElement.tag || actualSelection?.tagName || 'div', classes: renderedElement.classes || actualSelection?.className || '', computed: actualSelection?.computed }).archetype === 'text'),
+      lockedAspect: aspectLockOverrides.current[key] ?? (/^(img|video|svg|canvas|picture)$/i.test(renderedElement.tag || actualSelection?.tagName || '') || /\baspect-(?:square|video|\[[^\]]+\])\b/.test(renderedElement.classes || actualSelection?.className || '')),
       resizeWidthProperty: resolveHorizontalResizeMutation(
         renderedElement.classes || actualSelection?.className || '',
         currentW
       ).property,
+      resizeHeightProperty: (
+        /^(img|video|svg|canvas|picture)$/i.test(renderedElement.tag || actualSelection?.tagName || 'div') ||
+        /(?:^|\s)h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])(?=$|\s)/.test(renderedElement.classes || actualSelection?.className || '')
+      ) ? 'height' : 'minHeight',
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -1810,23 +1877,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const actualSelection = sourceSelections.current[key] || sourceSelection.current;
 
     const zoom = resolveStageScale(key);
-    const currentW = elementRefs.current[key]?.offsetWidth || actualSelection?.rect?.width || 200;
-    const currentH = elementRefs.current[key]?.offsetHeight || actualSelection?.rect?.height || 100;
-    const startLeft = actualSelection?.rect?.left || 0;
-    const startTop = actualSelection?.rect?.top || 0;
-
     const iframeDoc = sourceCanvas.current?.getDocument?.();
     const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const initialTargetStyle =
+      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
     if (targetEl) {
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'border-radius';
     }
-
-    const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
-    const parsedRadii = parseBorderRadius(renderedElement.borderRadius || actualSelection?.computed?.borderRadius, currentW, currentH);
-    const initialR = Math.max(parsedRadii.tl, parsedRadii.tr, parsedRadii.br, parsedRadii.bl);
-    const maxRadius = Math.min(currentW, currentH) / 2;
 
     const { artboardToMain, elementToScreen, elementToArtboard } = captureGestureMatrices(
       key,
@@ -1835,6 +1893,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       actualSelection?.transformChain
     );
     const isNonTrivialTransform = isAffineNonTrivial(elementToArtboard);
+    const currentW = (isNonTrivialTransform && targetEl?.offsetWidth) || elementRefs.current[key]?.offsetWidth || actualSelection?.rect?.width || 200;
+    const currentH = (isNonTrivialTransform && targetEl?.offsetHeight) || elementRefs.current[key]?.offsetHeight || actualSelection?.rect?.height || 100;
+    const startLeft = actualSelection?.rect?.left || 0;
+    const startTop = actualSelection?.rect?.top || 0;
+
+    const parsedRadii = parseBorderRadius(renderedElement.borderRadius || actualSelection?.computed?.borderRadius, currentW, currentH);
+    const initialR = Math.max(parsedRadii.tl, parsedRadii.tr, parsedRadii.br, parsedRadii.bl);
+    const maxRadius = Math.min(currentW, currentH) / 2;
+
     const wrapperLeft = actualSelection?.rect?.left || 0;
     const wrapperTop = actualSelection?.rect?.top || 0;
 
@@ -1864,8 +1931,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       baseTranslation: { x: 0, y: 0 },
       zoom,
       siblings: [],
-      artboardToMain: IDENTITY_MATRIX,
-      elementToScreen: IDENTITY_MATRIX,
+      artboardToMain,
+      elementToScreen,
       elementToArtboard,
       wrapperLeft,
       wrapperTop,
@@ -1875,7 +1942,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       outlineOnly: outlineDrag,
       initialRadius: initialR,
       maxRadius,
-      nextRadiusStep: findNearestRadiusStep(initialR, maxRadius),
+      nextRadiusStep: exactRadiusStep(initialR, maxRadius),
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -1893,6 +1960,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const startFontSizeScrub = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     if (blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
 
     const key = selectedLayer || 'text';
     const renderedElement = elements[key] || activeElement;
@@ -1900,14 +1969,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const zoom = resolveStageScale(key);
     const iframeDoc = sourceCanvas.current?.getDocument?.();
     const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const initialTargetStyle =
+      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
     if (targetEl) {
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'font-size';
     }
-    const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
     const computedFont = targetEl ? getComputedStyle(targetEl).fontSize : (actualSelection?.computed?.fontSize || '16px');
-    const initialStep = findNearestFontSizeStep(renderedElement.classes || computedFont);
+    const parsedComputedPx = Math.round(parseFloat(computedFont));
+    const initialStep = Number.isFinite(parsedComputedPx) && parsedComputedPx > 0
+      ? exactFontSizeStep(parsedComputedPx)
+      : findNearestFontSizeStep(computedFont || renderedElement.classes);
 
     const { artboardToMain, elementToScreen, elementToArtboard } = captureGestureMatrices(
       key,
@@ -1925,6 +1997,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch { }
 
+    if (eventShieldRef.current) {
+      eventShieldRef.current.style.display = 'block';
+      eventShieldRef.current.style.cursor = 'ns-resize';
+    }
     if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
 
     directDragRef.current = {
@@ -1972,9 +2048,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (e.repeat || directDragRef.current || blocksReview() || !selectedLayer) return;
 
     const key = selectedLayer;
-    const currentToken = elements[key]?.borderRadius || 'rounded-none';
+    const scope = activeBreakpoint || activeVariant || '';
+    const actualSel = sourceSelections.current[key] || sourceSelection.current;
+    const currentEl = elements[key] || activeElement;
+    const currentToken = currentEl?.borderRadius || 'rounded-none';
     const currentIndex = RADIUS_SCALE_STEPS.findIndex(s => s.token === currentToken);
-    const idx = currentIndex >= 0 ? currentIndex : 0;
+    let idx = currentIndex;
+    if (idx < 0) {
+      const w = elementRefs.current[key]?.offsetWidth || actualSel?.rect?.width || 100;
+      const h = elementRefs.current[key]?.offsetHeight || actualSel?.rect?.height || 100;
+      const parsed = parseBorderRadius(currentToken || actualSel?.computed?.borderRadius, w, h);
+      const px = Math.max(parsed.tl, parsed.tr, parsed.br, parsed.bl);
+      const nearest = findNearestRadiusStep(px, Math.min(w, h) / 2);
+      idx = Math.max(0, RADIUS_SCALE_STEPS.findIndex(s => s.token === nearest.token));
+    }
 
     let nextIdx = idx;
     if (e.key === 'Home') nextIdx = 0;
@@ -1986,17 +2073,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     }
 
     const nextStep = RADIUS_SCALE_STEPS[nextIdx];
-    const prevRadius = elements[key]?.borderRadius || 'rounded-none';
-    const targetElem = elements[key] || activeElement;
+    const targetElem = currentEl;
+    const prevSnapshot = targetElem ? { ...targetElem } : null;
 
     // Optimistically update elements state
     setElements(prev => {
       const el = prev[key];
       if (!el) return prev;
-      let newClasses = el.classes.replace(/\brounded(-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full)?\b/, '').replace(/\s+/g, ' ').trim();
-      if (nextStep.token && nextStep.token !== 'rounded-none') {
-        newClasses = `${newClasses} ${nextStep.token}`.trim();
-      }
+      const newClasses = replaceScopedUtilityToken(
+        el.classes,
+        scope,
+        token => /^rounded(?:-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full|-\[[^\]]+\])?$/.test(token),
+        nextStep.token && nextStep.token !== 'rounded-none' ? nextStep.token : null
+      );
       return {
         ...prev,
         [key]: {
@@ -2010,27 +2099,33 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     void enqueueFileOperation(
       targetElem.filePath,
       async () => {
-        return triggerBackendPreview(
-          'style',
-          {
-            property: 'borderRadius',
-            value: nextStep.token,
-            breakpoint: activeBreakpoint || activeVariant || '',
-          },
-          key,
-          undefined,
-          true
+        const ok = Boolean(
+          await triggerBackendPreview(
+            'style',
+            {
+              property: 'borderRadius',
+              value: nextStep.token,
+              breakpoint: scope,
+            },
+            key,
+            undefined,
+            true
+          )
         );
+        if (!ok) {
+          throw new Error('Could not save keyboard radius.');
+        }
+        return true;
       },
       {
         onRollback: () => {
-          setElements(prev =>
-            prev[key] ? { ...prev, [key]: { ...prev[key], borderRadius: prevRadius } } : prev
-          );
+          if (prevSnapshot) {
+            setElements(prev => (prev[key] ? { ...prev, [key]: prevSnapshot } : prev));
+          }
           showToast('Could not save keyboard radius.');
         },
       }
-    );
+    ).catch(() => { });
   };
 
   // Backend Integration: Trigger Preview on Style/Text/Nudge/Reorder
@@ -2040,6 +2135,36 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   latestActiveElementRef.current = activeElement;
   const latestScopeRef = useRef({ breakpoint: activeBreakpoint, variant: activeVariant });
   latestScopeRef.current = { breakpoint: activeBreakpoint, variant: activeVariant };
+  const resolveEffectiveStyleScope = useCallback((classes: string, property: string, explicitScope: string) => {
+    if (explicitScope) return explicitScope;
+    if (!usesDrafts || !responsiveScopes.length) return '';
+    const effectiveWidth = (actualViewportWidth > 0 ? actualViewportWidth : null) ?? viewportWidth ?? 1440;
+    const matchers: Record<string, RegExp> = {
+      fontSize: /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\]|\[length:[^\]]+\])$/,
+      width: /^w-(?:\d+(?:\.\d+)?|px|full|screen|svw|dvw|lvw|min|max|fit|auto|1\/2|1\/3|2\/3|1\/4|3\/4|\[[^\]]+\])$/,
+      maxWidth: /^max-w-(?:none|xs|sm|md|lg|xl|[2-7]xl|full|min|max|fit|prose|screen-(?:sm|md|lg|xl|2xl)|\[[^\]]+\])$/,
+      height: /^h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/,
+      minHeight: /^min-h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/,
+      borderRadius: /^rounded(?:-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full|-\[[^\]]+\])?$/,
+      padding: /^p-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/,
+    };
+    const matcher = matchers[property];
+    if (!matcher) return '';
+    const tokens = classes.split(/\s+/).map(t => t.replace(/^!|!$/g, '')).filter(Boolean);
+    const matchingScopes = responsiveScopes
+      .filter(s => effectiveWidth >= s.minWidth)
+      .sort((a, b) => a.minWidth - b.minWidth);
+    let winning = '';
+    for (const s of matchingScopes) {
+      const prefix = `${s.name}:`;
+      if (tokens.some(t => t.startsWith(prefix) && !t.slice(prefix.length).includes(':') && matcher.test(t.slice(prefix.length)))) {
+        winning = s.name;
+      }
+    }
+    return winning;
+  }, [usesDrafts, responsiveScopes, actualViewportWidth, viewportWidth]);
+  const resolveEffectiveStyleScopeRef = useRef(resolveEffectiveStyleScope);
+  resolveEffectiveStyleScopeRef.current = resolveEffectiveStyleScope;
   const triggerBackendPreview = useCallback(
     async (
       kind: 'style' | 'text' | 'nudge' | 'reorder' | 'reparent' | 'move' | 'image' | 'action' | 'icon' | 'component' | 'duplicate' | 'delete' | 'wrap',
@@ -2097,7 +2222,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           showToast('Text, spacing, and structural edits use the Default state. Select Default first.');
           return;
         }
-        const importedScopeSupported = !state || usesDrafts && responsiveScopes.some(scope => scope.name === state);
+        const importedScopeSupported = !state || (usesDrafts && (
+          responsiveScopes.some(scope => scope.name === state) ||
+          ['hover', 'focus', 'focus-visible', 'active', 'dark'].includes(state)
+        ));
         if (repositoryId && (!importedScopeSupported || kind === 'nudge' || kind === 'move' && !usesDrafts)) {
           showToast('This live-page operation is not yet visually verified. Nothing was changed.');
           return;
@@ -2167,6 +2295,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               kind, property: kind === 'nudge' ? (payload.direction === 'left' || payload.direction === 'right' ? 'marginLeft' : 'marginTop') : payload.property,
               utility: kind === 'nudge' || kind === 'style' ? result.newValue || payload.value : payload.value,
               value: kind === 'text' ? payload.value : result.newClassName,
+              fontUrl: payload.fontUrl || (kind === 'style' && payload.property === 'fontFamily' ? googleFontsStylesheetUrlForUtility(payload.value) || undefined : undefined),
+              utilities: payload.utilities,
               x: payload.x, y: payload.y, css: usesDrafts && result.renderPatches ? composedPatches.map(patch => patch.css || '').join('\n') : result.css,
               probeCss: result.css,
               replaceCss: usesDrafts && Boolean(result.renderPatches),
@@ -2178,7 +2308,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 setSelectedLayer(null);
               }
               showToast(result.message || (kind === 'duplicate' ? 'Element duplicated.' : kind === 'delete' ? 'Element deleted.' : 'Element wrapped in container.'));
-              try { await sourceCanvas.current.reload(); } catch {}
+              try { await sourceCanvas.current.reload(); } catch { }
             }
             if (usesDrafts && result.renderPatches) {
               const checked = await sourceCanvas.current.command('check', actualSelection, { patches: composedPatches });
@@ -2265,6 +2395,106 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (guideHRef.current) guideHRef.current.style.display = 'none';
     };
 
+    const syncAxisAlignedOutline = (
+      gesture: NonNullable<typeof directDragRef.current>,
+      width: number,
+      height: number,
+      fontSizePxOverride?: number
+    ) => {
+      const overlayNode = elementRefs.current[gesture.key];
+      const haloEl = outlineHaloRef.current[gesture.key];
+      const accentEl = outlineAccentRef.current[gesture.key];
+      if (haloEl && accentEl) {
+        haloEl.style.transition = 'none';
+        accentEl.style.transition = 'none';
+      }
+      const renderedElem = latestElementsRef.current[gesture.key] || latestActiveElementRef.current;
+      const radii = parseBorderRadius(renderedElem.borderRadius, width, height);
+      const fontSizePx =
+        fontSizePxOverride ??
+        (parseFloat(gesture.targetEl ? getComputedStyle(gesture.targetEl).fontSize : (sourceSelections.current[gesture.key]?.computed?.fontSize || '16')) || 16);
+      const isTextDrag = previousVariantRef.current[gesture.key] === 'text' || gesture.widthOnlyHeight || gesture.type === 'fontSize';
+      const padDragX = isTextDrag ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
+      const padDragY = isTextDrag ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
+      if (overlayNode) {
+        overlayNode.style.setProperty('--pad-x', `${padDragX}px`);
+        overlayNode.style.setProperty('--pad-y', `${padDragY}px`);
+      }
+      if (haloEl && accentEl) {
+        const d = buildRoundedRectPath(-padDragX, -padDragY, width + padDragX * 2, height + padDragY * 2, {
+          tl: radii.tl + (radii.tl > 0 ? 2 : 0),
+          tr: radii.tr + (radii.tr > 0 ? 2 : 0),
+          br: radii.br + (radii.br > 0 ? 2 : 0),
+          bl: radii.bl + (radii.bl > 0 ? 2 : 0),
+        });
+        haloEl.setAttribute('d', d);
+        accentEl.setAttribute('d', d);
+      }
+      const arcMap = cornerArcRefs.current[gesture.key];
+      if (arcMap) {
+        const maxR = Math.min(width, height) / 2;
+        const clampedRadii = {
+          tl: Math.min(radii.tl, maxR),
+          tr: Math.min(radii.tr, maxR),
+          br: Math.min(radii.br, maxR),
+          bl: Math.min(radii.bl, maxR),
+        };
+        const corners: readonly ('nw' | 'ne' | 'se' | 'sw')[] = ['nw', 'ne', 'se', 'sw'];
+        for (const corner of corners) {
+          const pair = arcMap[corner];
+          if (!pair || (!pair.halo && !pair.accent)) continue;
+          const arc = gesture.isCircleVariant
+            ? buildCircleArcPath(corner, width, gesture.zoom)
+            : buildCornerArcPath(corner, width, height, clampedRadii, gesture.zoom);
+          if (pair.halo) {
+            pair.halo.style.transition = 'none';
+            pair.halo.setAttribute('d', arc.path);
+          }
+          if (pair.accent) {
+            pair.accent.style.transition = 'none';
+            pair.accent.setAttribute('d', arc.path);
+          }
+          const btn = handleButtonRefs.current[gesture.key]?.[corner];
+          if (btn) {
+            btn.style.left = `${arc.center.x}px`;
+            btn.style.top = `${arc.center.y}px`;
+          }
+        }
+      }
+    };
+
+    const commitMeasuredSelectionRect = (
+      gesture: NonNullable<typeof directDragRef.current>,
+      fontSizeCssOverride?: string
+    ) => {
+      if (!gesture.targetEl) return;
+      const elBox = gesture.targetEl.getBoundingClientRect();
+      if (!elBox || elBox.width <= 0 || elBox.height <= 0) return;
+      const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+      const updatedRect = {
+        left: elBox.left + offsetLeft,
+        top: elBox.top + offsetTop,
+        width: elBox.width,
+        height: elBox.height,
+      };
+      sourceCanvas.current?.updateSelectionRect?.(updatedRect, fontSizeCssOverride);
+      const existing = sourceSelections.current[gesture.key];
+      if (existing) {
+        sourceSelections.current[gesture.key] = {
+          ...existing,
+          rect: updatedRect,
+          computed: fontSizeCssOverride ? { ...existing.computed, fontSize: fontSizeCssOverride } : existing.computed,
+        };
+      }
+      if (sourceSelection.current && sourceKey(sourceSelection.current) === gesture.key) {
+        sourceSelection.current = {
+          ...sourceSelection.current,
+          rect: updatedRect,
+          computed: fontSizeCssOverride ? { ...sourceSelection.current.computed, fontSize: fontSizeCssOverride } : sourceSelection.current.computed,
+        };
+      }
+    };
+
     const onTick = () => {
       const gesture = directDragRef.current;
       if (!gesture) return;
@@ -2280,7 +2510,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
 
         let maxAvailableWidth = Infinity;
-        let minAvailableWidth = gesture.widthOnlyHeight ? 280 : 40;
+        let minAvailableWidth = gesture.widthOnlyHeight ? Math.min(280, Math.max(40, gesture.startWidth)) : 40;
         const parentEl = gesture.targetEl?.parentElement;
         if (parentEl) {
           const pStyle = parentEl.ownerDocument?.defaultView?.getComputedStyle(parentEl);
@@ -2337,7 +2567,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             zoom: gesture.zoom,
             disabled: p.ctrlKey || Boolean(gesture.isNonTrivialTransform),
             fromCenter,
-            aspectRatio: effectiveShift,
+            aspectRatio: gesture.widthOnlyHeight ? false : effectiveShift,
             minWidth: minAvailableWidth,
             maxWidth: maxAvailableWidth,
             minHeight: 1,
@@ -2354,50 +2584,56 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         // Apply continuous dimensions to target element immediately so layout/text reflows smoothly in the iframe at 60fps
         if (gesture.targetEl && !gesture.outlineOnly) {
           const widthStyleProp = gesture.resizeWidthProperty === 'width' ? 'width' : 'maxWidth';
-          if (gesture.widthOnlyHeight) {
+          const heightStyleProp = gesture.resizeHeightProperty || 'minHeight';
+          const applyBoth = !gesture.widthOnlyHeight && (effectiveShift || !['e', 'w', 'n', 's'].includes(gesture.handle));
+          if (applyBoth) {
+            gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
+            gesture.targetEl.style[heightStyleProp] = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
+          } else if (gesture.widthOnlyHeight || gesture.handle === 'e' || gesture.handle === 'w') {
             gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
           } else {
-            if (gesture.handle === 'e' || gesture.handle === 'w') {
-              gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
-            } else if (gesture.handle === 'n' || gesture.handle === 's') {
-              gesture.targetEl.style.height = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
-            } else {
-              gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
-              gesture.targetEl.style.height = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
-            }
+            gesture.targetEl.style[heightStyleProp] = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
           }
-          // Always measure actual rendered geometry so selection box NEVER decouples or extends beyond element!
-          const elBox = gesture.targetEl.getBoundingClientRect();
-          if (elBox && elBox.width > 0 && elBox.height > 0) {
-            const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
-            const liveLeft = elBox.left + offsetLeft;
-            const liveTop = elBox.top + offsetTop;
-            const liveW = elBox.width;
-            const liveH = elBox.height;
+          // Always measure actual rendered geometry so axis-aligned selection box never decouples from element!
+          if (!gesture.isNonTrivialTransform) {
+            const elBox = gesture.targetEl.getBoundingClientRect();
+            if (elBox && elBox.width > 0 && elBox.height > 0) {
+              const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+              const liveLeft = elBox.left + offsetLeft;
+              const liveTop = elBox.top + offsetTop;
+              const liveW = elBox.width;
+              const liveH = elBox.height;
+              gesture.nextWidth = liveW;
+              gesture.nextHeight = liveH;
+              gesture.nextTop = liveTop;
+              gesture.nextLeft = liveLeft;
+              res = {
+                left: liveLeft,
+                top: liveTop,
+                width: liveW,
+                height: liveH,
+                right: liveLeft + liveW,
+                bottom: liveTop + liveH,
+              };
+              sourceCanvas.current?.updateSelectionRectDirect?.({
+                left: liveLeft,
+                top: liveTop,
+                width: liveW,
+                height: liveH,
+              });
+            } else {
+              const liveH = gesture.targetEl.offsetHeight;
+              if (liveH && liveH > 0) {
+                gesture.nextHeight = liveH;
+                res = { ...res, height: liveH };
+              }
+            }
+          } else {
+            const liveW = gesture.targetEl.offsetWidth || gesture.nextWidth;
+            const liveH = gesture.widthOnlyHeight ? (gesture.targetEl.offsetHeight || gesture.nextHeight) : gesture.nextHeight;
             gesture.nextWidth = liveW;
             gesture.nextHeight = liveH;
-            gesture.nextTop = liveTop;
-            gesture.nextLeft = liveLeft;
-            res = {
-              left: liveLeft,
-              top: liveTop,
-              width: liveW,
-              height: liveH,
-              right: liveLeft + liveW,
-              bottom: liveTop + liveH,
-            };
-            sourceCanvas.current?.updateSelectionRectDirect?.({
-              left: liveLeft,
-              top: liveTop,
-              width: liveW,
-              height: liveH,
-            });
-          } else {
-            const liveH = gesture.targetEl.offsetHeight;
-            if (liveH && liveH > 0) {
-              gesture.nextHeight = liveH;
-              res = { ...res, height: liveH };
-            }
+            res = { ...res, width: liveW, height: liveH, right: res.left + liveW, bottom: res.top + liveH };
           }
         } else if (sourceCanvas.current && gesture.moved && !gesture.outlineOnly) {
           const selection = sourceSelections.current[gesture.key];
@@ -2472,57 +2708,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           }
 
           // Direct SVG outline & corner arc update
-          const renderedElem = latestElementsRef.current[gesture.key] || latestActiveElementRef.current;
-          const radii = parseBorderRadius(renderedElem.borderRadius, gesture.nextWidth, gesture.nextHeight);
-          const fontSizePx = parseFloat(gesture.targetEl ? getComputedStyle(gesture.targetEl).fontSize : (sourceSelections.current[gesture.key]?.computed?.fontSize || '16')) || 16;
-          const isTextDrag = previousVariantRef.current[gesture.key] === 'text' || gesture.widthOnlyHeight;
-          const padDragX = isTextDrag ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
-          const padDragY = isTextDrag ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
-          if (overlayNode) {
-            overlayNode.style.setProperty('--pad-x', `${padDragX}px`);
-            overlayNode.style.setProperty('--pad-y', `${padDragY}px`);
-          }
-          if (haloEl && accentEl) {
-            const d = buildRoundedRectPath(-padDragX, -padDragY, gesture.nextWidth + padDragX * 2, gesture.nextHeight + padDragY * 2, {
-              tl: radii.tl + (radii.tl > 0 ? 2 : 0),
-              tr: radii.tr + (radii.tr > 0 ? 2 : 0),
-              br: radii.br + (radii.br > 0 ? 2 : 0),
-              bl: radii.bl + (radii.bl > 0 ? 2 : 0),
-            });
-            haloEl.setAttribute('d', d);
-            accentEl.setAttribute('d', d);
-          }
-          const arcMap = cornerArcRefs.current[gesture.key];
-          if (arcMap) {
-            const maxR = Math.min(gesture.nextWidth, gesture.nextHeight) / 2;
-            const clampedRadii = {
-              tl: Math.min(radii.tl, maxR),
-              tr: Math.min(radii.tr, maxR),
-              br: Math.min(radii.br, maxR),
-              bl: Math.min(radii.bl, maxR),
-            };
-            const corners: readonly ('nw' | 'ne' | 'se' | 'sw')[] = ['nw', 'ne', 'se', 'sw'];
-            for (const corner of corners) {
-              const pair = arcMap[corner];
-              if (!pair || (!pair.halo && !pair.accent)) continue;
-              const arc = gesture.isCircleVariant
-                ? buildCircleArcPath(corner, gesture.nextWidth, gesture.zoom)
-                : buildCornerArcPath(corner, gesture.nextWidth, gesture.nextHeight, clampedRadii, gesture.zoom);
-              if (pair.halo) {
-                pair.halo.style.transition = 'none';
-                pair.halo.setAttribute('d', arc.path);
-              }
-              if (pair.accent) {
-                pair.accent.style.transition = 'none';
-                pair.accent.setAttribute('d', arc.path);
-              }
-              const btn = handleButtonRefs.current[gesture.key]?.[corner];
-              if (btn) {
-                btn.style.left = `${arc.center.x}px`;
-                btn.style.top = `${arc.center.y}px`;
-              }
-            }
-          }
+          syncAxisAlignedOutline(gesture, gesture.nextWidth, gesture.nextHeight);
         }
 
         // 3. Smart 1px guides transformed into <main> coordinate space (keep hidden for width-only CTA drags)
@@ -2575,8 +2761,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (snap.snappedY) nextY += snap.dy;
 
         const roundedPos = roundMoveTranslation(nextX, nextY, snap.snappedX && !p.ctrlKey, snap.snappedY && !p.ctrlKey);
-        const snappedX = roundedPos.x;
-        const snappedY = roundedPos.y;
+        const snappedX = Math.max(-2048, Math.min(2048, roundedPos.x));
+        const snappedY = Math.max(-2048, Math.min(2048, roundedPos.y));
         gesture.nextTranslation = { x: snappedX, y: snappedY };
 
         const dx = snappedX - gesture.baseTranslation.x;
@@ -2585,10 +2771,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (gesture.targetEl && !gesture.outlineOnly) {
           gesture.targetEl.style.translate = `${snappedX}px ${snappedY}px`;
         }
+        const artboardDelta = (() => {
+          if (!gesture.isNonTrivialTransform || !gesture.elementToArtboard) return { x: dx, y: dy };
+          const originPt = transformPoint(gesture.elementToArtboard, { x: 0, y: 0 });
+          const movedPt = transformPoint(gesture.elementToArtboard, { x: dx, y: dy });
+          return { x: movedPt.x - originPt.x, y: movedPt.y - originPt.y };
+        })();
         if (sourceCanvas.current?.updateSelectionTransform) {
-          sourceCanvas.current.updateSelectionTransform(dx, dy);
+          sourceCanvas.current.updateSelectionTransform(artboardDelta.x, artboardDelta.y);
         } else if (overlayNode) {
-          overlayNode.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          overlayNode.style.transform = `translate3d(${artboardDelta.x}px, ${artboardDelta.y}px, 0)`;
         }
         if (!gesture.targetEl && sourceCanvas.current && gesture.moved && !gesture.outlineOnly) {
           const selection = sourceSelections.current[gesture.key];
@@ -2742,13 +2934,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
 
         const localDelta =
-          screenDeltaToElementLocalDelta({ x: deltaScreenX, y: deltaScreenY }, canvasToScreenMatrix({ originX: 0, originY: 0, panX: 0, panY: 0, zoom: gesture.zoom })) ?? {
+          screenDeltaToElementLocalDelta({ x: deltaScreenX, y: deltaScreenY }, gesture.elementToScreen) ?? {
             x: deltaScreenX / gesture.zoom,
             y: deltaScreenY / gesture.zoom,
           };
         const deltaR = (localDelta.x + localDelta.y) / 2;
         const rawRadius = Math.max(0, Math.min(gesture.maxRadius || 50, (gesture.initialRadius || 0) + deltaR));
-        const snapped = findNearestRadiusStep(rawRadius, gesture.maxRadius || 50);
+        const snapped = exactRadiusStep(rawRadius, gesture.maxRadius || 50);
         gesture.nextRadiusStep = snapped;
 
         const targetRadiusPx = snapped.token === 'rounded-full' ? (gesture.maxRadius || 50) : snapped.px;
@@ -2759,9 +2951,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         const haloEl = outlineHaloRef.current[gesture.key];
         const accentEl = outlineAccentRef.current[gesture.key];
-        if (haloEl && accentEl) {
+        if (haloEl && accentEl && !gesture.isNonTrivialTransform) {
+          const padX = Number(overlayNode?.getAttribute('data-base-pad-x') || 0);
+          const padY = Number(overlayNode?.getAttribute('data-base-pad-y') || 0);
           const r = targetRadiusPx;
-          const d = buildRoundedRectPath(-2, -2, gesture.startWidth + 4, gesture.startHeight + 4, {
+          const d = buildRoundedRectPath(-2 - padX, -2 - padY, gesture.startWidth + padX * 2 + 4, gesture.startHeight + padY * 2 + 4, {
             tl: r + (r > 0 ? 2 : 0),
             tr: r + (r > 0 ? 2 : 0),
             br: r + (r > 0 ? 2 : 0),
@@ -2773,7 +2967,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         const gripBtn = radiusGripRef.current[gesture.key];
         if (gripBtn) {
-          const gripInset = Math.max(10, Math.min(gesture.maxRadius || 50, targetRadiusPx + 6));
+          const gripInset = Math.max(10, Math.min(24 / Math.max(0.25, gesture.zoom), gesture.maxRadius || 50, targetRadiusPx + 6));
           if (gesture.isNonTrivialTransform && gesture.elementToArtboard) {
             const gripPt = transformPoint(gesture.elementToArtboard, {
               x: gripInset,
@@ -2808,24 +3002,38 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           setIsResizing(true);
         }
         const scrubbed = calculateScrubbedFontSize(gesture.initialFontSizeStep, deltaY, 14);
-        gesture.nextFontSizeStep = scrubbed.step;
+        const exactStep = exactFontSizeStep(scrubbed.rawPx);
+        gesture.nextFontSizeStep = exactStep;
 
         if (gesture.moved && gesture.targetEl && !gesture.outlineOnly) {
-          gesture.targetEl.style.fontSize = `${scrubbed.rawPx}px`;
+          gesture.targetEl.style.fontSize = `${exactStep.px}px`;
           const elBox = gesture.targetEl.getBoundingClientRect();
           if (elBox && elBox.width > 0 && elBox.height > 0) {
             const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
+            const liveLeft = elBox.left + offsetLeft;
+            const liveTop = elBox.top + offsetTop;
+            gesture.nextLeft = liveLeft;
+            gesture.nextTop = liveTop;
+            gesture.nextWidth = elBox.width;
+            gesture.nextHeight = elBox.height;
             sourceCanvas.current?.updateSelectionRectDirect?.({
-              left: elBox.left + offsetLeft,
-              top: elBox.top + offsetTop,
+              left: liveLeft,
+              top: liveTop,
               width: elBox.width,
               height: elBox.height,
             });
+            const overlayNode = elementRefs.current[gesture.key];
+            if (overlayNode) {
+              overlayNode.style.width = '100%';
+              overlayNode.style.height = '100%';
+              overlayNode.style.transform = '';
+            }
+            syncAxisAlignedOutline(gesture, elBox.width, elBox.height, exactStep.px);
           }
         }
         if (cursorTagRef.current && gesture.moved) {
           cursorTagRef.current.style.display = 'block';
-          cursorTagRef.current.textContent = `Size: ${scrubbed.step.label}`;
+          cursorTagRef.current.textContent = `Size: ${exactStep.label}`;
           cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
         }
       }
@@ -2848,6 +3056,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         sourceCanvas.current?.updateSelectionTransform?.(0, 0);
       }
       if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = false;
+      sourceCanvas.current?.syncSelection?.();
       sourceCanvas.current?.measureNow?.();
       if (eventShieldRef.current) eventShieldRef.current.style.display = 'none';
       if (guideVRef.current) guideVRef.current.style.display = 'none';
@@ -2891,7 +3100,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const onPointerUp = (e: PointerEvent) => {
       const gesture = directDragRef.current;
       if (!gesture || e.pointerId !== gesture.pointerId) return;
-      cleanupVisuals(gesture);
+      gesture.latestPointer = {
+        x: e.clientX,
+        y: e.clientY,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey || e.metaKey,
+      };
+      if (gesture.rafPending) {
+        if (animationId) {
+          cancelAnimationFrame(animationId);
+          animationId = 0;
+        }
+        onTick();
+      }
       directDragRef.current = null;
 
       try {
@@ -2901,190 +3123,341 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       } catch { }
 
       const overlayNode = elementRefs.current[gesture.key];
+      const activeScope = latestScopeRef.current.breakpoint || latestScopeRef.current.variant || '';
 
-      if (gesture.type === 'resize') {
-        setIsResizing(false);
-        setResizeHandle(null);
+      try {
+        if (gesture.type === 'resize') {
+          setIsResizing(false);
+          setResizeHandle(null);
 
-        if (gesture.moved && Math.abs(gesture.nextWidth - gesture.startWidth) > 0.5) {
           const prevEl = latestElementsRef.current[gesture.key];
-          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+          const prevElSnapshot = prevEl ? { ...prevEl } : null;
+          const rem = parseFloat(getComputedStyle(gesture.targetEl?.ownerDocument?.documentElement || document.documentElement).fontSize) || 16;
           const prevMaxWidth = prevEl?.maxWidth;
-          const resizeMutation = resolveHorizontalResizeMutation(prevEl?.classes || '', gesture.nextWidth, rem, prevMaxWidth);
+          const prevClasses = prevEl?.classes || '';
+          const handleDir = gesture.handle || '';
+          const effectiveShift = gesture.lockedAspect ? !gesture.latestPointer.shiftKey : gesture.latestPointer.shiftKey;
+          const hasHorizontalAxis = ['e', 'w', 'nw', 'ne', 'se', 'sw'].includes(handleDir);
+          const hasVerticalAxis = !gesture.widthOnlyHeight && (effectiveShift || ['n', 's', 'nw', 'ne', 'se', 'sw'].includes(handleDir));
+          const widthChanged = gesture.moved && hasHorizontalAxis && Math.abs(gesture.nextWidth - gesture.startWidth) > 0.5;
+          const heightProp = gesture.resizeHeightProperty || 'minHeight';
+          const resizeMutation = resolveHorizontalResizeMutation(prevClasses, gesture.nextWidth, rem, prevMaxWidth);
           const token = resizeMutation.value;
           const isWidthProp = resizeMutation.property === 'width';
 
-          if (gesture.outlineOnly) {
-            if (gesture.targetEl) {
-              gesture.targetEl.style[resizeMutation.property] = `${Math.round(gesture.nextWidth)}px`;
-            } else if (sourceCanvas.current) {
-              const selection = sourceSelections.current[gesture.key];
-              if (selection) {
-                const gPayload = isWidthProp
-                  ? { width: Math.round(gesture.nextWidth) }
-                  : { maxWidth: Math.round(gesture.nextWidth) };
-                void sourceCanvas.current.command('gesture', selection, gPayload);
+          // Measure whether vertical drag represents a real height change rather than auto-height content clamping.
+          let heightToken: string | null = null;
+          if (gesture.moved && hasVerticalAxis && Math.abs(gesture.nextHeight - gesture.startHeight) > 0.5) {
+            const requestedH = Math.max(1, Math.round(gesture.nextHeight));
+            if (heightProp === 'height') {
+              heightToken = `h-[${requestedH}px]`;
+            } else if (gesture.targetEl && !gesture.outlineOnly) {
+              if (widthChanged) {
+                gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
               }
+              gesture.targetEl.style.height = 'auto';
+              gesture.targetEl.style.minHeight = '0px';
+              const naturalH = gesture.targetEl.getBoundingClientRect().height;
+              const hasMinHClass = /(?:^|\s)(?:[^\s:]+:)*min-h-/.test(prevClasses);
+              if (requestedH > naturalH + 1) {
+                heightToken = `min-h-[${requestedH}px]`;
+              } else if (hasMinHClass) {
+                heightToken = 'min-h-0';
+              }
+            } else {
+              heightToken = `min-h-[${requestedH}px]`;
             }
           }
 
-          if (!gesture.outlineOnly && gesture.targetEl) {
-            gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
-            const elBox = gesture.targetEl.getBoundingClientRect();
-
-            if (elBox && elBox.width > 0 && elBox.height > 0) {
-              const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
-              const updatedRect = {
-                left: elBox.left + offsetLeft,
-                top: elBox.top + offsetTop,
-                width: elBox.width,
-                height: elBox.height,
-              };
-              sourceCanvas.current?.updateSelectionRect?.(updatedRect);
-              if (sourceSelections.current[gesture.key]) {
-                sourceSelections.current[gesture.key] = {
-                  ...sourceSelections.current[gesture.key],
-                  rect: updatedRect,
-                };
-              }
-              if (sourceSelection.current && sourceKey(sourceSelection.current) === gesture.key) {
-                sourceSelection.current = {
-                  ...sourceSelection.current,
-                  rect: updatedRect,
-                };
-              }
-            }
-          }
-          pendingDirectStyleRef.current[gesture.key] = {
-            targetEl: gesture.targetEl,
-            initialStyle: gesture.initialTargetStyle,
-          };
-          pendingOverlayResetKeyRef.current = gesture.key;
-          resetOverlayNode(gesture.key);
-
-          // Optimistic update immediately
-          setElements(prev => {
-            const currentEl = prev[gesture.key];
-            if (!currentEl) return prev;
-            const updatedClasses = isWidthProp
-              ? (currentEl.classes
-                  ? currentEl.classes.replace(/\bw-(?:\d+(?:\.\d+)?|\[[^\]]+\]|1\/2|1\/3|2\/3|1\/4|3\/4)\b/, token)
-                  : token)
-              : (currentEl.classes
-                  ? currentEl.classes.replace(/\bmax-w-(none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)\b/, token)
-                  : token);
-            return {
-              ...prev,
-              [gesture.key]: {
-                ...currentEl,
-                ...(isWidthProp ? { width: token } : { maxWidth: token }),
-                classes: updatedClasses,
-              },
-            };
-          });
-
-          // Background save via client-side queue (never blocking input)
-          void enqueueFileOperation(
-            gesture.filePath,
-            async () => {
-              const ok = await triggerBackendPreviewRef.current(
-                'style',
-                { property: resizeMutation.property, value: token },
-                gesture.key,
-                undefined,
-                true,
-                () => restorePendingDirectStyle(gesture.key)
-              );
-              if (!ok) {
-                showToast('Resize preview could not be applied safely.');
-                return false;
-              }
-              return ok;
-            },
-            {
-              onRollback: () => {
-                restorePendingDirectStyle(gesture.key);
-                if (!gesture.targetEl && sourceCanvas.current) {
-                  const selection = sourceSelections.current[gesture.key];
-                  if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
+          if (widthChanged || heightToken) {
+            if (gesture.outlineOnly) {
+              if (gesture.targetEl) {
+                if (widthChanged) gesture.targetEl.style[resizeMutation.property] = `${Math.round(gesture.nextWidth)}px`;
+                if (heightToken) gesture.targetEl.style[heightProp] = heightToken === 'min-h-0' ? '0px' : `${Math.round(gesture.nextHeight)}px`;
+              } else if (sourceCanvas.current) {
+                const selection = sourceSelections.current[gesture.key];
+                if (selection && widthChanged) {
+                  const gPayload = isWidthProp
+                    ? { width: Math.round(gesture.nextWidth) }
+                    : { maxWidth: Math.round(gesture.nextWidth) };
+                  void sourceCanvas.current.command('gesture', selection, gPayload);
                 }
-                if (pendingOverlayResetKeyRef.current === gesture.key) {
-                  pendingOverlayResetKeyRef.current = null;
-                }
-                resetOverlayNode(gesture.key);
-                setElements(prev =>
-                  prev[gesture.key] ? { ...prev, [gesture.key]: { ...prev[gesture.key], maxWidth: prevMaxWidth } } : prev
-                );
-              },
+              }
             }
-          ).catch((err) => { console.error('[Resize Queue Error]:', err); });
-        } else {
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
-            else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-          } else if (gesture.moved && sourceCanvas.current) {
-            const selection = sourceSelections.current[gesture.key];
-            if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-          }
-          if (pendingOverlayResetKeyRef.current === gesture.key) {
-            pendingOverlayResetKeyRef.current = null;
-          }
-          resetOverlayNode(gesture.key);
-        }
-      } else if (gesture.type === 'move') {
-        setIsDraggingMove(false);
-        setMoveArmed(false);
-        if (gesture.moved) {
-          moveClickSuppressed.current = true;
-        }
 
-        if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
-
-        const reorderCtx = gesture.reorderContext;
-        const willReorder = gesture.moved && reorderCtx && reorderCtx.prospectiveDropIndex !== null && reorderCtx.prospectiveDropIndex !== reorderCtx.selfIndex;
-
-        if (willReorder) {
-          const targetSib = reorderCtx.siblingsInOrder[reorderCtx.prospectiveDropIndex!];
-          const targetIndex = reorderCtx.allSiblings.findIndex(layer => layer.key === targetSib.key);
-
-          if (targetIndex !== -1) {
-            if (gesture.targetEl) {
-              gesture.targetEl.style.willChange = '';
-              gesture.targetEl.style.removeProperty('translate');
-              gesture.targetEl.style.removeProperty('transition');
+            if (!gesture.outlineOnly && gesture.targetEl) {
+              if (widthChanged) {
+                gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
+              }
+              if (heightToken) {
+                gesture.targetEl.style[heightProp] = heightToken === 'min-h-0' ? '0px' : `${Math.round(gesture.nextHeight)}px`;
+              } else if (heightProp === 'minHeight') {
+                gesture.targetEl.style.height = '';
+                gesture.targetEl.style.minHeight = '';
+              }
+              commitMeasuredSelectionRect(gesture);
             }
-            if (overlayNode) {
-              overlayNode.style.width = '100%';
-              overlayNode.style.height = '100%';
-              overlayNode.style.transform = '';
-            }
-            sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-
+            const pendingStyleId = ++pendingDirectStyleIdRef.current;
             pendingDirectStyleRef.current[gesture.key] = {
+              id: pendingStyleId,
               targetEl: gesture.targetEl,
               initialStyle: gesture.initialTargetStyle,
             };
             pendingOverlayResetKeyRef.current = gesture.key;
             resetOverlayNode(gesture.key);
 
+            const primaryProp = widthChanged ? resizeMutation.property : heightProp;
+            const primaryValue = widthChanged ? token : heightToken!;
+            const resizeScope = resolveEffectiveStyleScopeRef.current(prevClasses, primaryProp, activeScope);
+
+            // Optimistic update immediately
+            setElements(prev => {
+              const currentEl = prev[gesture.key];
+              if (!currentEl) return prev;
+              let updatedClasses = currentEl.classes || '';
+              if (widthChanged) {
+                updatedClasses = replaceScopedUtilityToken(
+                  updatedClasses,
+                  resizeScope,
+                  tok =>
+                    isWidthProp
+                      ? /^w-(?:\d+(?:\.\d+)?|px|full|screen|svw|dvw|lvw|min|max|fit|auto|1\/2|1\/3|2\/3|1\/4|3\/4|\[[^\]]+\])$/.test(tok)
+                      : /^max-w-(?:none|xs|sm|md|lg|xl|[2-7]xl|full|min|max|fit|prose|screen-(?:sm|md|lg|xl|2xl)|\[[^\]]+\])$/.test(tok),
+                  token
+                );
+              }
+              if (heightToken) {
+                updatedClasses = replaceScopedUtilityToken(
+                  updatedClasses,
+                  resizeScope,
+                  tok =>
+                    heightProp === 'height'
+                      ? /^h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/.test(tok)
+                      : /^min-h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/.test(tok),
+                  heightToken
+                );
+              }
+              return {
+                ...prev,
+                [gesture.key]: {
+                  ...currentEl,
+                  ...(widthChanged ? (isWidthProp ? { width: token } : { maxWidth: token }) : {}),
+                  classes: updatedClasses,
+                },
+              };
+            });
+
+            const previewPayload: Record<string, unknown> = {
+              property: primaryProp,
+              value: primaryValue,
+              breakpoint: resizeScope,
+              ...(widthChanged && heightToken ? { resizePair: { property: heightProp, value: heightToken } } : {}),
+            };
+
+            // Background save via client-side queue (never blocking input)
+            void enqueueFileOperation(
+              gesture.filePath,
+              async () => {
+                const ok = await triggerBackendPreviewRef.current(
+                  'style',
+                  previewPayload,
+                  gesture.key,
+                  undefined,
+                  true,
+                  () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                );
+                if (!ok) {
+                  throw new Error('PREVIEW_REJECTED');
+                }
+                return true;
+              },
+              {
+                onRollback: () => {
+                  restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  if (!gesture.targetEl && sourceCanvas.current) {
+                    const selection = sourceSelections.current[gesture.key];
+                    if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
+                  }
+                  if (pendingOverlayResetKeyRef.current === gesture.key) {
+                    pendingOverlayResetKeyRef.current = null;
+                  }
+                  resetOverlayNode(gesture.key);
+                  if (prevElSnapshot) {
+                    setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
+                  }
+                },
+              }
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Resize Rollback]:', err); });
+          } else {
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+              else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+            } else if (gesture.moved && sourceCanvas.current) {
+              const selection = sourceSelections.current[gesture.key];
+              if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
+            }
+            if (pendingOverlayResetKeyRef.current === gesture.key) {
+              pendingOverlayResetKeyRef.current = null;
+            }
+            resetOverlayNode(gesture.key);
+          }
+        } else if (gesture.type === 'move') {
+          setIsDraggingMove(false);
+          setMoveArmed(false);
+          if (gesture.moved) {
+            moveClickSuppressed.current = true;
+          }
+
+          if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
+
+          const reorderCtx = gesture.reorderContext;
+          const willReorder = gesture.moved && reorderCtx && reorderCtx.prospectiveDropIndex !== null && reorderCtx.prospectiveDropIndex !== reorderCtx.selfIndex;
+
+          if (willReorder) {
+            const targetSib = reorderCtx.siblingsInOrder[reorderCtx.prospectiveDropIndex!];
+            const targetIndex = reorderCtx.allSiblings.findIndex(layer => layer.key === targetSib.key);
+
+            if (targetIndex !== -1) {
+              if (gesture.targetEl) {
+                gesture.targetEl.style.willChange = '';
+                gesture.targetEl.style.removeProperty('translate');
+                gesture.targetEl.style.removeProperty('transition');
+              }
+              if (overlayNode) {
+                overlayNode.style.width = '100%';
+                overlayNode.style.height = '100%';
+                overlayNode.style.transform = '';
+              }
+              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+
+              const pendingStyleId = ++pendingDirectStyleIdRef.current;
+              pendingDirectStyleRef.current[gesture.key] = {
+                id: pendingStyleId,
+                targetEl: gesture.targetEl,
+                initialStyle: gesture.initialTargetStyle,
+              };
+              pendingOverlayResetKeyRef.current = gesture.key;
+              resetOverlayNode(gesture.key);
+
+              void enqueueFileOperation(
+                gesture.filePath,
+                async () => {
+                  try {
+                    const ok = Boolean(await triggerBackendPreviewRef.current(
+                      'reorder',
+                      { targetIndex },
+                      gesture.key,
+                      undefined,
+                      true,
+                      () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                    ));
+                    if (!ok) {
+                      throw new Error('PREVIEW_REJECTED');
+                    }
+                    return true;
+                  } finally {
+                    if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
+                      delete inFlightMoveRef.current[gesture.key];
+                    }
+                  }
+                },
+                {
+                  onRollback: () => {
+                    restorePendingDirectStyle(gesture.key, pendingStyleId);
+                    if (!gesture.targetEl && sourceCanvas.current) {
+                      const selection = sourceSelections.current[gesture.key];
+                      if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
+                    }
+                    sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+                    if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
+                      delete inFlightMoveRef.current[gesture.key];
+                    }
+                    if (pendingOverlayResetKeyRef.current === gesture.key) {
+                      pendingOverlayResetKeyRef.current = null;
+                    }
+                    resetOverlayNode(gesture.key);
+                  },
+                }
+              ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Reorder Rollback]:', err); });
+              return;
+            }
+          }
+
+          const changed = gesture.moved && (gesture.nextTranslation.x !== gesture.baseTranslation.x || gesture.nextTranslation.y !== gesture.baseTranslation.y);
+          if (changed) {
+            const prevEl = latestElementsRef.current[gesture.key];
+            const prevElSnapshot = prevEl ? { ...prevEl } : null;
+            if (gesture.outlineOnly) {
+              if (gesture.targetEl) {
+                gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
+              } else if (sourceCanvas.current) {
+                const selection = sourceSelections.current[gesture.key];
+                if (selection) {
+                  void sourceCanvas.current.command('gesture', selection, { x: gesture.nextTranslation.x, y: gesture.nextTranslation.y });
+                }
+              }
+            }
+            if (overlayNode) {
+              overlayNode.style.width = '100%';
+              overlayNode.style.height = '100%';
+              overlayNode.style.transform = '';
+            }
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
+              const elBox = gesture.targetEl.getBoundingClientRect();
+              if (elBox && elBox.width > 0 && elBox.height > 0) {
+                commitMeasuredSelectionRect(gesture);
+              }
+              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+            } else {
+              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+            }
+            const pendingStyleId = ++pendingDirectStyleIdRef.current;
+            pendingDirectStyleRef.current[gesture.key] = {
+              id: pendingStyleId,
+              targetEl: gesture.targetEl,
+              initialStyle: gesture.initialTargetStyle,
+            };
+            inFlightMoveRef.current[gesture.key] = gesture.nextTranslation;
+            pendingOverlayResetKeyRef.current = gesture.key;
+            resetOverlayNode(gesture.key);
+
+            // Optimistically update elements state with the new translate utility classes
+            setElements(prev => {
+              const currentEl = prev[gesture.key];
+              if (!currentEl) return prev;
+              try {
+                const updatedClasses = translatedClasses(currentEl.classes || '', gesture.nextTranslation);
+                return {
+                  ...prev,
+                  [gesture.key]: {
+                    ...currentEl,
+                    classes: updatedClasses,
+                  },
+                };
+              } catch {
+                return prev;
+              }
+            });
+
             void enqueueFileOperation(
               gesture.filePath,
               async () => {
                 try {
                   const ok = Boolean(await triggerBackendPreviewRef.current(
-                    'reorder',
-                    { targetIndex },
+                    'move',
+                    gesture.nextTranslation,
                     gesture.key,
                     undefined,
                     true,
-                    () => restorePendingDirectStyle(gesture.key)
+                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
                   ));
                   if (!ok) {
-                    showToast('Reorder preview could not be applied safely.');
-                    return false;
+                    throw new Error('PREVIEW_REJECTED');
                   }
-                  return ok;
+                  return true;
                 } finally {
                   if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
                     delete inFlightMoveRef.current[gesture.key];
@@ -3093,7 +3466,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               },
               {
                 onRollback: () => {
-                  restorePendingDirectStyle(gesture.key);
+                  restorePendingDirectStyle(gesture.key, pendingStyleId);
                   if (!gesture.targetEl && sourceCanvas.current) {
                     const selection = sourceSelections.current[gesture.key];
                     if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
@@ -3106,292 +3479,198 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     pendingOverlayResetKeyRef.current = null;
                   }
                   resetOverlayNode(gesture.key);
+                  if (prevElSnapshot) {
+                    setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
+                  }
                 },
               }
-            ).catch(() => { });
-            return;
-          }
-        }
-
-        const changed = gesture.moved && (gesture.nextTranslation.x !== gesture.baseTranslation.x || gesture.nextTranslation.y !== gesture.baseTranslation.y);
-        if (changed) {
-          if (gesture.outlineOnly) {
-            if (gesture.targetEl) {
-              gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
-            } else if (sourceCanvas.current) {
-              const selection = sourceSelections.current[gesture.key];
-              if (selection) {
-                void sourceCanvas.current.command('gesture', selection, { x: gesture.nextTranslation.x, y: gesture.nextTranslation.y });
-              }
-            }
-          }
-          if (overlayNode) {
-            overlayNode.style.width = '100%';
-            overlayNode.style.height = '100%';
-            overlayNode.style.transform = '';
-          }
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
-            const elBox = gesture.targetEl.getBoundingClientRect();
-            if (elBox && elBox.width > 0 && elBox.height > 0) {
-              const { offsetTop, offsetLeft } = getIframeArtboardOffset(sourceCanvas.current?.getFrame?.() ?? null);
-              const updatedRect = {
-                left: elBox.left + offsetLeft,
-                top: elBox.top + offsetTop,
-                width: elBox.width,
-                height: elBox.height,
-              };
-              sourceCanvas.current?.updateSelectionRect?.(updatedRect);
-              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-              if (sourceSelections.current[gesture.key]) {
-                sourceSelections.current[gesture.key] = {
-                  ...sourceSelections.current[gesture.key],
-                  rect: updatedRect,
-                };
-              }
-              if (sourceSelection.current && sourceKey(sourceSelection.current) === gesture.key) {
-                sourceSelection.current = {
-                  ...sourceSelection.current,
-                  rect: updatedRect,
-                };
-              }
-            }
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Move Rollback]:', err); });
           } else {
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+              else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+            } else if (gesture.moved && sourceCanvas.current) {
+              const selection = sourceSelections.current[gesture.key];
+              if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
+            }
             sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+            delete pendingDirectStyleRef.current[gesture.key];
+            delete inFlightMoveRef.current[gesture.key];
+            if (pendingOverlayResetKeyRef.current === gesture.key) {
+              pendingOverlayResetKeyRef.current = null;
+            }
+            resetOverlayNode(gesture.key);
           }
-          pendingDirectStyleRef.current[gesture.key] = {
-            targetEl: gesture.targetEl,
-            initialStyle: gesture.initialTargetStyle,
-          };
-          inFlightMoveRef.current[gesture.key] = gesture.nextTranslation;
-          pendingOverlayResetKeyRef.current = gesture.key;
-          resetOverlayNode(gesture.key);
+        } else if (gesture.type === 'radius') {
+          if (gesture.moved && gesture.nextRadiusStep) {
+            const step = gesture.nextRadiusStep;
+            const prevEl = latestElementsRef.current[gesture.key];
+            const prevElSnapshot = prevEl ? { ...prevEl } : null;
+            const radiusScope = resolveEffectiveStyleScopeRef.current(prevEl?.classes || '', 'borderRadius', activeScope);
 
-          // Optimistically update elements state with the new translate utility classes
-          setElements(prev => {
-            const currentEl = prev[gesture.key];
-            if (!currentEl) return prev;
-            try {
-              const updatedClasses = translatedClasses(currentEl.classes || '', gesture.nextTranslation);
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+            }
+            const pendingStyleId = ++pendingDirectStyleIdRef.current;
+            pendingDirectStyleRef.current[gesture.key] = {
+              id: pendingStyleId,
+              targetEl: gesture.targetEl,
+              initialStyle: gesture.initialTargetStyle,
+            };
+            pendingOverlayResetKeyRef.current = gesture.key;
+            resetOverlayNode(gesture.key);
+
+            // Optimistically update elements state with the new border radius token and classes
+            setElements(prev => {
+              const el = prev[gesture.key];
+              if (!el) return prev;
+              const newClasses = replaceScopedUtilityToken(
+                el.classes,
+                radiusScope,
+                tok => /^rounded(?:-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full|-\[[^\]]+\])?$/.test(tok),
+                step.token && step.token !== 'rounded-none' ? step.token : null
+              );
               return {
                 ...prev,
                 [gesture.key]: {
-                  ...currentEl,
-                  classes: updatedClasses,
+                  ...el,
+                  borderRadius: step.token,
+                  classes: newClasses,
                 },
               };
-            } catch {
-              return prev;
-            }
-          });
+            });
 
-          void enqueueFileOperation(
-            gesture.filePath,
-            async () => {
-              try {
-                const ok = Boolean(await triggerBackendPreviewRef.current(
-                  'move',
-                  gesture.nextTranslation,
-                  gesture.key,
-                  undefined,
-                  true,
-                  () => restorePendingDirectStyle(gesture.key)
-                ));
-                if (!ok) {
-                  showToast('Move preview could not be applied safely.');
-                  return false;
-                }
-                return ok;
-              } finally {
-                if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
-                  delete inFlightMoveRef.current[gesture.key];
-                }
-              }
-            },
-            {
-              onRollback: () => {
-                restorePendingDirectStyle(gesture.key);
-                if (!gesture.targetEl && sourceCanvas.current) {
-                  const selection = sourceSelections.current[gesture.key];
-                  if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-                }
-                sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-                if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
-                  delete inFlightMoveRef.current[gesture.key];
-                }
-                if (pendingOverlayResetKeyRef.current === gesture.key) {
-                  pendingOverlayResetKeyRef.current = null;
-                }
-                resetOverlayNode(gesture.key);
-              },
-            }
-          ).catch((err) => { console.error('[Move Queue Error]:', err); });
-        } else {
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
-            else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-          } else if (gesture.moved && sourceCanvas.current) {
-            const selection = sourceSelections.current[gesture.key];
-            if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-          }
-          sourceCanvas.current?.updateSelectionTransform?.(0, 0);
-          delete pendingDirectStyleRef.current[gesture.key];
-          delete inFlightMoveRef.current[gesture.key];
-          if (pendingOverlayResetKeyRef.current === gesture.key) {
-            pendingOverlayResetKeyRef.current = null;
-          }
-          resetOverlayNode(gesture.key);
-        }
-      } else if (gesture.type === 'radius') {
-        if (gesture.moved && gesture.nextRadiusStep) {
-          const step = gesture.nextRadiusStep;
-          const prevRadius = latestElementsRef.current[gesture.key]?.borderRadius || 'rounded-none';
-
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-          }
-          pendingDirectStyleRef.current[gesture.key] = {
-            targetEl: gesture.targetEl,
-            initialStyle: gesture.initialTargetStyle,
-          };
-          pendingOverlayResetKeyRef.current = gesture.key;
-          resetOverlayNode(gesture.key);
-
-          // Optimistically update elements state with the new border radius token and classes
-          setElements(prev => {
-            const el = prev[gesture.key];
-            if (!el) return prev;
-            let newClasses = el.classes.replace(/\brounded(-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full)?\b/, '').replace(/\s+/g, ' ').trim();
-            if (step.token && step.token !== 'rounded-none') {
-              newClasses = `${newClasses} ${step.token}`.trim();
-            }
-            return {
-              ...prev,
-              [gesture.key]: {
-                ...el,
-                borderRadius: step.token,
-                classes: newClasses,
-              },
-            };
-          });
-
-          // Non-blocking background save via enqueueFileOperation
-          void enqueueFileOperation(
-            gesture.filePath,
-            async () => {
-              const ok = Boolean(
-                await triggerBackendPreviewRef.current(
-                  'style',
-                  {
-                    property: 'borderRadius',
-                    value: step.token,
-                    breakpoint: latestScopeRef.current.breakpoint || latestScopeRef.current.variant || '',
-                  },
-                  gesture.key,
-                  undefined,
-                  true,
-                  () => restorePendingDirectStyle(gesture.key)
-                )
-              );
-              if (!ok) {
-                showToast('Radius preview could not be applied safely.');
-                return false;
-              }
-              return ok;
-            },
-            {
-              onRollback: () => {
-                restorePendingDirectStyle(gesture.key);
-                if (pendingOverlayResetKeyRef.current === gesture.key) {
-                  pendingOverlayResetKeyRef.current = null;
-                }
-                resetOverlayNode(gesture.key);
-                setElements(prev =>
-                  prev[gesture.key] ? { ...prev, [gesture.key]: { ...prev[gesture.key], borderRadius: prevRadius } } : prev
+            // Non-blocking background save via enqueueFileOperation
+            void enqueueFileOperation(
+              gesture.filePath,
+              async () => {
+                const ok = Boolean(
+                  await triggerBackendPreviewRef.current(
+                    'style',
+                    {
+                      property: 'borderRadius',
+                      value: step.token,
+                      breakpoint: radiusScope,
+                    },
+                    gesture.key,
+                    undefined,
+                    true,
+                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                  )
                 );
-                showToast('Could not save corner radius.');
+                if (!ok) {
+                  throw new Error('PREVIEW_REJECTED');
+                }
+                return true;
               },
-            }
-          ).catch((err) => { console.error('[Radius Queue Error]:', err); });
-        } else {
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
-            else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-          }
-          if (pendingOverlayResetKeyRef.current === gesture.key) {
-            pendingOverlayResetKeyRef.current = null;
-          }
-          resetOverlayNode(gesture.key);
-        }
-      } else if (gesture.type === 'fontSize') {
-        setIsResizing(false);
-        const step = gesture.nextFontSizeStep;
-        if (gesture.moved && step && gesture.initialFontSizeStep && step.token !== gesture.initialFontSizeStep.token) {
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            gesture.targetEl.style.fontSize = `${step.px}px`;
-          }
-          pendingDirectStyleRef.current[gesture.key] = {
-            targetEl: gesture.targetEl,
-            initialStyle: gesture.initialTargetStyle,
-          };
-          pendingOverlayResetKeyRef.current = gesture.key;
-          resetOverlayNode(gesture.key);
-
-          setElements(prev => {
-            const el = prev[gesture.key];
-            if (!el) return prev;
-            const cleaned = (el.classes || '').replace(/\btext-(xs|sm|base|lg|xl|[2-9]xl)\b/, '').replace(/\s+/g, ' ').trim();
-            return {
-              ...prev,
-              [gesture.key]: {
-                ...el,
-                classes: cleaned ? `${cleaned} ${step.token}` : step.token,
-              },
-            };
-          });
-
-          void enqueueFileOperation(
-            gesture.filePath,
-            async () => {
-              const ok = Boolean(
-                await triggerBackendPreviewRef.current(
-                  'style',
-                  { property: 'fontSize', value: step.token, breakpoint: latestScopeRef.current.breakpoint || latestScopeRef.current.variant || '' },
-                  gesture.key,
-                  undefined,
-                  true,
-                  () => restorePendingDirectStyle(gesture.key)
-                )
-              );
-              if (!ok) {
-                showToast('Text size preview could not be applied safely.');
-                return false;
+              {
+                onRollback: () => {
+                  restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  if (pendingOverlayResetKeyRef.current === gesture.key) {
+                    pendingOverlayResetKeyRef.current = null;
+                  }
+                  resetOverlayNode(gesture.key);
+                  if (prevElSnapshot) {
+                    setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
+                  }
+                },
               }
-              return ok;
-            },
-            {
-              onRollback: () => {
-                restorePendingDirectStyle(gesture.key);
-                resetOverlayNode(gesture.key);
-                showToast('Could not resize text safely.');
-              },
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Radius Rollback]:', err); });
+          } else {
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+              else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
             }
-          ).catch((err) => { console.error('[FontSize Scrub Queue Error]:', err); });
-        } else {
-          if (gesture.targetEl) {
-            gesture.targetEl.style.willChange = '';
-            if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
-            else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+            if (pendingOverlayResetKeyRef.current === gesture.key) {
+              pendingOverlayResetKeyRef.current = null;
+            }
+            resetOverlayNode(gesture.key);
           }
-          if (pendingOverlayResetKeyRef.current === gesture.key) {
-            pendingOverlayResetKeyRef.current = null;
+        } else if (gesture.type === 'fontSize') {
+          setIsResizing(false);
+          const step = gesture.nextFontSizeStep;
+          if (gesture.moved && step && gesture.initialFontSizeStep && step.token !== gesture.initialFontSizeStep.token) {
+            const prevEl = latestElementsRef.current[gesture.key];
+            const prevElSnapshot = prevEl ? { ...prevEl } : null;
+            const fontScope = resolveEffectiveStyleScopeRef.current(prevEl?.classes || '', 'fontSize', activeScope);
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              gesture.targetEl.style.fontSize = `${step.px}px`;
+              if (!gesture.outlineOnly) {
+                commitMeasuredSelectionRect(gesture, `${step.px}px`);
+              }
+            }
+            const pendingStyleId = ++pendingDirectStyleIdRef.current;
+            pendingDirectStyleRef.current[gesture.key] = {
+              id: pendingStyleId,
+              targetEl: gesture.targetEl,
+              initialStyle: gesture.initialTargetStyle,
+            };
+            pendingOverlayResetKeyRef.current = gesture.key;
+            resetOverlayNode(gesture.key);
+
+            setElements(prev => {
+              const el = prev[gesture.key];
+              if (!el) return prev;
+              const newClasses = replaceScopedUtilityToken(
+                el.classes || '',
+                fontScope,
+                tok => /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\]|\[length:[^\]]+\])$/.test(tok),
+                step.token
+              );
+              return {
+                ...prev,
+                [gesture.key]: {
+                  ...el,
+                  classes: newClasses,
+                },
+              };
+            });
+
+            void enqueueFileOperation(
+              gesture.filePath,
+              async () => {
+                const ok = Boolean(
+                  await triggerBackendPreviewRef.current(
+                    'style',
+                    { property: 'fontSize', value: step.token, breakpoint: fontScope },
+                    gesture.key,
+                    undefined,
+                    true,
+                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                  )
+                );
+                if (!ok) {
+                  throw new Error('PREVIEW_REJECTED');
+                }
+                return true;
+              },
+              {
+                onRollback: () => {
+                  restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  resetOverlayNode(gesture.key);
+                  if (prevElSnapshot) {
+                    setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
+                  }
+                },
+              }
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[FontSize Rollback]:', err); });
+          } else {
+            if (gesture.targetEl) {
+              gesture.targetEl.style.willChange = '';
+              if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+              else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+            }
+            if (pendingOverlayResetKeyRef.current === gesture.key) {
+              pendingOverlayResetKeyRef.current = null;
+            }
+            resetOverlayNode(gesture.key);
           }
-          resetOverlayNode(gesture.key);
         }
+      } finally {
+        cleanupVisuals(gesture);
       }
     };
 
@@ -3416,6 +3695,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (gesture.targetEl) {
         if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
         else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
+        const storedSelection = sourceSelections.current[gesture.key];
+        if (storedSelection?.rect) {
+          sourceCanvas.current?.updateSelectionRect?.(storedSelection.rect);
+        }
       } else if (sourceCanvas.current) {
         const selection = sourceSelections.current[gesture.key];
         if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
@@ -3424,7 +3707,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
       resetOverlayNode(gesture.key);
 
-      if (gesture.type === 'resize') {
+      if (gesture.type === 'resize' || gesture.type === 'fontSize') {
         setIsResizing(false);
         setResizeHandle(null);
       } else if (gesture.type === 'move') {
@@ -3465,7 +3748,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (event.repeat || directDragRef.current || blocksReview() || undoRecoveryRef.current || !selectedLayer) return;
     const current = elementRefs.current[selectedLayer]?.offsetWidth;
     if (!current) return;
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const iframeDoc = sourceCanvas.current?.getDocument?.();
+    const rem = parseFloat(getComputedStyle(iframeDoc?.documentElement || document.documentElement).fontSize) || 16;
     const step = event.shiftKey ? 10 : 1;
     const nextWidth = event.key === 'Home'
       ? 1
@@ -3474,25 +3758,63 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         : event.key === 'ArrowRight' || event.key === 'ArrowDown'
           ? current + step
           : Math.max(1, current - step);
-    const next = snapWidth(nextWidth, rem);
     const key = selectedLayer;
     const targetElem = elements[key] || activeElement;
+    const prevSnapshot = targetElem ? { ...targetElem } : null;
+    const scope = activeBreakpoint || activeVariant || '';
+    const mutation = resolveHorizontalResizeMutation(targetElem?.classes || '', nextWidth, rem, targetElem?.maxWidth);
+    const isWidthProp = mutation.property === 'width';
 
     // Optimistic update immediately
-    setElements(previous => ({ ...previous, [key]: { ...previous[key], maxWidth: next.token } }));
+    setElements(previous => {
+      const el = previous[key];
+      if (!el) return previous;
+      const updatedClasses = replaceScopedUtilityToken(
+        el.classes || '',
+        scope,
+        tok =>
+          isWidthProp
+            ? /^w-(?:\d+(?:\.\d+)?|px|full|screen|svw|dvw|lvw|min|max|fit|auto|1\/2|1\/3|2\/3|1\/4|3\/4|\[[^\]]+\])$/.test(tok)
+            : /^max-w-(?:none|xs|sm|md|lg|xl|[2-7]xl|full|min|max|fit|prose|screen-(?:sm|md|lg|xl|2xl)|\[[^\]]+\])$/.test(tok),
+        mutation.value
+      );
+      return {
+        ...previous,
+        [key]: {
+          ...el,
+          ...(isWidthProp ? { width: mutation.value } : { maxWidth: mutation.value }),
+          classes: updatedClasses,
+        },
+      };
+    });
 
     // Non-blocking background save
-    enqueueFileOperation(
+    void enqueueFileOperation(
       targetElem.filePath,
       async () => {
-        return triggerBackendPreview('style', { property: 'maxWidth', value: next.token }, key, undefined, true);
+        const ok = Boolean(
+          await triggerBackendPreview(
+            'style',
+            { property: mutation.property, value: mutation.value, breakpoint: scope },
+            key,
+            undefined,
+            true
+          )
+        );
+        if (!ok) {
+          throw new Error('Could not save keyboard resize.');
+        }
+        return true;
       },
       {
         onRollback: () => {
+          if (prevSnapshot) {
+            setElements(previous => (previous[key] ? { ...previous, [key]: prevSnapshot } : previous));
+          }
           showToast('Could not save keyboard resize.');
         },
       }
-    );
+    ).catch(() => { });
   };
 
   // Cancel manipulation, navigate up hierarchy or clear selection on Escape key
@@ -3534,7 +3856,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDraggingMove, isResizing, windowMode, windowPanel, leftDockVisible, leftDockTool, rightDockVisible, rightDockTool, selectedLayer, sourceLayers]);
+  }, [isInlineEditing, isDraggingMove, isResizing, windowMode, windowPanel, leftDockVisible, leftDockTool, rightDockVisible, rightDockTool, selectedLayer, sourceLayers]);
 
   const restoreSnapshot = (edit: PendingEdit) => {
     inlineSessionRef.current = null;
@@ -3597,7 +3919,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             if (outcome.success) { setElements(rebaseDraftElements(frame.elements, targetEdit)); storeDraft(null); setReview(null); }
             else if (outcome.code === 'SOURCE_CHANGED') showToast('Previous draft restored. Source was updated outside — click Save to re-sync or Discard.');
             else if (outcome.code !== 'APPLY_NOT_APPLIED') showToast('Your draft is restored. The source needs checking before Save.');
-          } catch {}
+          } catch { }
         })();
       }
       return true;
@@ -3838,11 +4160,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             const targetElem = edit.snapshot?.element;
             if (targetElem) {
               const rebaseKind = edit.sourceText ? 'text' : 'style';
+              const rebaseProp = edit.summary?.split(' ')[0] || '';
+              const rebaseVal = edit.newValue || edit.newClassName;
+              const supportedStyleRebaseProps = new Set([
+                'width', 'maxWidth', 'height', 'minHeight', 'maxHeight', 'padding', 'fontSize',
+                'fontWeight', 'alignment', 'textColor', 'backgroundColor', 'display', 'flexDirection',
+                'justifyContent', 'alignItems', 'gap', 'borderRadius', 'borderWidth', 'borderColor',
+                'fontFamily', 'fontStyle', 'textDecoration', 'overflow', 'blur',
+              ]);
+              if (!edit.sourceText && (!rebaseProp || !supportedStyleRebaseProps.has(rebaseProp))) {
+                throw new Error('Unsupported rebase property');
+              }
               const rebasePayload = edit.sourceText
                 ? { value: edit.newValue }
-                : (edit.newClassName && edit.oldClassName)
-                  ? { property: 'className', value: edit.newClassName }
-                  : { property: edit.summary?.split(' ')[0] || 'maxWidth', value: edit.newValue || edit.newClassName };
+                : { property: rebaseProp, value: rebaseVal };
 
               const freshPreview = await previewEditAPI({
                 draft: true,
@@ -4042,94 +4373,88 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     return () => { window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keydown', handleSave, true); };
   }, [activeElement.filePath, selectedLayer, elements, pendingEdit, activeBreakpoint, activeVariant, draft, uncertainApplyId, isApplying, draftText]);
 
+  const applyTokenSnapshot = (el: typeof activeElement, property: string, value: string, scope: string) => {
+    const propKey = property === 'textAlign' ? 'alignment' : property;
+    const nextToken =
+      propKey === 'fontStyle'
+        ? (value === 'italic' ? 'italic' : null)
+        : propKey === 'textDecoration'
+          ? (value === 'underline' ? 'underline' : null)
+          : value;
+    const nextClasses = replaceScopedUtilityToken(
+      el.classes,
+      scope,
+      (token) => matchPropertyToken(propKey, token),
+      nextToken,
+    );
+    const updated = { ...el, classes: nextClasses };
+    if (propKey === 'padding') {
+      const stripped = value.replace('p-', '');
+      updated.paddingLeft = stripped;
+      updated.paddingRight = stripped;
+      updated.paddingTop = stripped;
+      updated.paddingBottom = stripped;
+    } else if (propKey === 'fontWeight') {
+      updated.fontWeight = ({ 'font-normal': 'Regular', 'font-semibold': 'Semi Bold', 'font-bold': 'Bold', 'font-extrabold': 'Extra Bold' } as Record<string, string>)[value] || value.replace('font-', '');
+    } else if (propKey === 'textColor') {
+      updated.textColor = extractHexFromColorToken(value).replace('#', '').toUpperCase();
+    } else if (propKey === 'backgroundColor') {
+      updated.bgFill = value.replace('bg-', '');
+    } else if (propKey === 'display') {
+      updated.display = value;
+    } else if (propKey === 'borderRadius') {
+      updated.borderRadius = value;
+    } else if (propKey === 'fontFamily') {
+      updated.typeface = formatFontFamilyLabel(value);
+    } else if (propKey === 'width') {
+      updated.width = value;
+    } else if (propKey === 'maxWidth') {
+      updated.maxWidth = value;
+    }
+    return updated;
+  };
+
   // Update property helper
   const updateStyle = (property: string, value: string) => {
     if (!selectedLayer) return;
     const propKey = property === 'textAlign' ? 'alignment' : property;
+    const explicitScope = activeBreakpoint || activeVariant || '';
+    const curClasses = (latestElementsRef.current[selectedLayer] || activeElement)?.classes || '';
+    const scope = resolveEffectiveStyleScope(curClasses, propKey, explicitScope);
     const commitVisual = () => setElements((prev) => {
       const el = prev[selectedLayer];
       if (!el) return prev;
-      const updated = { ...el };
-      let newClasses = updated.classes;
-      if (property === 'padding') {
-        const padNum = value.replace('p-', '');
-        updated.paddingLeft = padNum;
-        updated.paddingRight = padNum;
-        updated.paddingTop = padNum;
-        updated.paddingBottom = padNum;
-        newClasses = newClasses.replace(/\bp-\d+\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'fontSize') {
-        newClasses = newClasses.replace(/\btext-(xs|sm|base|lg|xl|[2-7]xl)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'fontWeight') {
-        updated.fontWeight = ({ 'font-normal': 'Regular', 'font-semibold': 'Semi Bold', 'font-bold': 'Bold', 'font-extrabold': 'Extra Bold' } as Record<string, string>)[value] || value.replace('font-', '');
-        newClasses = newClasses.replace(/\bfont-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (propKey === 'alignment') {
-        newClasses = newClasses.replace(/\btext-(left|center|right|justify)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'textColor') {
-        const hex = value.match(/#([0-9a-f]{6})/i)?.[1] || (value.includes('text-slate-900') ? '0F172A' : value.includes('text-white') ? 'FFFFFF' : value.includes('text-emerald-600') ? '059669' : value.includes('text-blue-600') ? '2563EB' : value.includes('text-rose-600') ? 'E11D48' : '0F172A');
-        updated.textColor = hex;
-        newClasses = newClasses.replace(/\btext-(slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(50|100|200|300|400|500|600|700|800|900|950)\b|\btext-(white|black)\b|\btext-\[#[0-9a-fA-F]{3,8}\]\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'backgroundColor') {
-        updated.bgFill = value.replace('bg-', '');
-        newClasses = newClasses.replace(/\bbg-(transparent|white|black|slate-\d+|emerald-\d+|blue-\d+|rose-\d+|pink-\d+)\b|\bbg-\[#[0-9a-fA-F]{3,8}\]\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'display') {
-        updated.display = value;
-        newClasses = newClasses.replace(/\b(block|inline-block|inline|flex|inline-flex|grid|hidden)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'flexDirection') {
-        newClasses = newClasses.replace(/\b(flex-row|flex-col|flex-row-reverse|flex-col-reverse)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'justifyContent') {
-        newClasses = newClasses.replace(/\bjustify-(start|end|center|between|around|evenly)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'alignItems') {
-        newClasses = newClasses.replace(/\bitems-(start|end|center|baseline|stretch)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'gap') {
-        newClasses = newClasses.replace(/\bgap-\d+\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'borderRadius') {
-        updated.borderRadius = value;
-        newClasses = newClasses.replace(/\brounded(-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full)?\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'borderWidth') {
-        newClasses = newClasses.replace(/\bborder(-[0248])?\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'borderColor') {
-        newClasses = newClasses.replace(/\bborder-(slate|emerald|blue|rose|transparent)-\d+\b|\bborder-(transparent|white|black)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'fontFamily') {
-        updated.typeface = value === 'font-sans' ? 'Inter' : value === 'font-mono' ? 'Mono' : 'Inter';
-        newClasses = newClasses.replace(/\bfont-(sans|serif|mono)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'fontStyle') {
-        newClasses = newClasses.replace(/\b(italic|not-italic)\b/, '').trim();
-        if (value === 'italic') newClasses = `${newClasses} italic`.trim();
-      } else if (property === 'textDecoration') {
-        newClasses = newClasses.replace(/\b(underline|no-underline|line-through)\b/, '').trim();
-        if (value === 'underline') newClasses = `${newClasses} underline`.trim();
-      } else if (property === 'width') {
-        updated.width = value;
-        newClasses = newClasses.replace(/\bw-(auto|full|1\/2|1\/3|2\/3|1\/4|3\/4|fit)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      } else if (property === 'maxWidth') {
-        updated.maxWidth = value;
-        newClasses = newClasses.replace(/\bmax-w-(none|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)\b/, '').trim();
-        newClasses = `${newClasses} ${value}`.trim();
-      }
-      updated.classes = newClasses;
-      return { ...prev, [selectedLayer]: updated };
+      return { ...prev, [selectedLayer]: applyTokenSnapshot(el, propKey, value, scope) };
     });
     void triggerBackendPreview('style', {
       property: propKey,
       value,
-      breakpoint: activeBreakpoint || activeVariant || '',
+      breakpoint: scope,
+    }, undefined, commitVisual);
+  };
+
+  const applyStylePreset = (preset: { id?: string; label: string; changes: Array<{ property: string; value: string }>; fontUrl?: string }) => {
+    if (!selectedLayer || preset.changes.length === 0) return;
+    const explicitScope = activeBreakpoint || activeVariant || '';
+    const curClasses = (latestElementsRef.current[selectedLayer] || activeElement)?.classes || '';
+    const presetScope = resolveEffectiveStyleScope(curClasses, preset.changes[0].property, explicitScope);
+    const commitVisual = () => setElements((prev) => {
+      let el = prev[selectedLayer];
+      if (!el) return prev;
+      for (const ch of preset.changes) {
+        el = applyTokenSnapshot(el, ch.property, ch.value, presetScope);
+      }
+      return { ...prev, [selectedLayer]: el };
+    });
+    const fontChange = preset.changes.find(c => c.property === 'fontFamily');
+    void triggerBackendPreview('style', {
+      property: preset.changes[0].property,
+      value: preset.changes[0].value,
+      changes: preset.changes,
+      summaryLabel: `${preset.label} style`,
+      fontUrl: preset.fontUrl || (fontChange ? googleFontsStylesheetUrlForUtility(fontChange.value) || undefined : undefined),
+      utilities: preset.changes.map(c => ({ property: c.property, utility: c.value })),
+      breakpoint: presetScope,
     }, undefined, commitVisual);
   };
 
@@ -4206,6 +4531,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         const next = queuedSelectionRef.current;
         queuedSelectionRef.current = undefined;
         setSelectedLayerState(next);
+        if (next && sourceSelections.current[next]) {
+          sourceSelection.current = sourceSelections.current[next];
+          void sourceCanvas.current?.command('select', sourceSelections.current[next]).catch(() => { });
+        } else if (next === null) {
+          sourceSelection.current = null;
+          void sourceCanvas.current?.command('select', null).catch(() => { });
+        }
       }
       return;
     }
@@ -4224,7 +4556,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (!success) await sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]);
     }).catch(error => showToast(error.message)).finally(() => {
       inlineCommittingRef.current = false; setInlineCommitKey(null);
-      if (queuedSelectionRef.current !== undefined) { setSelectedLayerState(queuedSelectionRef.current); queuedSelectionRef.current = undefined; }
+      if (queuedSelectionRef.current !== undefined) {
+        const next = queuedSelectionRef.current;
+        queuedSelectionRef.current = undefined;
+        setSelectedLayerState(next);
+        if (next && sourceSelections.current[next]) {
+          sourceSelection.current = sourceSelections.current[next];
+          void sourceCanvas.current?.command('select', sourceSelections.current[next]).catch(() => { });
+        } else if (next === null) {
+          sourceSelection.current = null;
+          void sourceCanvas.current?.command('select', null).catch(() => { });
+        }
+      }
     });
   };
   const cancelInlineText = (key: string) => {
@@ -4305,15 +4648,31 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   };
 
   const stepFontSize = (delta: number) => {
-    const currentClass = activeElement.classes.match(/text-(xs|sm|base|lg|xl|[2-7]xl)/)?.[0] || 'text-base';
-    const curIdx = (styleOptions.fontSize as readonly string[]).indexOf(currentClass);
-    const nextIdx = Math.max(0, Math.min(styleOptions.fontSize.length - 1, (curIdx >= 0 ? curIdx : 2) + delta));
-    const nextVal = styleOptions.fontSize[nextIdx];
+    const tokens = scopeTokens(activeElement.classes);
+    const currentClass = tokens.find(t => /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/.test(t)) || 'text-base';
+    const sizes = styleOptions.fontSize as readonly string[];
+    let curIdx = sizes.indexOf(currentClass);
+    if (curIdx < 0) {
+      const pxMatch = currentClass.match(/^text-\[(\d+(?:\.\d+)?)px\]$/);
+      const px = pxMatch ? parseFloat(pxMatch[1]) : FONT_SIZE_TO_PX[currentClass.replace('text-', '')] || parseFloat(String(previewStyleFor(activeElement).fontSize || '16')) || 16;
+      const nearest = findNearestFontSizeStep(`text-[${Math.round(px)}px]`).token;
+      curIdx = sizes.indexOf(nearest);
+      if (curIdx < 0) {
+        let bestDist = Infinity;
+        sizes.forEach((tok, i) => {
+          const tPx = FONT_SIZE_TO_PX[tok.replace('text-', '')] || 16;
+          const dist = Math.abs(tPx - px);
+          if (dist < bestDist) { bestDist = dist; curIdx = i; }
+        });
+      }
+    }
+    const nextIdx = Math.max(0, Math.min(sizes.length - 1, (curIdx >= 0 ? curIdx : 2) + delta));
+    const nextVal = sizes[nextIdx];
     updateStyle('fontSize', nextVal);
   };
 
   const stepPadding = (delta: number) => {
-    const currentClass = `p-${activeElement.paddingLeft || '4'}`;
+    const currentClass = scopeTokens(activeElement.classes).find(t => /^p-\d+$/.test(t)) || 'p-4';
     const curIdx = (styleOptions.padding as readonly string[]).indexOf(currentClass);
     const nextIdx = Math.max(0, Math.min(styleOptions.padding.length - 1, (curIdx >= 0 ? curIdx : 4) + delta));
     const nextVal = styleOptions.padding[nextIdx];
@@ -4340,6 +4699,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     '5xl': 48,
     '6xl': 60,
     '7xl': 72,
+    '8xl': 96,
+    '9xl': 128,
   };
 
   const toggleBold = () => {
@@ -4378,7 +4739,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       },
       {
         zoom: selectedLayer ? resolveStageScale(selectedLayer) : (typeof canvasZoom === 'number' ? canvasZoom : 1),
-        viewportWidth: actualViewportWidth ?? viewportWidth ?? 1280,
+        viewportWidth: (actualViewportWidth > 0 ? actualViewportWidth : null) ?? viewportWidth ?? 1280,
         activeBreakpoint,
         activeVariant,
         usesDrafts,
@@ -4468,7 +4829,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const selectedNode = elementRefs.current[selectedLayer];
     const alignment = alignmentToken.slice(5) || (selectedNode ? getComputedStyle(selectedNode.querySelector('h1, p, button, a') || selectedNode).textAlign : 'left');
     const AlignmentIcon = alignment === 'center' ? AlignCenter : alignment === 'right' || alignment === 'end' ? AlignRight : AlignLeft;
-    const sizes = [12, 14, 16, 18, 20, 24, 30, 36, 48, 60, 72];
+    const sizes = [12, 14, 16, 18, 20, 24, 30, 36, 48, 60, 72, 96, 128];
     const authoredSize = tokens.find(token => (styleOptions.fontSize as readonly string[]).includes(token));
     const renderedSize = Number.parseFloat(String(activeElement.previewStyle?.fontSize || ''));
     const customSize = Number.isFinite(renderedSize) && (!authoredSize || Math.abs(renderedSize - sizes[(styleOptions.fontSize as readonly string[]).indexOf(authoredSize)]) > .1);
@@ -4493,7 +4854,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign}
         style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }}
         onClick={event => event.stopPropagation()}
-        onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setShowQuickActions(false); }}>
+        onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) { setShowQuickActions(false); setShowFontPicker(false); } }}>
         <div className={reviewStyles.formattingBar}>
           {isActionElement ? (
             <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => {
@@ -4520,14 +4881,24 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               }
             }}><Pencil size={13} strokeWidth={1.7} /><span>Edit text</span></button>
             <span className={reviewStyles.formatDivider} aria-hidden="true" />
-            <label className={reviewStyles.primaryFormatSelect}>
-              <span aria-hidden="true">Aa<ChevronDown size={10} /></span>
-              <select aria-label="Typeface" disabled={locked} value={tokens.find(token => ['font-sans', 'font-serif', 'font-mono'].includes(token)) || ''}
-                onChange={event => updateStyle('fontFamily', event.target.value)}>
-                <option value="" disabled>Inherited typeface</option><option value="font-sans">Project sans</option>
-                <option value="font-serif">Project serif</option><option value="font-mono">Project mono</option>
-              </select>
-            </label>
+            <button
+              type="button"
+              aria-label="Typeface"
+              aria-haspopup="dialog"
+              aria-expanded={showFontPicker}
+              disabled={locked}
+              title={formatFontFamilyLabel(tokens.find(token => isValidFontFamilyUtility(token)) || '')}
+              onClick={() => {
+                setShowQuickActions(false);
+                setShowFontPicker(v => !v);
+              }}
+              className="h-[26px] px-2 rounded-[6px] flex items-center gap-1 text-[11.5px] font-medium text-[#1F2D24] hover:bg-[#F2F5F3] transition cursor-pointer disabled:opacity-40 max-w-[118px]"
+            >
+              <span className="truncate">
+                {formatFontFamilyLabel(tokens.find(token => isValidFontFamilyUtility(token)) || '') || 'Aa'}
+              </span>
+              <ChevronDown size={10} className="shrink-0 opacity-70" />
+            </button>
             <label className={reviewStyles.fontSizeControl}>
               <span className="sr-only">Font size</span>
               <select disabled={locked} value={customSize ? '__computed' : authoredSize || ''}
@@ -4564,38 +4935,98 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             <MoreHorizontal size={16} />
           </button>
         </div>
+        {showFontPicker && (
+          <div
+            className="self-start"
+            style={
+              typeof window !== 'undefined' && (formattingPosition?.top || 0) > window.innerHeight - 320
+                ? { position: 'absolute', bottom: 'calc(100% + 6px)', left: 0, zIndex: 90 }
+                : { marginTop: 6, zIndex: 90 }
+            }
+          >
+            <TypographyPicker
+              currentFontUtility={tokens.find(token => isValidFontFamilyUtility(token)) || ''}
+              disabled={locked}
+              onSelectFont={value => updateStyle('fontFamily', value)}
+              onSelectPreset={preset => applyStylePreset(preset)}
+              onClose={() => setShowFontPicker(false)}
+            />
+          </div>
+        )}
         {showQuickActions && <div id="selection-formatting-details" role="dialog" aria-label="Quick actions"
           data-formatting-details className={`${reviewStyles.formatDetails} ${windowMode ? reviewStyles.compactDetails : ''}`}>
-          {!windowMode && (
-            <>
-              <div className={reviewStyles.formatDetailsHeading}><span>{activeCapabilities.isText ? 'Text options' : 'Element options'}</span>
-                <button type="button" aria-label="Close formatting options" onClick={() => { setShowQuickActions(false); formattingMoreRef.current?.focus(); }}><X size={13} /></button>
-              </div>
-              {activeCapabilities.toolbar.controls.fontStyle.visible && (
-                <div className={reviewStyles.formatOptionRow}><span>Style</span><div className={reviewStyles.formatButtonGroup}>
-                  <button type="button" aria-label="Toggle italic" aria-pressed={isItalic} disabled={locked} onClick={toggleItalic}><i>I</i><span>Italic</span></button>
-                  <button type="button" aria-label="Toggle underline" aria-pressed={isUnderline} disabled={locked} onClick={toggleUnderline}><u>U</u><span>Underline</span></button>
-                </div></div>
-              )}
-              {colorSections.map(({ label, property, colors }) => (
+          <>
+            <div className={reviewStyles.formatDetailsHeading}><span>{activeCapabilities.isText ? 'Text options' : 'Element options'}</span>
+              <button type="button" aria-label="Close formatting options" onClick={() => { setShowQuickActions(false); formattingMoreRef.current?.focus(); }}><X size={13} /></button>
+            </div>
+            {activeCapabilities.toolbar.controls.fontStyle.visible && (
+              <div className={reviewStyles.formatOptionRow}><span>Style</span><div className={reviewStyles.formatButtonGroup}>
+                <button type="button" aria-label="Toggle italic" aria-pressed={isItalic} disabled={locked} onClick={toggleItalic}><i>I</i><span>Italic</span></button>
+                <button type="button" aria-label="Toggle underline" aria-pressed={isUnderline} disabled={locked} onClick={toggleUnderline}><u>U</u><span>Underline</span></button>
+              </div></div>
+            )}
+            {colorSections.map(({ label, property, colors }) => {
+              const prefix = property === 'textColor' ? 'text' : 'bg';
+              const currentColorTok = [...tokens].reverse().find(tok => matchPropertyToken(property, tok)) || '';
+              const currentHex = extractHexFromColorToken(currentColorTok);
+              return (
                 <div className={reviewStyles.formatColorSection} key={label}>
-                  <span>{label}</span><div className={reviewStyles.formatSwatches} role="group" aria-label={label}>
-                    {colors.map(([name, value, color]) => <button type="button" key={value} disabled={locked}
+                  <span>{label}</span>
+                  <div className={reviewStyles.formatSwatches} role="group" aria-label={label}>
+                    <label
+                      title={`Custom ${label.toLowerCase()}`}
+                      aria-label={`Custom ${label.toLowerCase()}`}
+                      style={{
+                        position: 'relative',
+                        display: 'grid',
+                        placeItems: 'center',
+                        width: 26,
+                        height: 26,
+                        borderRadius: '50%',
+                        cursor: locked ? 'default' : 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 19,
+                          height: 19,
+                          borderRadius: '50%',
+                          border: '1px solid rgba(0,0,0,0.12)',
+                          background: 'conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                        }}
+                      />
+                      <input
+                        type="color"
+                        disabled={locked}
+                        defaultValue={currentHex}
+                        key={`quick-${property}-${currentHex}`}
+                        aria-label={`${label}: Custom color`}
+                        onChange={(e) => {
+                          const nextVal = `${prefix}-[${e.target.value.toLowerCase()}]`;
+                          if (nextVal === currentColorTok) return;
+                          if (quickColorTimerRef.current) clearTimeout(quickColorTimerRef.current);
+                          quickColorTimerRef.current = setTimeout(() => updateStyle(property, nextVal), 150);
+                        }}
+                        style={{ position: 'absolute', inset: 0, opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+                      />
+                    </label>
+                    {colors.slice(0, 7).map(([name, value, color]) => <button type="button" key={value} disabled={locked}
                       aria-label={`${label}: ${name}`} title={name} aria-pressed={tokens.includes(value)}
                       onClick={() => updateStyle(property, value)}>
                       <span style={{ background: color }} className={value === 'bg-transparent' ? reviewStyles.noFill : undefined} />
                     </button>)}
                   </div>
                 </div>
-              ))}
-              {canArrange && <div className={reviewStyles.arrangeOptions} role="group" aria-label="Order in container">
-                <span>Order in container</span><div className="flex gap-2">
-                  <button type="button" disabled={locked || siblingIndex === 0} onClick={() => { setShowQuickActions(false); reorderSibling('earlier'); }}><ArrowUp size={13} /><span>Move earlier</span></button>
-                  <button type="button" disabled={locked || siblingIndex === siblings.length - 1} onClick={() => { setShowQuickActions(false); reorderSibling('later'); }}><ArrowDown size={13} /><span>Move later</span></button>
-                </div>
-              </div>}
-            </>
-          )}
+              );
+            })}
+            {canArrange && <div className={reviewStyles.arrangeOptions} role="group" aria-label="Order in container">
+              <span>Order in container</span><div className="flex gap-2">
+                <button type="button" disabled={locked || siblingIndex === 0} onClick={() => { setShowQuickActions(false); reorderSibling('earlier'); }}><ArrowUp size={13} /><span>Move earlier</span></button>
+                <button type="button" disabled={locked || siblingIndex === siblings.length - 1} onClick={() => { setShowQuickActions(false); reorderSibling('later'); }}><ArrowDown size={13} /><span>Move later</span></button>
+              </div>
+            </div>}
+          </>
           <div className={reviewStyles.formatMenuFooter}>
             {usesDrafts && !activeVariant && !activeBreakpoint && (
               <button type="button" disabled={locked} onClick={() => { if (!selectedLayer) return; destinationSource.current = selectedLayer; setDestinationMode(true); setShowQuickActions(false); }}>
@@ -4669,8 +5100,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (selectedLayer !== layerKey || !elements[layerKey]) return null;
     const zoomVal = resolveStageScale(layerKey);
     const renderedElem = elements[layerKey] || activeElement;
-    const currentW = selection.rect.width;
-    const currentH = selection.rect.height;
+    const activeDrag = directDragRef.current;
+    const isActiveBoxDrag = Boolean(
+      activeDrag &&
+      activeDrag.key === layerKey &&
+      activeDrag.moved &&
+      (activeDrag.type === 'resize' || activeDrag.type === 'fontSize')
+    );
+    const currentW = isActiveBoxDrag ? activeDrag!.nextWidth : selection.rect.width;
+    const currentH = isActiveBoxDrag ? activeDrag!.nextHeight : selection.rect.height;
     const currentRadius = renderedElem.borderRadius || selection.computed.borderRadius || '0px';
 
     const iframeDoc = sourceCanvas.current?.getDocument?.();
@@ -4745,7 +5183,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
     // SVG outline path offset outside
     const isTextSelection = elCaps.archetype === 'text';
-    const fontSizePx = parseFloat(selection.computed?.fontSize || '16') || 16;
+    const liveFontSize =
+      isActiveBoxDrag && activeDrag?.type === 'fontSize' && targetEl
+        ? getComputedStyle(targetEl).fontSize
+        : selection.computed?.fontSize;
+    const fontSizePx = parseFloat(liveFontSize || '16') || 16;
     const padX = isTextSelection ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
     const padY = isTextSelection ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
     const outlinePath =
@@ -4791,6 +5233,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         data-sn-archetype={elCaps.archetype}
         data-aspect-locked={elCaps.handles.aspectRatioLocked ? 'true' : undefined}
         data-selection-oriented={isOriented ? 'true' : undefined}
+        data-base-pad-x={String(padX)}
+        data-base-pad-y={String(padY)}
+        onClick={e => e.stopPropagation()}
         onDoubleClick={e => {
           e.stopPropagation();
           if (elCaps.isText) {
@@ -4831,7 +5276,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         {elCaps.move.anchorVisible && (
           <div
             data-sn-move-anchor="true"
-            data-move-placement={selection.rect.top * zoomVal < 42 ? 'below' : 'above'}
+            data-move-placement={(() => {
+              let docScrollY = 0;
+              try {
+                docScrollY = sourceCanvas.current?.getFrame?.()?.contentWindow?.scrollY ?? sourceCanvas.current?.getDocument?.()?.documentElement?.scrollTop ?? 0;
+              } catch {
+                docScrollY = 0;
+              }
+              return (selection.rect.top - docScrollY) * zoomVal < 42 ? 'below' : 'above';
+            })()}
             className={reviewStyles.moveAnchor}
           >
             {renderMoveControl()}
@@ -4910,6 +5363,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             title="Press and drag up or down to resize text · Double-click to edit copy"
             className={reviewStyles.textSizeCenterZone}
             onPointerDown={startFontSizeScrub}
+            onClick={e => e.stopPropagation()}
             onKeyDown={(e) => {
               if (e.key === 'ArrowUp') {
                 e.preventDefault();
@@ -4942,14 +5396,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 };
               }
 
-              const cursorClass = isOriented
-                ? ''
-                : h.dir === 'ne' || h.dir === 'sw'
-                  ? reviewStyles.westCorner
-                  : h.dir === 'nw' || h.dir === 'se'
-                    ? reviewStyles.eastCorner
-                    : '';
-
               return (
                 <button
                   key={h.dir}
@@ -4971,7 +5417,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   aria-valuenow={Math.round(boxW)}
                   aria-valuetext={`${Math.round(boxW)} pixels wide`}
                   aria-pressed={isResizing && resizeHandle === h.dir}
-                  className={`${reviewStyles.resizeHandle} ${h.styleClass} ${cursorClass} ${isCorner ? reviewStyles.handleCorner : reviewStyles.handleSide}`}
+                  className={`${reviewStyles.resizeHandle} ${h.styleClass} ${isCorner ? reviewStyles.handleCorner : reviewStyles.handleSide}`}
                   style={customStyle}
                   onPointerDown={e => startResize(h.dir, e)}
                   onKeyDown={resizeWithKeyboard}
@@ -5021,11 +5467,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             role="status"
             aria-label="Draft status"
             aria-live="polite"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 transition-colors ${
-              isTransient
-                ? 'bg-slate-100 text-slate-700 border border-slate-200'
-                : 'bg-emerald-50 text-emerald-800 border border-emerald-200/80'
-            }`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 transition-colors ${isTransient
+              ? 'bg-slate-100 text-slate-700 border border-slate-200'
+              : 'bg-emerald-50 text-emerald-800 border border-emerald-200/80'
+              }`}
           >
             {isTransient ? (
               <LoaderCircle size={11} className="animate-spin text-slate-500" />
@@ -5419,11 +5864,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                         type="button"
                         aria-pressed={!browseMode}
                         onClick={() => setBrowseMode(false)}
-                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer ${
-                          !browseMode
-                            ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                            : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
-                        }`}
+                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer ${!browseMode
+                          ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                          : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
+                          }`}
                       >
                         <MousePointer2 size={11} className="stroke-[2.2]" />
                         <span>Edit</span>
@@ -5440,11 +5884,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           setSelectedLayerState(null);
                           setBrowseMode(true);
                         }}
-                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-                          browseMode
-                            ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                            : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
-                        }`}
+                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default ${browseMode
+                          ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                          : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
+                          }`}
                       >
                         <Play size={10} className="stroke-[2.2] fill-current" />
                         <span>Browse</span>
@@ -5481,7 +5924,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 </header>
               )}
 
-              {(!windowMode && usesDrafts) && <EditorDraftStatus status={draftStatus} />}
+              {usesDrafts && <EditorDraftStatus status={draftStatus} />}
 
               {/* Canvas Main Scroll Area */}
               <main
@@ -5518,7 +5961,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 </EditorSurface>
 
                 {/* Transparent event shield during active drag */}
-                <div ref={eventShieldRef} className={reviewStyles.eventShield} style={{ display: 'none' }} />
+                <div ref={eventShieldRef} className={reviewStyles.eventShield} style={{ display: 'none' }} onClick={e => e.stopPropagation()} />
 
                 {/* Smart snapping guides */}
                 <div ref={guideVRef} className={reviewStyles.smartGuideV} style={{ display: 'none' }} />
@@ -5589,6 +6032,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 activeToolOverride={rightDockTool}
                 onActiveToolChange={setRightDockTool}
                 onUpdateStyle={updateStyle}
+                onApplyTextPreset={applyStylePreset}
+                onApplyStylePreset={applyStylePreset}
                 onRequestSave={requestSave}
                 onDiscardDraft={() => void discardPendingEdit()}
                 onDeselect={() => setSelectedLayer(null)}
@@ -5955,7 +6400,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                             </div>
                           </div>
 
-                          <AppearanceControls key={selectedLayer} classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
+                          <AppearanceControls key={`${selectedLayer || activeElement.id || activeElement.filePath}:${activeBreakpoint || activeVariant}`} classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
                           <ConstraintControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} capabilities={activeCapabilities} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
 
                           <section className={reviewStyles.interactions} aria-label="Transitions">
@@ -6125,16 +6570,26 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 <div className="flex items-center justify-between">
                                   <span className={reviewStyles.propertyLabel}>Typeface</span>
                                   <div className="relative w-36">
-                                    <select
-                                      value={scopeTokens(activeElement.classes).find(token => ['font-sans', 'font-serif', 'font-mono'].includes(token)) || ''}
-                                      onChange={e => updateStyle('fontFamily', e.target.value)}
-                                      className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                    >
-                                      <option value="" disabled>Inherited</option>
-                                      <option value="font-sans">Project sans</option>
-                                      <option value="font-serif">Project serif</option>
-                                      <option value="font-mono">Project mono</option>
-                                    </select>
+                                    {(() => {
+                                      const authoredFont = scopeTokens(activeElement.classes).find(token => isValidFontFamilyUtility(token)) || '';
+                                      const inCatalog = TYPOGRAPHY_FONT_OPTIONS.some(o => o.utility === authoredFont);
+                                      return (
+                                        <select
+                                          disabled={busy || isApplying || reviewBlocking || destinationMode}
+                                          value={authoredFont}
+                                          onChange={e => updateStyle('fontFamily', e.target.value)}
+                                          className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669] disabled:opacity-50"
+                                        >
+                                          <option value="" disabled>Inherited</option>
+                                          {authoredFont && !inCatalog && (
+                                            <option value={authoredFont} disabled>{formatFontFamilyLabel(authoredFont)}</option>
+                                          )}
+                                          {TYPOGRAPHY_FONT_OPTIONS.map(opt => (
+                                            <option key={opt.id} value={opt.utility}>{opt.label}</option>
+                                          ))}
+                                        </select>
+                                      );
+                                    })()}
                                     <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
                                   </div>
                                 </div>
@@ -6144,9 +6599,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                   <span className={reviewStyles.propertyLabel}>Weight</span>
                                   <div className="relative w-36">
                                     <select
+                                      disabled={busy || isApplying || reviewBlocking || destinationMode}
                                       value={scopeTokens(activeElement.classes).find(token => /^font-(normal|medium|semibold|bold|extrabold)$/.test(token)) || ''}
                                       onChange={e => updateStyle('fontWeight', e.target.value)}
-                                      className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
+                                      className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669] disabled:opacity-50"
                                     >
                                       <option value="" disabled>Inherited</option>
                                       <option value="font-normal">Regular</option>
@@ -6163,23 +6619,35 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 <div className="flex items-center justify-between">
                                   <span className={reviewStyles.propertyLabel}>Size</span>
                                   <div className="relative w-36">
-                                    <select
-                                      value={scopeTokens(activeElement.classes).find(token => /^text-(xs|sm|base|lg|xl|[2-7]xl)$/.test(token)) || ''}
-                                      onChange={(e) => updateStyle('fontSize', e.target.value)}
-                                      className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669]"
-                                    >
-                                      <option value="" disabled>Inherited</option>
-                                      <option value="text-xs">Extra small</option>
-                                      <option value="text-sm">SM</option>
-                                      <option value="text-base">Base</option>
-                                      <option value="text-lg">LG</option>
-                                      <option value="text-xl">XL</option>
-                                      <option value="text-2xl">2XL</option>
-                                      <option value="text-3xl">3XL</option>
-                                      <option value="text-4xl">4XL</option>
-                                      <option value="text-5xl">5XL</option>
-                                      <option value="text-6xl">6XL</option>
-                                    </select>
+                                    {(() => {
+                                      const authoredFontToken = scopeTokens(activeElement.classes).find(token => /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/.test(token)) || '';
+                                      const presetFontTokens = ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl', 'text-8xl', 'text-9xl'];
+                                      const hasCustomFontToken = Boolean(authoredFontToken) && !presetFontTokens.includes(authoredFontToken);
+                                      return (
+                                        <select
+                                          disabled={busy || isApplying || reviewBlocking || destinationMode}
+                                          value={authoredFontToken}
+                                          onChange={(e) => updateStyle('fontSize', e.target.value)}
+                                          className="w-full bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 appearance-none focus:outline-none focus:border-[#059669] disabled:opacity-50"
+                                        >
+                                          <option value="" disabled>Inherited</option>
+                                          {hasCustomFontToken && <option value={authoredFontToken} disabled>{authoredFontToken.replace(/^text-\[|\]$/g, '')}</option>}
+                                          <option value="text-xs">Extra small</option>
+                                          <option value="text-sm">SM</option>
+                                          <option value="text-base">Base</option>
+                                          <option value="text-lg">LG</option>
+                                          <option value="text-xl">XL</option>
+                                          <option value="text-2xl">2XL</option>
+                                          <option value="text-3xl">3XL</option>
+                                          <option value="text-4xl">4XL</option>
+                                          <option value="text-5xl">5XL</option>
+                                          <option value="text-6xl">6XL</option>
+                                          <option value="text-7xl">7XL</option>
+                                          <option value="text-8xl">8XL</option>
+                                          <option value="text-9xl">9XL</option>
+                                        </select>
+                                      );
+                                    })()}
                                     <ChevronDown size={12} className="text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
                                   </div>
                                 </div>
@@ -6196,8 +6664,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                       <button
                                         key={al.id}
                                         type="button"
+                                        disabled={busy || isApplying || reviewBlocking || destinationMode}
                                         onClick={() => updateStyle('textAlign', al.id)}
-                                        className={`flex-1 py-1 flex items-center justify-center rounded text-xs transition cursor-pointer ${activeElement.classes.includes(al.id) || (al.id === 'text-left' && !activeElement.classes.includes('text-center') && !activeElement.classes.includes('text-right'))
+                                        className={`flex-1 py-1 flex items-center justify-center rounded text-xs transition cursor-pointer disabled:opacity-50 ${activeElement.classes.includes(al.id) || (al.id === 'text-left' && !activeElement.classes.includes('text-center') && !activeElement.classes.includes('text-right'))
                                           ? 'bg-white text-emerald-700 shadow-2xs font-semibold'
                                           : 'text-slate-400 hover:text-slate-700'
                                           }`}
@@ -6212,7 +6681,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 {/* Color */}
                                 <div className="flex items-center justify-between">
                                   <span className={reviewStyles.propertyLabel}>Color</span>
-                                  <select aria-label="Text color" value={scopeTokens(activeElement.classes).find(token => ['text-slate-900', 'text-slate-600', 'text-emerald-600', 'text-blue-600', 'text-rose-600', 'text-white', 'text-black'].includes(token)) || ''} onChange={e => updateStyle('textColor', e.target.value)} className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs">
+                                  <select aria-label="Text color" disabled={busy || isApplying || reviewBlocking || destinationMode} value={scopeTokens(activeElement.classes).find(token => ['text-slate-900', 'text-slate-600', 'text-emerald-600', 'text-blue-600', 'text-rose-600', 'text-white', 'text-black'].includes(token)) || ''} onChange={e => updateStyle('textColor', e.target.value)} className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs disabled:opacity-50">
                                     <option value="" disabled>Inherited / custom</option>
                                     <option value="text-slate-900">Charcoal</option><option value="text-slate-600">Gray</option>
                                     <option value="text-emerald-600">Green</option><option value="text-blue-600">Blue</option>
@@ -6226,16 +6695,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                   <input
                                     type="text"
                                     aria-label="Content"
+                                    disabled={busy || isApplying || reviewBlocking || destinationMode || !activeCapabilities.toolbar.controls.editText.enabled}
                                     value={draftText}
+                                    onFocus={() => { cancelledContentRef.current = false; }}
                                     onChange={(e) => setDraftText(e.target.value)}
-                                    onBlur={() => { if (draftText !== activeElement.text) updateText(draftText); }}
+                                    onBlur={() => { if (!cancelledContentRef.current && draftText !== activeElement.text && draftText.trim()) updateText(draftText); }}
                                     onKeyDown={(e) => {
                                       e.stopPropagation();
-                                      if (e.key === 'Enter') e.currentTarget.blur();
-                                      if (e.key === 'Escape') setDraftText(activeElement.text || '');
+                                      if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+                                      if (e.key === 'Escape') { e.preventDefault(); cancelledContentRef.current = true; setDraftText(activeElement.text || ''); e.currentTarget.blur(); }
                                     }}
                                     placeholder="Edit text content..."
-                                    className="w-36 bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#059669]"
+                                    className="w-36 bg-white border border-[#E2E8F0] rounded-md px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-[#059669] disabled:opacity-50"
                                   />
                                 </div>
                               </div>

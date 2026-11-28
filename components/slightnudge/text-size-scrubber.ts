@@ -54,6 +54,13 @@ export function findNearestFontSizeStep(fontSizeValue: string | number): FontSiz
       if (found) return found;
     }
 
+    // 2.5 Arbitrary pixel/length token (e.g. "text-[53px]" or "text-[length:53px]")
+    const arbitrary = fontSizeValue.match(/\btext-\[(?:length:)?(\d+(?:\.\d+)?)px\]/);
+    if (arbitrary) {
+      const px = parseFloat(arbitrary[1]);
+      if (!Number.isNaN(px)) return findClosestStepByPx(px);
+    }
+
     // 3. Pixel string match (e.g. "36px")
     const pxNum = parseFloat(fontSizeValue);
     if (!Number.isNaN(pxNum)) {
@@ -115,5 +122,21 @@ export function calculateScrubbedFontSize(
     rawPx,
     changed: newStep.token !== startStep.token,
     stepOffset,
+  };
+}
+
+/**
+ * Returns the exact Tailwind font-size token for a pixel value:
+ * named scale preset when exact, otherwise arbitrary `text-[<px>px]`.
+ */
+export function exactFontSizeStep(px: number): FontSizeStep {
+  const rounded = Math.max(10, Math.min(160, Math.round(px)));
+  const exact = FONT_SIZE_SCALE.find(s => s.px === rounded);
+  if (exact) return exact;
+  return {
+    token: `text-[${rounded}px]`,
+    px: rounded,
+    rem: Number((rounded / 16).toFixed(4)),
+    label: `${rounded}px`,
   };
 }

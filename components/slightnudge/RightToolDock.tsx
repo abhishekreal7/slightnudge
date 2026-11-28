@@ -1,5 +1,6 @@
 'use client';
 
+import type { TextStylePreset } from '@/lib/slightnudge/typography-presets';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronDown,
@@ -26,7 +27,9 @@ import {
   appleTypographyStyle,
 } from './FramerControls';
 import { AppearanceControls } from './AppearanceControls';
+import { ColorPicker } from './ColorPicker';
 import { capabilitiesFor, type ElementCapabilities } from '@/lib/editor/capabilities';
+import { matchPropertyToken } from '@/lib/slightnudge/surface-presets';
 
 export type DockTool =
   | 'inspect'
@@ -77,6 +80,8 @@ export interface RightToolDockProps {
   activeToolOverride?: DockTool | undefined;
   onActiveToolChange?: (tool: DockTool) => void;
   onUpdateStyle: (property: string, value: string) => void;
+  onApplyTextPreset?: (preset: TextStylePreset) => void;
+  onApplyStylePreset?: (preset: { id: string; label: string; changes: Array<{ property: string; value: string }>; fontUrl?: string }) => void;
   onRequestSave: () => void;
   onDiscardDraft: () => void;
   onDeselect: () => void;
@@ -108,6 +113,8 @@ export function RightToolDock({
   activeToolOverride,
   onActiveToolChange,
   onUpdateStyle,
+  onApplyTextPreset,
+  onApplyStylePreset,
   onRequestSave,
   onDiscardDraft,
   onDeselect,
@@ -186,10 +193,34 @@ export function RightToolDock({
   const tagLabel = activeElement.tag ? `<${activeElement.tag.split('.')[0]}>` : 'Element';
   const showTooltips = activeTool === null;
 
+  const scopedList = activeElement.classes
+    .split(/\s+/)
+    .map(t => t.replace(/^!|!$/g, ''))
+    .filter(t => scope ? t.startsWith(`${scope}:`) && !t.slice(scope.length + 1).includes(':') : !t.includes(':'))
+    .map(t => (scope ? t.slice(scope.length + 1) : t));
   const widthVal =
-    activeElement.width || activeElement.classes.match(/\bw-(auto|full|1\/2|1\/3|2\/3|1\/4|3\/4|fit)\b/)?.[0] || '';
-  const colsMatch = activeElement.classes.match(/\bgrid-cols-(\d+)\b/);
-  const colsVal = colsMatch ? colsMatch[0] : 'grid-cols-1';
+    (!scope ? activeElement.width : '') ||
+    [...scopedList].reverse().find(t => matchPropertyToken('width', t)) ||
+    '';
+  const isCustomWidth = Boolean(widthVal) && !['w-auto', 'w-full', 'w-1/2', 'w-fit'].includes(widthVal);
+  const heightVal = [...scopedList].reverse().find(t => matchPropertyToken('height', t)) || '';
+  const aspectVal = [...scopedList].reverse().find(t => matchPropertyToken('aspectRatio', t)) || '';
+  const positionVal = [...scopedList].reverse().find(t => matchPropertyToken('position', t)) || '';
+  const zIndexVal = [...scopedList].reverse().find(t => matchPropertyToken('zIndex', t)) || '';
+  const currentBgColor = [...scopedList].reverse().find(t => matchPropertyToken('backgroundColor', t)) || '';
+  const currentTextColor = [...scopedList].reverse().find(t => matchPropertyToken('textColor', t)) || '';
+  const colsMatch = scopedList.find(t => /^grid-cols-(?:\d+|\[[^\]]+\])$/.test(t));
+  const colsVal = colsMatch || '';
+  const isCustomCols = Boolean(colsVal) && !['grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'grid-cols-4'].includes(colsVal);
+
+  const normalizeSizeInput = (prefix: 'w' | 'h', raw: string): string | null => {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) return null;
+    if (/^(auto|full|screen|min|max|fit|px)$/.test(clean)) return `${prefix}-${clean}`;
+    if (/^\d+(?:\.\d+)?$/.test(clean)) return `${prefix}-[${clean}px]`;
+    if (/^\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh|dvh|svh|lvh|ch)$/.test(clean)) return `${prefix}-[${clean}]`;
+    return null;
+  };
 
   const railBtnClass = (active: boolean) =>
     `w-[38px] h-[38px] rounded-full flex items-center justify-center transition-all cursor-pointer ${active
@@ -555,30 +586,128 @@ export function RightToolDock({
 
                 {activeTool === 'layout' && (
                   <div className="space-y-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <label className="text-[11.5px] text-[#627168] font-medium tracking-[-0.01em]">Width</label>
-                        <span className="font-mono text-[10px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[4px] border border-[#E1E7E3] tracking-tight tabular-nums">
-                          {widthVal || 'inherited'}
-                        </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <label className="text-[11px] text-[#627168] font-medium">Width</label>
+                          <input
+                            type="text"
+                            aria-label="Custom width"
+                            disabled={styleDisabled}
+                            defaultValue={widthVal.startsWith('w-[') ? widthVal.slice(3, -1) : widthVal.replace(/^w-/, '')}
+                            key={`w:${widthVal}`}
+                            placeholder="auto"
+                            onBlur={(e) => {
+                              const util = normalizeSizeInput('w', e.target.value);
+                              if (util && util !== widthVal) onUpdateStyle('width', util);
+                            }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                            className="h-5 w-16 rounded border border-[#DCE3DF] bg-white px-1 text-right font-mono text-[10px] text-[#1D2B24] outline-none focus:border-[#16845B]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <select
+                            aria-label="Width"
+                            disabled={styleDisabled}
+                            title={styleDisabled ? styleDisabledReason : undefined}
+                            value={widthVal}
+                            onChange={(e) => onUpdateStyle('width', e.target.value)}
+                            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
+                          >
+                            <option value="" disabled className="bg-white text-slate-900">Preset…</option>
+                            {isCustomWidth && <option value={widthVal} disabled className="bg-white text-slate-900">{widthVal}</option>}
+                            <option value="w-auto" className="bg-white text-slate-900">Auto</option>
+                            <option value="w-full" className="bg-white text-slate-900">Full (100%)</option>
+                            <option value="w-1/2" className="bg-white text-slate-900">1/2 (50%)</option>
+                            <option value="w-fit" className="bg-white text-slate-900">Fit content</option>
+                          </select>
+                          <ChevronDown size={11} className="text-[#64746C] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
                       </div>
-                      <div className="relative">
-                        <select
-                          aria-label="Width"
-                          disabled={styleDisabled}
-                          title={styleDisabled ? styleDisabledReason : undefined}
-                          value={widthVal}
-                          onChange={(e) => onUpdateStyle('width', e.target.value)}
-                          className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
-                        >
-                          <option value="" disabled className="bg-white text-slate-900">Inherited / custom</option>
-                          <option value="w-auto" className="bg-white text-slate-900">Auto</option>
-                          <option value="w-full" className="bg-white text-slate-900">Full</option>
-                          <option value="w-1/2" className="bg-white text-slate-900">1/2</option>
-                          <option value="w-fit" className="bg-white text-slate-900">Fit</option>
-                        </select>
-                        <ChevronDown size={12} className="text-[#64746C] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <label className="text-[11px] text-[#627168] font-medium">Height</label>
+                          <input
+                            type="text"
+                            aria-label="Custom height"
+                            disabled={styleDisabled}
+                            defaultValue={heightVal.startsWith('h-[') ? heightVal.slice(3, -1) : heightVal.replace(/^h-/, '')}
+                            key={`h:${heightVal}`}
+                            placeholder="auto"
+                            onBlur={(e) => {
+                              const util = normalizeSizeInput('h', e.target.value);
+                              if (util && util !== heightVal) onUpdateStyle('height', util);
+                            }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                            className="h-5 w-16 rounded border border-[#DCE3DF] bg-white px-1 text-right font-mono text-[10px] text-[#1D2B24] outline-none focus:border-[#16845B]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <select
+                            aria-label="Height"
+                            disabled={styleDisabled}
+                            value={heightVal}
+                            onChange={(e) => onUpdateStyle('height', e.target.value)}
+                            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
+                          >
+                            <option value="" disabled className="bg-white text-slate-900">Preset…</option>
+                            {heightVal && !['h-auto', 'h-full', 'h-screen', 'h-fit'].includes(heightVal) && (
+                              <option value={heightVal} disabled className="bg-white text-slate-900">{heightVal}</option>
+                            )}
+                            <option value="h-auto" className="bg-white text-slate-900">Auto</option>
+                            <option value="h-full" className="bg-white text-slate-900">Full</option>
+                            <option value="h-screen" className="bg-white text-slate-900">Screen (100vh)</option>
+                            <option value="h-fit" className="bg-white text-slate-900">Fit content</option>
+                          </select>
+                          <ChevronDown size={11} className="text-[#64746C] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
                       </div>
+                    </div>
+
+                    {/* Aspect Ratio + Position + Z-Index */}
+                    <div className="grid grid-cols-3 gap-1">
+                      <select
+                        aria-label="Aspect Ratio"
+                        disabled={styleDisabled}
+                        value={aspectVal}
+                        onChange={(e) => onUpdateStyle('aspectRatio', e.target.value)}
+                        className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1 text-[10.5px] font-medium text-[#1D2B24]"
+                      >
+                        <option value="" disabled>Ratio</option>
+                        <option value="aspect-auto">Auto</option>
+                        <option value="aspect-square">1:1</option>
+                        <option value="aspect-video">16:9</option>
+                      </select>
+                      <select
+                        aria-label="Position"
+                        disabled={styleDisabled}
+                        value={positionVal}
+                        onChange={(e) => onUpdateStyle('position', e.target.value)}
+                        className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1 text-[10.5px] font-medium text-[#1D2B24]"
+                      >
+                        <option value="" disabled>Pos</option>
+                        <option value="static">Static</option>
+                        <option value="relative">Relative</option>
+                        <option value="sticky">Sticky</option>
+                        <option value="absolute">Absolute</option>
+                        <option value="fixed">Fixed</option>
+                      </select>
+                      <select
+                        aria-label="Z-Index"
+                        disabled={styleDisabled}
+                        value={zIndexVal}
+                        onChange={(e) => onUpdateStyle('zIndex', e.target.value)}
+                        className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1 text-[10.5px] font-medium text-[#1D2B24]"
+                      >
+                        <option value="" disabled>Z-Index</option>
+                        <option value="z-auto">Auto</option>
+                        <option value="z-0">z-0</option>
+                        <option value="z-10">z-10</option>
+                        <option value="z-20">z-20</option>
+                        <option value="z-30">z-30</option>
+                        <option value="z-50">z-50</option>
+                      </select>
                     </div>
 
                     {caps.inspector.controls.gridTemplateColumns.visible && (
@@ -586,7 +715,7 @@ export function RightToolDock({
                         <div className="flex items-center justify-between">
                           <label className="text-[11.5px] text-[#627168] font-medium tracking-[-0.01em]">Layout columns</label>
                           <span className="font-mono text-[10px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[4px] border border-[#E1E7E3] tracking-tight tabular-nums">
-                            {colsVal}
+                            {colsVal || 'auto'}
                           </span>
                         </div>
                         <div className="relative">
@@ -598,7 +727,8 @@ export function RightToolDock({
                             onChange={(e) => onUpdateStyle('gridTemplateColumns', e.target.value)}
                             className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2.5 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] appearance-none focus:outline-none focus:border-[#16845B] cursor-pointer transition disabled:opacity-40"
                           >
-                            <option value="" disabled className="bg-white text-slate-900">Columns</option>
+                            <option value="" disabled className="bg-white text-slate-900">Columns (auto)</option>
+                            {isCustomCols && <option value={colsVal} disabled className="bg-white text-slate-900">{colsVal}</option>}
                             <option value="grid-cols-1" className="bg-white text-slate-900">1 Col</option>
                             <option value="grid-cols-2" className="bg-white text-slate-900">2 Cols</option>
                             <option value="grid-cols-3" className="bg-white text-slate-900">3 Cols</option>
@@ -630,6 +760,7 @@ export function RightToolDock({
                       disabled={styleDisabled || !caps.inspector.sections.typography.enabled}
                       disabledReason={!caps.inspector.sections.typography.enabled ? (caps.inspector.sections.typography.reason || styleDisabledReason) : styleDisabledReason}
                       onChange={onUpdateStyle}
+                      onApplyPreset={onApplyTextPreset}
                     />
                   ) : (
                     <p className="py-3 text-[11px] text-[#64746C]">Typography controls apply only to text-capable elements.</p>
@@ -643,67 +774,30 @@ export function RightToolDock({
                     disabled={styleDisabled}
                     disabledReason={styleDisabledReason}
                     onChange={onUpdateStyle}
+                    onBatchChange={onApplyStylePreset ? (changes, label) => onApplyStylePreset({ id: 'spacing-batch', label: label || 'Spacing', changes }) : undefined}
                   />
                 )}
 
                 {activeTool === 'colors' && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="text-[11px] text-[#627168] font-medium mb-1.5 block">Background Fill</label>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {[
-                          { label: 'Slate 900', class: 'bg-slate-900', ring: 'ring-black/15' },
-                          { label: 'Emerald 600', class: 'bg-emerald-600', ring: 'ring-emerald-600/25' },
-                          { label: 'Royal Blue', class: 'bg-blue-600', ring: 'ring-blue-600/25' },
-                          { label: 'Purple 600', class: 'bg-purple-600', ring: 'ring-purple-600/25' },
-                          { label: 'Rose 500', class: 'bg-rose-500', ring: 'ring-rose-500/25' },
-                          { label: 'Amber 500', class: 'bg-amber-500', ring: 'ring-amber-500/25' },
-                          { label: 'Pure White', class: 'bg-white', ring: 'ring-black/15' },
-                          { label: 'Transparent', class: 'bg-transparent', ring: 'ring-black/15' },
-                        ].map((c) => (
-                          <button
-                            key={c.class}
-                            type="button"
-                            disabled={styleDisabled}
-                            title={styleDisabled ? styleDisabledReason : c.label}
-                            onClick={() => onUpdateStyle('backgroundColor', c.class)}
-                            className="h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[11px] font-medium tracking-[-0.015em] text-[#2E3C35] hover:text-[#14221B] transition cursor-pointer"
-                          >
-                            <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${c.class} ${c.ring} ring-1`} />
-                            <span className="truncate">{c.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  <div className="space-y-3.5">
+                    <ColorPicker
+                      label="Background Fill"
+                      prefix="bg"
+                      value={currentBgColor}
+                      disabled={styleDisabled}
+                      onChange={(util) => onUpdateStyle('backgroundColor', util)}
+                    />
 
                     {caps.inspector.controls.textColor.visible && (
-                    <div>
-                      <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1.5 block">Text Color</label>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {[
-                          { label: 'Dark Slate', class: 'text-slate-900', bg: 'bg-slate-900' },
-                          { label: 'Muted Slate', class: 'text-slate-500', bg: 'bg-slate-500' },
-                          { label: 'Pure White', class: 'text-white', bg: 'bg-white' },
-                          { label: 'Emerald 600', class: 'text-emerald-600', bg: 'bg-emerald-600' },
-                          { label: 'Royal Blue', class: 'text-blue-600', bg: 'bg-blue-600' },
-                          { label: 'Purple 600', class: 'text-purple-600', bg: 'bg-purple-600' },
-                          { label: 'Rose 500', class: 'text-rose-500', bg: 'bg-rose-500' },
-                          { label: 'Amber 500', class: 'text-amber-500', bg: 'bg-amber-500' },
-                        ].map((tc) => (
-                          <button
-                            key={tc.class}
-                            type="button"
-                            disabled={disabled || !caps.inspector.controls.textColor.enabled}
-                            title={!caps.inspector.controls.textColor.enabled ? caps.inspector.controls.textColor.reason : tc.label}
-                            onClick={() => onUpdateStyle('textColor', tc.class)}
-                            className="h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[11px] font-medium tracking-[-0.015em] text-[#2E3C35] hover:text-[#14221B] transition cursor-pointer disabled:opacity-40"
-                          >
-                            <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${tc.bg} ring-1 ring-black/15`} />
-                            <span className="truncate">{tc.label}</span>
-                          </button>
-                        ))}
+                      <div className="pt-2.5 border-t border-[#E8EEEA]">
+                        <ColorPicker
+                          label="Text Color"
+                          prefix="text"
+                          value={currentTextColor}
+                          disabled={disabled || !caps.inspector.controls.textColor.enabled}
+                          onChange={(util) => onUpdateStyle('textColor', util)}
+                        />
                       </div>
-                    </div>
                     )}
                   </div>
                 )}
@@ -720,6 +814,7 @@ export function RightToolDock({
 
                 {activeTool === 'effects' && (
                   <AppearanceControls
+                    key={`${selectedLayer || activeElement.id || activeElement.filePath}:${scope}`}
                     defaultOpen
                     classes={activeElement.classes}
                     computed={computed}
@@ -727,6 +822,7 @@ export function RightToolDock({
                     disabled={styleDisabled || !caps.inspector.tools.effects.enabled}
                     disabledReason={!caps.inspector.tools.effects.enabled ? (caps.inspector.tools.effects.reason || styleDisabledReason) : styleDisabledReason}
                     onChange={onUpdateStyle}
+                    onApplyPreset={onApplyStylePreset}
                   />
                 )}
 

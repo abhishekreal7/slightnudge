@@ -297,6 +297,26 @@ export function findProjectCssEntry(projectDir: string): CssEntryInfo | null {
     if (!candidatePaths.includes(p)) candidatePaths.push(p);
   }
 
+  const tailwindIndicator = /@import\s+['"]tailwindcss['"]|@tailwind\s+(base|components|utilities)/;
+
+  const checkCandidates = (paths: string[]): CssEntryInfo | null => {
+    for (const p of paths) {
+      if (existsSync(p)) {
+        try {
+          const content = readFileSync(p, 'utf8');
+          if (tailwindIndicator.test(content)) {
+            const stat = statSync(p);
+            return { filePath: p, content, mtimeMs: stat.mtimeMs };
+          }
+        } catch {}
+      }
+    }
+    return null;
+  };
+
+  const fastMatch = checkCandidates(candidatePaths);
+  if (fastMatch) return fastMatch;
+
   function scanForCssFiles(dir: string, depth = 0): string[] {
     if (depth > 4) return [];
     let results: string[] = [];
@@ -315,26 +335,8 @@ export function findProjectCssEntry(projectDir: string): CssEntryInfo | null {
     return results;
   }
 
-  const allScanned = scanForCssFiles(projectDir);
-  for (const sc of allScanned) {
-    if (!candidatePaths.includes(sc)) candidatePaths.push(sc);
-  }
-
-  const tailwindIndicator = /@import\s+['"]tailwindcss['"]|@tailwind\s+(base|components|utilities)/;
-
-  for (const p of candidatePaths) {
-    if (existsSync(p)) {
-      try {
-        const content = readFileSync(p, 'utf8');
-        if (tailwindIndicator.test(content)) {
-          const stat = statSync(p);
-          return { filePath: p, content, mtimeMs: stat.mtimeMs };
-        }
-      } catch {}
-    }
-  }
-
-  return null;
+  const scannedPaths = scanForCssFiles(projectDir).filter(sc => !candidatePaths.includes(sc));
+  return checkCandidates(scannedPaths);
 }
 
 export function findProjectTailwindConfig(projectDir: string): { filePath: string; mtimeMs: number } | null {

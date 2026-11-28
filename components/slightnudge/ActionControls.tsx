@@ -31,8 +31,18 @@ export function ActionControls({ selectionKey, source, attributes, parentPreview
   const locked = disabled || scoped || instances > 1;
   const change = async (property: ActionProperty, value: string) => {
     setPending(current => ({ ...current, [property]: value }));
-    try { await onChange(property, value); }
-    finally { setPending(current => { const next = { ...current }; delete next[property]; return next; }); }
+    try {
+      const ok = await onChange(property, value);
+      if (ok !== true) {
+        if (property === 'href') setHref(info?.fields.href?.value || '');
+        setError('This action change was not applied.');
+      }
+    } catch (cause) {
+      if (property === 'href') setHref(info?.fields.href?.value || '');
+      setError(cause instanceof Error ? cause.message : 'This action could not be updated.');
+    } finally {
+      setPending(current => { const next = { ...current }; delete next[property]; return next; });
+    }
   };
   const commitHref = () => {
     focused.current = false;

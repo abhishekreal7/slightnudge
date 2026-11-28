@@ -105,6 +105,7 @@ export function prepareDraftTarget(options: InspectOptions, parentId?: string, s
         }
         const value = Node.isJsxExpression(child) ? child.getExpression() : undefined; return value && Node.isStringLiteral(value) ? value.getLiteralValue() : undefined;
       };
+      const projectRoot = findProjectRoot(options.filePath);
       for (let index = 0; index < baseNodes.length; index++) {
         if(componentDependencies.some(record=>record.instance&&record.definition===sourcePath&&record.nativeIndex===index))continue;
         const oldClass = literalClass(baseNodes[index]), newClass = literalClass(resultNodes[index]);
@@ -132,11 +133,13 @@ export function prepareDraftTarget(options: InspectOptions, parentId?: string, s
         const elementId = idValue && Node.isStringLiteral(idValue) ? idValue.getLiteralValue() : undefined;
         let css = '';
         for (const utility of (newClass || '').split(/\s+/).filter(token => token && !(oldClass || '').split(/\s+/).includes(token))) {
-          const compiled = await verifyTailwindClass(utility, findProjectRoot(options.filePath));
+          const compiled = await verifyTailwindClass(utility, projectRoot);
           if (!compiled.verified) throw new Error(compiled.error || `Cannot render ${utility} in the project.`);
-          css += (compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css || ''}\n}` : compiled.css || '') + '\n';
+          if (oldClass === newClass || !newClass) {
+            css += (compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css || ''}\n}` : compiled.css || '') + '\n';
+          }
         }
-        if (oldClass !== newClass && newClass) css = await compileScopedProjectClasses(newClass, findProjectRoot(options.filePath), { ...location(index), elementId });
+        if (oldClass !== newClass && newClass) css = await compileScopedProjectClasses(newClass, projectRoot, { ...location(index), elementId });
         // A text-only draft does not own the class attribute. Animation and
         // widget runtimes may add classes after hydration; replay/verification
         // must preserve those unless this draft actually changes the classes.

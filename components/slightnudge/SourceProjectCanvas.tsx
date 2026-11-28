@@ -65,7 +65,7 @@ export interface SourceCanvasHandle {
   reload(selection?: SourceSelection, expectedClass?: string, expectedText?: string, expectedBatch?: CanvasRenderPatch[]): Promise<void>;
   getFrame?(): HTMLIFrameElement | null;
   getDocument?(): Document | null;
-  updateSelectionRect?(rect: { left: number; top: number; width: number; height: number }): void;
+  updateSelectionRect?(rect: { left: number; top: number; width: number; height: number }, computedFontSize?: string): void;
   updateSelectionRectDirect?(rect: { left?: number; top?: number; width?: number; height?: number }): void;
   updateSelectionTransform?(dx: number, dy: number): void;
   measureNow?(): void;
@@ -142,7 +142,8 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     };
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
-      const box = iframe.getBoundingClientRect(), scale = box.width / iframe.clientWidth;
+      const box = iframe.getBoundingClientRect();
+      const scale = iframe.clientWidth > 0 ? box.width / iframe.clientWidth : 1;
       iframe.dispatchEvent(new CustomEvent('slightnudge:canvas-wheel', { bubbles: true, detail: { deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode, ctrlKey: event.ctrlKey, metaKey: event.metaKey, clientX: box.left + event.clientX * scale, clientY: box.top + event.clientY * scale } }));
     };
     measureRef.current = measure;
@@ -160,30 +161,42 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     const mainCanvas = document.querySelector('main[data-editor-canvas]');
 
     let observedEl: HTMLElement | null = null;
+    let observedKey: string | undefined = undefined;
     let targetObserver: ResizeObserver | null = null;
     let mutationObserver: MutationObserver | null = null;
     let lastSyncTop = -1;
     let lastSyncLeft = -1;
     let lastSyncWidth = -1;
     let lastSyncHeight = -1;
+    let lastSyncFontSize = '';
+    let lastSyncedHalo: Element | null = null;
+    let needsStyleCheck = true;
 
     const syncSelectionPosition = () => {
-      if (typeof window !== 'undefined' && (window as any).__slightnudge_move_active) return;
+      if (typeof window !== 'undefined' && ((window as any).__slightnudge_gesture_active || (window as any).__slightnudge_move_active)) return;
       const doc = frame.current?.contentDocument;
       if (doc && selected.current) {
-        const targetEl = findSourceElementInDocument(doc, selected.current);
+        const selectionKey = selected.current.key;
+        const targetEl = (observedEl && observedEl.isConnected && selectionKey && observedKey === selectionKey)
+          ? observedEl
+          : findSourceElementInDocument(doc, selected.current);
         if (targetEl && targetEl.isConnected && selectionBoxRef.current) {
-          if (targetEl !== observedEl) {
+          if (targetEl !== observedEl || observedKey !== selectionKey) {
             targetObserver?.disconnect();
             mutationObserver?.disconnect();
             observedEl = targetEl;
+            observedKey = selectionKey;
+            needsStyleCheck = true;
+            lastSyncedHalo = null;
             targetObserver = new ResizeObserver(() => {
+              needsStyleCheck = true;
               syncSelectionPosition();
             });
             targetObserver.observe(targetEl);
             if (targetEl.parentElement) targetObserver.observe(targetEl.parentElement);
 
             mutationObserver = new MutationObserver(() => {
+              needsStyleCheck = true;
               syncSelectionPosition();
             });
             mutationObserver.observe(targetEl, {
@@ -200,7 +213,11 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
           const left = r.left + offsetLeft;
           const liveW = r.width;
           const liveH = r.height;
+          const halo = selectionBoxRef.current.querySelector('path[class*="outlineHalo"]');
+          const haloRemounted = halo !== lastSyncedHalo;
           if (
+            !needsStyleCheck &&
+            !haloRemounted &&
             Math.abs(top - lastSyncTop) < 0.25 &&
             Math.abs(left - lastSyncLeft) < 0.25 &&
             Math.abs(liveW - lastSyncWidth) < 0.25 &&
@@ -208,10 +225,15 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
           ) {
             return;
           }
+          needsStyleCheck = false;
+          const liveComputed = targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl);
+          const fontSizeCss = liveComputed?.fontSize || selected.current.computed?.fontSize || '16px';
+          const fontSizeChanged = fontSizeCss !== lastSyncFontSize || fontSizeCss !== selected.current.computed?.fontSize;
           lastSyncTop = top;
           lastSyncLeft = left;
           lastSyncWidth = liveW;
           lastSyncHeight = liveH;
+          lastSyncFontSize = fontSizeCss;
           const oldRect = selected.current.rect;
           const newRect = { top, left, width: liveW, height: liveH };
           selectionBoxRef.current.style.top = `${top}px`;
@@ -220,30 +242,59 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
           selectionBoxRef.current.style.height = `${liveH}px`;
           selectionBoxRef.current.style.transform = '';
 
-          // Instant synchronized SVG outline adaptation so the layout window acts as siamese twins with zero lag
-          const fontSizePx = parseFloat(selected.current.computed?.fontSize || '16') || 16;
-          const isText = /^(h[1-6]|p|span|a|button|label|strong|em|small|b|i)$/i.test(selected.current.tagName);
-          const padX = isText ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
-          const padY = isText ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
-          const d = buildRoundedRectPath(-padX, -padY, liveW + padX * 2, liveH + padY * 2, { tl: 2, tr: 2, br: 2, bl: 2 });
-          const halo = selectionBoxRef.current.querySelector('path[class*="outlineHalo"]');
-          const accent = selectionBoxRef.current.querySelector('path[class*="outlineAccent"]');
-          halo?.setAttribute('d', d);
-          accent?.setAttribute('d', d);
+          const sizeChanged = !oldRect || Math.abs(liveW - oldRect.width) > 0.25 || Math.abs(liveH - oldRect.height) > 0.25;
+          const isOriented = Boolean(selectionBoxRef.current.querySelector('[data-selection-oriented="true"]'));
+          if (!isOriented && (sizeChanged || fontSizeChanged || haloRemounted)) {
+            const fontSizePx = parseFloat(fontSizeCss) || 16;
+            const overlayBox = selectionBoxRef.current.querySelector<HTMLElement>('[data-sn-selection-box="true"]');
+            const isText = overlayBox?.dataset.selectionVariant
+              ? overlayBox.dataset.selectionVariant === 'text'
+              : /^(h[1-6]|p|span|a|button|label|strong|em|small|b|i)$/i.test(selected.current.tagName);
+            const padX = isText ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
+            const padY = isText ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
+            if (overlayBox) {
+              overlayBox.style.setProperty('--pad-x', `${padX}px`);
+              overlayBox.style.setProperty('--pad-y', `${padY}px`);
+              overlayBox.dataset.basePadX = String(padX);
+              overlayBox.dataset.basePadY = String(padY);
+            }
+            const parseCorner = (val?: string) => {
+              if (!val) return 0;
+              const px = val.endsWith('%')
+                ? (parseFloat(val) / 100) * Math.min(liveW, liveH)
+                : parseFloat(val);
+              return Number.isFinite(px) && px > 0 ? Math.min(px, Math.min(liveW, liveH) / 2) + 2 : 0;
+            };
+            const d = buildRoundedRectPath(-padX, -padY, liveW + padX * 2, liveH + padY * 2, {
+              tl: parseCorner(liveComputed?.borderTopLeftRadius),
+              tr: parseCorner(liveComputed?.borderTopRightRadius),
+              br: parseCorner(liveComputed?.borderBottomRightRadius),
+              bl: parseCorner(liveComputed?.borderBottomLeftRadius),
+            });
+            const accent = selectionBoxRef.current.querySelector('path[class*="outlineAccent"]');
+            halo?.setAttribute('d', d);
+            accent?.setAttribute('d', d);
+            lastSyncedHalo = halo;
+          } else if (halo) {
+            lastSyncedHalo = halo;
+          }
 
-          selected.current = {
+          const nextSelection: SourceSelection = {
             ...selected.current,
             rect: newRect,
+            computed: fontSizeChanged ? { ...selected.current.computed, fontSize: fontSizeCss } : selected.current.computed,
           };
+          selected.current = nextSelection;
           if (
+            fontSizeChanged ||
             !oldRect ||
             Math.abs(oldRect.width - newRect.width) > 0.5 ||
             Math.abs(oldRect.height - newRect.height) > 0.5 ||
             Math.abs(oldRect.left - newRect.left) > 0.5 ||
             Math.abs(oldRect.top - newRect.top) > 0.5
           ) {
-            setGeometry(prev => (prev ? { ...prev, rect: newRect } : prev));
-            props.current.onGeometry?.({ ...selected.current, rect: newRect });
+            setGeometry(prev => (prev ? { ...prev, rect: newRect, computed: nextSelection.computed } : prev));
+            props.current.onGeometry?.(nextSelection);
           }
         }
       }
@@ -370,7 +421,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
       if (!url || event.origin !== new URL(url).origin || event.source !== frame.current?.contentWindow) return;
       const message = event.data;
       if (message?.channel !== 'slightnudge') return;
-      if ((message.type === 'bridge-ready' || message.type === 'source-selection') && typeof message.session === 'string' && message.session) {
+      if (message.type === 'bridge-ready' && typeof message.session === 'string' && message.session && (!repositoryId || message.repositoryId === repositoryId)) {
         if (session.current !== message.session) {
           session.current = message.session;
         }
@@ -381,7 +432,7 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
         if (message.type === 'source-canvas-wheel') {
           const iframe = frame.current, box = iframe?.getBoundingClientRect();
           if (!iframe || !box || !Number.isFinite(message.clientX) || !Number.isFinite(message.clientY) || Math.abs(message.clientX) > 20000 || Math.abs(message.clientY) > 60000) return;
-          const scale = box.width / iframe.clientWidth;
+          const scale = iframe.clientWidth > 0 ? box.width / iframe.clientWidth : 1;
           iframe.dispatchEvent(new CustomEvent('slightnudge:canvas-wheel', { bubbles: true, detail: { ...message, clientX: box.left + message.clientX * scale, clientY: box.top + message.clientY * scale } })); return;
         }
       }
@@ -559,16 +610,24 @@ export const SourceProjectCanvas = forwardRef<SourceCanvasHandle, {
     syncSelection: () => {
       syncSelectionRef.current?.();
     },
-    updateSelectionRect: (rect: { left: number; top: number; width: number; height: number }) => {
+    updateSelectionRect: (rect: { left: number; top: number; width: number; height: number }, computedFontSize?: string) => {
       if (selectionBoxRef.current) {
         if (typeof rect.left === 'number') selectionBoxRef.current.style.left = `${rect.left}px`;
         if (typeof rect.top === 'number') selectionBoxRef.current.style.top = `${rect.top}px`;
         if (typeof rect.width === 'number') selectionBoxRef.current.style.width = `${rect.width}px`;
         if (typeof rect.height === 'number') selectionBoxRef.current.style.height = `${rect.height}px`;
       }
-      setGeometry(prev => (prev ? { ...prev, rect: { ...prev.rect, ...rect } } : prev));
+      setGeometry(prev => (prev ? {
+        ...prev,
+        rect: { ...prev.rect, ...rect },
+        computed: computedFontSize ? { ...prev.computed, fontSize: computedFontSize } : prev.computed,
+      } : prev));
       if (selected.current) {
-        selected.current = { ...selected.current, rect: { ...selected.current.rect, ...rect } };
+        selected.current = {
+          ...selected.current,
+          rect: { ...selected.current.rect, ...rect },
+          computed: computedFontSize ? { ...selected.current.computed, fontSize: computedFontSize } : selected.current.computed,
+        };
       }
     },
     updateSelectionRectDirect: (rect: { left?: number; top?: number; width?: number; height?: number }) => {

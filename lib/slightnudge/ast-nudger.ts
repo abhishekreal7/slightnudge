@@ -838,7 +838,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   };
 }
 
-export type EditableStyleProperty = LayoutProperty | 'flexBasis' | 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderColor' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export type EditableStyleProperty = LayoutProperty | 'flexBasis' | 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'maxHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderTopWidth' | 'borderRightWidth' | 'borderBottomWidth' | 'borderLeftWidth' | 'borderStyle' | 'borderColor' | 'roundedTl' | 'roundedTr' | 'roundedBr' | 'roundedBl' | 'ringWidth' | 'ringColor' | 'opacity' | 'blur' | 'backdropBlur' | 'position' | 'zIndex' | 'top' | 'right' | 'bottom' | 'left' | 'inset' | 'cursor' | 'whitespace' | 'lineClamp' | 'scale' | 'rotate' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
 
 export interface ReorderOptions {
   filePath: string;
@@ -1493,8 +1493,8 @@ export function updateStaticJsxText(options: { sourceText?: string; filePath: st
 // Match colors only: bg-[length:...]/bg-[bottom]/gradients and text-[14px]
 // must survive a color edit. Custom/ambiguous color values still match here so
 // the existing custom-value guard can refuse replacing them without guessing.
-function colorUtilityPattern(prefix: 'bg' | 'text') {
-  return new RegExp(`^${prefix}-(?:(?:[a-z][a-z0-9-]*-\\d{2,3}|white|black|transparent|current|inherit)(?:/(?:\\d+(?:\\.\\d+)?|\\[[^\\]]+\\]))?|\\[(?:color:|#|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|light-dark|var)\\()[^\\]]*\\])$`);
+function colorUtilityPattern(prefix: 'bg' | 'text' | 'border' | 'ring') {
+  return new RegExp(`^${prefix}-(?:(?:[a-z][a-z0-9-]*-\\d{2,3}|white|black|transparent|current|inherit)(?:/(?:\\d+(?:\\.\\d+)?|\\[[^\\]]+\\]))?|\\[(?:color:|#|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|light-dark|var)\\()[^\\]]*\\](?:/(?:\\d+(?:\\.\\d+)?|\\[[^\\]]+\\]))?)$`);
 }
 
 const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values: Set<string> }> = {
@@ -1502,6 +1502,7 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   boxShadow: { pattern: shadowPattern, values: new Set(['shadow-none']) },
   minWidth: { pattern: /^min-w-.+$/, values: new Set(['min-w-0','min-w-full','min-w-min','min-w-max','min-w-fit']) },
   minHeight: { pattern: /^min-h-.+$/, values: new Set(['min-h-0','min-h-full','min-h-screen']) },
+  maxHeight: { pattern: /^max-h-.+$/, values: new Set(['max-h-none','max-h-full','max-h-screen','max-h-fit']) },
   height: { pattern: /^h-(?:auto|full|fit|min|max|screen|\d+(?:\.\d+)?|\[.+\])$/, values: new Set(['h-auto', 'h-full', 'h-fit', 'h-min', 'h-max', 'h-screen', 'h-16', 'h-20', 'h-24', 'h-28', 'h-32', 'h-36', 'h-40', 'h-48', 'h-56', 'h-64', 'h-72', 'h-80', 'h-96']) },
   overflow: { pattern: /^overflow-(?:visible|hidden|clip|scroll|auto)$/, values: new Set(['overflow-visible', 'overflow-hidden', 'overflow-clip', 'overflow-scroll', 'overflow-auto']) },
   flexGrow: { pattern: /^(?:grow|flex-grow)(?:-.+)?$/, values: new Set(['grow-0','grow']) },
@@ -1513,16 +1514,16 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   transitionDuration: { pattern: /^duration-.+$/, values: new Set(['duration-75', 'duration-100', 'duration-150', 'duration-200', 'duration-300', 'duration-500', 'duration-700', 'duration-1000']) },
   transitionDelay: { pattern: /^delay-.+$/, values: new Set(['delay-0', 'delay-75', 'delay-100', 'delay-150', 'delay-200', 'delay-300', 'delay-500', 'delay-700', 'delay-1000']) },
   transitionTimingFunction: { pattern: /^ease-.+$/, values: new Set(['ease-linear', 'ease-in', 'ease-out', 'ease-in-out']) },
-  fontSize: { pattern: /^text-(?:xs|sm|base|lg|xl|[2-7]xl|\[length:)/, values: new Set(['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl']) },
+  fontSize: { pattern: /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[(?:\d+(?:\.\d+)?(?:px|rem|em)|length:[^\]]+)\])/, values: new Set(['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl', 'text-6xl', 'text-7xl', 'text-8xl', 'text-9xl']) },
   fontWeight: { pattern: /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, values: new Set(['font-thin', 'font-extralight', 'font-light', 'font-normal', 'font-medium', 'font-semibold', 'font-bold', 'font-extrabold', 'font-black']) },
-  fontFamily: { pattern: /^font-(?:sans|serif|mono)$/, values: new Set(['font-sans', 'font-serif', 'font-mono']) },
-  lineHeight: { pattern: /^leading-(?:none|tight|snug|normal|relaxed|loose)$/, values: new Set(['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose']) },
-  letterSpacing: { pattern: /^tracking-(?:tighter|tight|normal|wide|wider|widest)$/, values: new Set(['tracking-tighter', 'tracking-tight', 'tracking-normal', 'tracking-wide', 'tracking-wider', 'tracking-widest']) },
+  fontFamily: { pattern: /^font-(?:sans|serif|mono|\[(?!\d+\])(?=[a-zA-Z_'"])[a-zA-Z0-9_,'"\-.]+\])$/, values: new Set(['font-sans', 'font-serif', 'font-mono']) },
+  lineHeight: { pattern: /^leading-(?:none|tight|snug|normal|relaxed|loose|\[[^\]]+\])$/, values: new Set(['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose']) },
+  letterSpacing: { pattern: /^tracking-(?:tighter|tight|normal|wide|wider|widest|\[-?\d+(?:\.\d+)?(?:em|rem|px)\])$/, values: new Set(['tracking-tighter', 'tracking-tight', 'tracking-normal', 'tracking-wide', 'tracking-wider', 'tracking-widest']) },
   textTransform: { pattern: /^(?:uppercase|lowercase|capitalize|normal-case)$/, values: new Set(['uppercase', 'lowercase', 'capitalize', 'normal-case']) },
-  textColor: { pattern: colorUtilityPattern('text'), values: new Set(['text-[#17211f]', 'text-[#697571]', 'text-[#176b55]', 'text-[#b43e35]', 'text-[#ffffff]', 'text-slate-900', 'text-slate-800', 'text-slate-700', 'text-slate-600', 'text-slate-500', 'text-slate-400', 'text-white', 'text-black', 'text-transparent', 'text-emerald-600', 'text-emerald-700', 'text-blue-600', 'text-rose-600', 'text-amber-600']) },
-  alignment: { pattern: /^text-(?:left|center|right|justify)$/, values: new Set(['text-left', 'text-center', 'text-right']) },
-  backgroundColor: { pattern: colorUtilityPattern('bg'), values: new Set(['bg-[#ffffff]', 'bg-[#f1f3f1]', 'bg-[#176b55]', 'bg-[#17211f]', 'bg-transparent', 'bg-white', 'bg-black', 'bg-slate-50', 'bg-slate-100', 'bg-slate-200', 'bg-slate-800', 'bg-slate-900', 'bg-emerald-500', 'bg-emerald-600', 'bg-emerald-700', 'bg-blue-500', 'bg-blue-600', 'bg-pink-500', 'bg-rose-500']) },
-  padding: { pattern: /^p[trblxy]?-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-10', 'p-12']) },
+  textColor: { pattern: colorUtilityPattern('text'), values: new Set(['text-[#17211f]', 'text-[#697571]', 'text-[#176b55]', 'text-[#b43e35]', 'text-[#ffffff]', 'text-slate-900', 'text-slate-800', 'text-slate-700', 'text-slate-600', 'text-slate-500', 'text-slate-400', 'text-white', 'text-black', 'text-transparent', 'text-emerald-600', 'text-emerald-700', 'text-blue-600', 'text-purple-600', 'text-rose-500', 'text-rose-600', 'text-amber-500', 'text-amber-600']) },
+  alignment: { pattern: /^text-(?:left|center|right|justify)$/, values: new Set(['text-left', 'text-center', 'text-right', 'text-justify']) },
+  backgroundColor: { pattern: colorUtilityPattern('bg'), values: new Set(['bg-[#ffffff]', 'bg-[#f1f3f1]', 'bg-[#176b55]', 'bg-[#17211f]', 'bg-transparent', 'bg-white', 'bg-black', 'bg-slate-50', 'bg-slate-100', 'bg-slate-200', 'bg-slate-800', 'bg-slate-900', 'bg-emerald-500', 'bg-emerald-600', 'bg-emerald-700', 'bg-blue-500', 'bg-blue-600', 'bg-purple-600', 'bg-pink-500', 'bg-rose-500', 'bg-amber-500']) },
+  padding: { pattern: /^p-(?:\d+(?:\.\d+)?|\[)/, values: new Set(['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-10', 'p-12']) },
   display: { pattern: /^(?:block|inline-block|flex|inline-flex|grid|hidden)$/, values: new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'hidden']) },
   width: { pattern: /^w-(?:auto|full|fit|min|max|screen|1\/2|1\/3|2\/3|1\/4|3\/4|\d+(?:\.\d+)?|\[.+\])$/, values: new Set(['w-auto', 'w-full', 'w-fit', 'w-min', 'w-max', 'w-1/2', 'w-1/3', 'w-2/3', 'w-1/4', 'w-3/4']) },
   paddingTop: { pattern: /^pt-[^:]+$/, values: new Set<string>() },
@@ -1541,20 +1542,46 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   aspectRatio: { pattern: /^aspect-[^:]+$/, values: new Set<string>() },
   paddingInline: { pattern: /^px-[^:]+$/, values: new Set<string>() },
   paddingBlock: { pattern: /^py-[^:]+$/, values: new Set<string>() },
-  marginInline: { pattern: /^mx-[^:]+$/, values: new Set<string>() },
-  marginBlock: { pattern: /^my-[^:]+$/, values: new Set<string>() },
-  margin: { pattern: /^m-[^:]+$/, values: new Set<string>() },
+  marginInline: { pattern: /^-?mx-[^:]+$/, values: new Set<string>() },
+  marginBlock: { pattern: /^-?my-[^:]+$/, values: new Set<string>() },
+  margin: { pattern: /^-?m-[^:]+$/, values: new Set<string>() },
   flexBasis: { pattern: /^basis-[^:]+$/, values: new Set<string>() },
-  maxWidth: { pattern: /^max-w-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)$/, values: new Set(['max-w-none', 'max-w-xs', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl']) },
-  gap: { pattern: /^gap-(?:0|1|2|3|4|6|8|10|12|16)$/, values: new Set(['gap-0', 'gap-1', 'gap-2', 'gap-3', 'gap-4', 'gap-6', 'gap-8', 'gap-10', 'gap-12', 'gap-16']) },
-  borderRadius: { pattern: /^rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?$/, values: new Set(['rounded-none', 'rounded-sm', 'rounded', 'rounded-md', 'rounded-lg', 'rounded-xl', 'rounded-2xl', 'rounded-3xl', 'rounded-full']) },
+  maxWidth: { pattern: /^max-w-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl|\[.+\])$/, values: new Set(['max-w-none', 'max-w-xs', 'max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl']) },
+  gap: { pattern: /^gap-(?:\d+(?:\.\d+)?|\[.+\])$/, values: new Set(['gap-0', 'gap-1', 'gap-2', 'gap-3', 'gap-4', 'gap-6', 'gap-8', 'gap-10', 'gap-12', 'gap-16']) },
+  borderRadius: { pattern: /^rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full|\[\d+(?:\.\d+)?(?:px|rem|%)\]))?$/, values: new Set(['rounded-none', 'rounded-sm', 'rounded', 'rounded-md', 'rounded-lg', 'rounded-xl', 'rounded-2xl', 'rounded-3xl', 'rounded-full']) },
+  roundedTl: { pattern: /^rounded-tl(?:-(?:none|sm|md|lg|xl|2xl|3xl|full|\[\d+(?:\.\d+)?(?:px|rem|%)\]))?$/, values: new Set<string>() },
+  roundedTr: { pattern: /^rounded-tr(?:-(?:none|sm|md|lg|xl|2xl|3xl|full|\[\d+(?:\.\d+)?(?:px|rem|%)\]))?$/, values: new Set<string>() },
+  roundedBr: { pattern: /^rounded-br(?:-(?:none|sm|md|lg|xl|2xl|3xl|full|\[\d+(?:\.\d+)?(?:px|rem|%)\]))?$/, values: new Set<string>() },
+  roundedBl: { pattern: /^rounded-bl(?:-(?:none|sm|md|lg|xl|2xl|3xl|full|\[\d+(?:\.\d+)?(?:px|rem|%)\]))?$/, values: new Set<string>() },
   justifyContent: { pattern: /^justify-(?:start|end|center|between|around|evenly)$/, values: new Set(['justify-start', 'justify-center', 'justify-between', 'justify-end', 'justify-around', 'justify-evenly']) },
-  alignItems: { pattern: /^items-(?:start|end|center|baseline|stretch)$/, values: new Set(['items-start', 'items-center', 'items-end', 'items-stretch']) },
-  flexDirection: { pattern: /^flex-(?:row|col)(?:-reverse)?$/, values: new Set(['flex-row', 'flex-col']) },
+  alignItems: { pattern: /^items-(?:start|end|center|baseline|stretch)$/, values: new Set(['items-start', 'items-center', 'items-end', 'items-baseline', 'items-stretch']) },
+  flexDirection: { pattern: /^flex-(?:row|col)(?:-reverse)?$/, values: new Set(['flex-row', 'flex-col', 'flex-row-reverse', 'flex-col-reverse']) },
   flexWrap: { pattern: /^flex-(?:wrap|nowrap|wrap-reverse)$/, values: new Set(['flex-wrap', 'flex-nowrap', 'flex-wrap-reverse']) },
   gridTemplateColumns: { pattern: /^grid-cols-.+$/, values: new Set(Array.from({ length: 12 }, (_, index) => `grid-cols-${index + 1}`)) },
-  borderWidth: { pattern: /^border(?:-[0248])?$/, values: new Set(['border-0', 'border', 'border-2', 'border-4', 'border-8']) },
-  borderColor: { pattern: /^border-(?:transparent|current|black|white|slate-\d{2,3}|emerald-\d{2,3}|blue-\d{2,3}|rose-\d{2,3}|gray-\d{2,3})|border-\[/, values: new Set(['border-transparent', 'border-slate-200', 'border-slate-300', 'border-slate-400', 'border-slate-700', 'border-slate-900', 'border-emerald-500', 'border-emerald-600', 'border-blue-500', 'border-blue-600', 'border-rose-500', 'border-white', 'border-black']) },
+  borderWidth: { pattern: /^border(?:-(?:0|2|4|8|\[\d+(?:\.\d+)?px\]))?$/, values: new Set(['border-0', 'border', 'border-2', 'border-4', 'border-8']) },
+  borderTopWidth: { pattern: /^border-t(?:-(?:0|2|4|8|\[\d+(?:\.\d+)?px\]))?$/, values: new Set<string>() },
+  borderRightWidth: { pattern: /^border-r(?:-(?:0|2|4|8|\[\d+(?:\.\d+)?px\]))?$/, values: new Set<string>() },
+  borderBottomWidth: { pattern: /^border-b(?:-(?:0|2|4|8|\[\d+(?:\.\d+)?px\]))?$/, values: new Set<string>() },
+  borderLeftWidth: { pattern: /^border-l(?:-(?:0|2|4|8|\[\d+(?:\.\d+)?px\]))?$/, values: new Set<string>() },
+  borderStyle: { pattern: /^border-(?:solid|dashed|dotted|double|none|hidden)$/, values: new Set(['border-solid', 'border-dashed', 'border-dotted', 'border-double', 'border-none']) },
+  borderColor: { pattern: colorUtilityPattern('border'), values: new Set(['border-transparent', 'border-slate-200', 'border-slate-300', 'border-slate-400', 'border-slate-700', 'border-slate-900', 'border-emerald-500', 'border-emerald-600', 'border-blue-500', 'border-blue-600', 'border-rose-500', 'border-white', 'border-black']) },
+  ringWidth: { pattern: /^ring(?:-(?:0|1|2|4|8|inset|\[\d+(?:\.\d+)?px\]))?$/, values: new Set(['ring-0', 'ring-1', 'ring-2', 'ring-4', 'ring-8', 'ring']) },
+  ringColor: { pattern: colorUtilityPattern('ring'), values: new Set<string>() },
+  opacity: { pattern: /^opacity-(?:\d{1,3}|\[.+\])$/, values: new Set<string>() },
+  blur: { pattern: /^blur(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|\[\d+(?:\.\d+)?px\]))?$/, values: new Set(['blur-none']) },
+  backdropBlur: { pattern: /^backdrop-blur(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|\[\d+(?:\.\d+)?px\]))?$/, values: new Set(['backdrop-blur-none']) },
+  position: { pattern: /^(?:static|relative|sticky|absolute|fixed)$/, values: new Set(['static', 'relative', 'sticky', 'absolute', 'fixed']) },
+  zIndex: { pattern: /^z-(?:auto|\d+|\[-?\d+\])$/, values: new Set(['z-auto', 'z-0', 'z-10', 'z-20', 'z-30', 'z-40', 'z-50']) },
+  top: { pattern: /^-?top-[^:]+$/, values: new Set<string>() },
+  right: { pattern: /^-?right-[^:]+$/, values: new Set<string>() },
+  bottom: { pattern: /^-?bottom-[^:]+$/, values: new Set<string>() },
+  left: { pattern: /^-?left-[^:]+$/, values: new Set<string>() },
+  inset: { pattern: /^-?inset-[^:]+$/, values: new Set<string>() },
+  cursor: { pattern: /^cursor-[a-z-]+$/, values: new Set<string>() },
+  whitespace: { pattern: /^whitespace-[a-z-]+$/, values: new Set<string>() },
+  lineClamp: { pattern: /^line-clamp-(?:none|[1-6])$/, values: new Set<string>() },
+  scale: { pattern: /^scale-(?:\d+|\[\d+(?:\.\d+)?\])$/, values: new Set<string>() },
+  rotate: { pattern: /^-?rotate-(?:\d+|\[\d+(?:\.\d+)?deg\])$/, values: new Set<string>() },
   fontStyle: { pattern: /^(?:italic|not-italic)$/, values: new Set(['italic', 'not-italic']) },
   textDecoration: { pattern: /^(?:underline|line-through|no-underline)$/, values: new Set(['underline', 'line-through', 'no-underline']) },
 };
@@ -1627,7 +1654,7 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
     if (unsupported) return { success: false as const, reason: 'This size is controlled by a custom source declaration.' };
   }
   if (!effects && matches.length > 1) return { success: false as const, reason: 'This element has conflicting styles in this state. Resolve the conflict in code before editing.' };
-  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token))) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !rule.values.has(baseUtility(token))))) {
+  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token))) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !(rule.values.has(baseUtility(token)) || appearanceValue(property, baseUtility(token)))))) {
     return { success: false as const, reason: 'This style uses a custom value that cannot be replaced safely. Nothing was changed.' };
   }
   if(effects){

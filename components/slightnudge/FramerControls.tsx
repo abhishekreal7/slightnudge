@@ -1,7 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { capabilitiesFor, type ElementCapabilities } from '@/lib/editor/capabilities';
+import { TypographyPicker } from './TypographyPicker';
+import { ColorPicker } from './ColorPicker';
+import { BoxModelWidget, type BoxModelValues } from './BoxModelWidget';
+import {
+  TEXT_STYLE_PRESETS,
+  isValidFontFamilyUtility,
+  formatFontFamilyLabel,
+  type TextStylePreset,
+} from '@/lib/slightnudge/typography-presets';
 import {
   AlignLeft,
   AlignCenter,
@@ -111,58 +120,41 @@ export function BoxModelControl({
   disabledReason = 'Spacing controls are currently unavailable.',
   scope = '',
   onChange,
+  onBatchChange,
 }: {
   classes: string;
   disabled?: boolean;
   disabledReason?: string;
   scope?: string;
   onChange: (property: string, value: string) => void;
+  onBatchChange?: (changes: Array<{ property: string; value: string }>, label?: string) => void;
 }) {
   const tokens = unscopedTokens(classes, scope);
-  const padToken = tokens.find((t) => /^p-\d+$/.test(t));
-  const currentPad = padToken ? padToken.slice(2) : '0';
-
-  const paddingPresets = [
-    { id: '0', label: '0' },
-    { id: '1', label: '4px' },
-    { id: '2', label: '8px' },
-    { id: '3', label: '12px' },
-    { id: '4', label: '16px' },
-    { id: '6', label: '24px' },
-    { id: '8', label: '32px' },
-    { id: '12', label: '48px' },
-  ];
+  const findLast = (regex: RegExp) => [...tokens].reverse().find((t) => regex.test(t));
+  const values: BoxModelValues = {
+    padding: findLast(/^p-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    paddingTop: findLast(/^pt-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    paddingRight: findLast(/^pr-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    paddingBottom: findLast(/^pb-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    paddingLeft: findLast(/^pl-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    margin: findLast(/^-?m-(?:\d+(?:\.\d+)?|px|auto|\[[^\]]+\])$/),
+    marginTop: findLast(/^-?mt-(?:\d+(?:\.\d+)?|px|auto|\[[^\]]+\])$/),
+    marginRight: findLast(/^-?mr-(?:\d+(?:\.\d+)?|px|auto|\[[^\]]+\])$/),
+    marginBottom: findLast(/^-?mb-(?:\d+(?:\.\d+)?|px|auto|\[[^\]]+\])$/),
+    marginLeft: findLast(/^-?ml-(?:\d+(?:\.\d+)?|px|auto|\[[^\]]+\])$/),
+    gap: findLast(/^gap-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    columnGap: findLast(/^gap-x-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+    rowGap: findLast(/^gap-y-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/),
+  };
 
   return (
-    <div className="space-y-2 text-xs antialiased" style={appleTypographyStyle}>
-      <div className="flex items-center justify-between">
-        <span className="text-[11.5px] text-[#627168] font-medium tracking-[-0.01em]">Padding</span>
-        <span className="font-mono text-[10.5px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[5px] border border-[#E1E7E3] tracking-tight tabular-nums">
-          p-{currentPad} ({Number(currentPad) * 4}px)
-        </span>
-      </div>
-
-      <div className="grid grid-cols-4 gap-1.5">
-        {paddingPresets.map((p) => {
-          const active = currentPad === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              disabled={disabled}
-              title={disabled ? disabledReason : `Padding ${p.label}`}
-              onClick={() => onChange('padding', `p-${p.id}`)}
-              className={`h-[30px] rounded-[8px] text-[11.5px] tracking-[-0.015em] transition-all cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-default ${
-                active
-                  ? 'bg-[#16845B] text-white border border-[#16845B] font-semibold shadow-[0_2px_8px_rgba(22,132,91,0.24)]'
-                  : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] text-[#35443C] hover:text-[#14221B] border border-[#E2E7E4] font-medium'
-              }`}
-            >
-              <span className="leading-none pt-[0.5px] tabular-nums">{p.label}</span>
-            </button>
-          );
-        })}
-      </div>
+    <div className="space-y-2 text-xs antialiased" style={appleTypographyStyle} title={disabled ? disabledReason : undefined}>
+      <BoxModelWidget
+        values={values}
+        disabled={disabled}
+        onChange={(prop, util) => onChange(prop, util)}
+        onBatchChange={onBatchChange ? (changes, label) => onBatchChange(changes, label) : undefined}
+      />
     </div>
   );
 }
@@ -176,18 +168,23 @@ export function TypographyStudio({
   disabledReason = 'Typography controls are currently unavailable.',
   scope = '',
   onChange,
+  onApplyPreset,
 }: {
   classes: string;
   disabled?: boolean;
   disabledReason?: string;
   scope?: string;
   onChange: (property: string, value: string) => void;
+  onApplyPreset?: (preset: TextStylePreset) => void;
 }) {
+  const [fontPickerOpen, setFontPickerOpen] = React.useState(false);
   const tokens = unscopedTokens(classes, scope);
-  const currentFont = tokens.find((t) => /^font-(sans|serif|mono)$/.test(t)) || 'font-sans';
+  const currentFont = tokens.find((t) => isValidFontFamilyUtility(t)) || '';
   const currentWeight = tokens.find((t) => /^font-(normal|medium|semibold|bold|extrabold)$/.test(t)) || 'font-normal';
-  const currentSize = tokens.find((t) => /^text-(xs|sm|base|lg|xl|[2-6]xl)$/.test(t)) || 'text-base';
+  const currentSize = tokens.find((t) => /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/.test(t)) || 'text-base';
   const currentAlign = tokens.find((t) => /^text-(left|center|right|justify)$/.test(t)) || 'text-left';
+  const currentTracking = tokens.find((t) => /^tracking-(?:tighter|tight|normal|wide|wider|widest|\[[^\]]+\])$/.test(t)) || '';
+  const currentLeading = tokens.find((t) => /^leading-(?:none|tight|snug|normal|relaxed|loose|\[[^\]]+\])$/.test(t)) || '';
 
   const isItalic = tokens.includes('italic');
   const isUnderline = tokens.includes('underline');
@@ -222,21 +219,58 @@ export function TypographyStudio({
 
   return (
     <div className="space-y-2.5 text-xs antialiased" style={appleTypographyStyle}>
-      {/* Typeface */}
+      {/* Typeface + Searchable Picker */}
       <div>
-        <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Typeface</label>
-        <SegmentedControl
-          value={currentFont}
+        <div className="flex justify-between items-center mb-1">
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em]">Typeface</label>
+          <span className="font-mono text-[10px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[4px] border border-[#E1E7E3] tracking-tight truncate max-w-[140px]">
+            {formatFontFamilyLabel(currentFont)}
+          </span>
+        </div>
+        <button
+          type="button"
           disabled={disabled}
-          disabledReason={disabledReason}
-          onChange={(v) => onChange('fontFamily', v)}
-          options={[
-            { id: 'font-sans', label: 'Sans' },
-            { id: 'font-serif', label: 'Serif' },
-            { id: 'font-mono', label: 'Mono' },
-          ]}
-        />
+          aria-expanded={fontPickerOpen}
+          title={disabled ? disabledReason : 'Choose from Apple, Notion, Google Fonts, or any custom typeface'}
+          onClick={() => setFontPickerOpen(v => !v)}
+          className="w-full h-[32px] px-2.5 rounded-[8px] bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#DCE3DF] text-[11.5px] font-medium text-[#1D2B24] flex items-center justify-between cursor-pointer transition disabled:opacity-45"
+        >
+          <span className="truncate">{formatFontFamilyLabel(currentFont) || 'Inherited typeface'}</span>
+          <span className="text-[10px] text-[#16845B] font-semibold">{fontPickerOpen ? 'Close' : 'Browse fonts'}</span>
+        </button>
+        {fontPickerOpen && (
+          <div className="mt-2">
+            <TypographyPicker
+              currentFontUtility={currentFont}
+              disabled={disabled}
+              onSelectFont={value => onChange('fontFamily', value)}
+              onSelectPreset={onApplyPreset}
+              onClose={() => setFontPickerOpen(false)}
+            />
+          </div>
+        )}
       </div>
+
+      {/* Quick Studio Presets */}
+      {onApplyPreset && !fontPickerOpen && (
+        <div>
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Presets</label>
+          <div className="grid grid-cols-2 gap-1">
+            {TEXT_STYLE_PRESETS.slice(0, 4).map(preset => (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                title={disabled ? disabledReason : preset.description}
+                onClick={() => onApplyPreset(preset)}
+                className="h-[28px] px-2 rounded-[6px] bg-white hover:bg-[#F5F7F6] border border-[#DCE3DF] text-[11px] font-medium text-[#1D2B24] text-left truncate cursor-pointer transition disabled:opacity-45"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Font Size */}
       <div>
@@ -359,21 +393,100 @@ export function TypographyStudio({
         </div>
       </div>
 
-      {/* Text Color Swatches */}
-      <div className="pt-1">
-        <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1.5 block">Text Color</label>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {textColors.map((tc) => (
-            <button
-              key={tc.class}
-              type="button"
-              disabled={disabled}
-              title={disabled ? disabledReason : tc.label}
-              onClick={() => onChange('textColor', tc.class)}
-              className={`w-5 h-5 rounded-full ${tc.bg} ring-1 ring-black/15 hover:scale-120 active:scale-95 transition-all cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-default`}
-            />
-          ))}
+      {/* Letter Spacing & Line Height */}
+      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+        <div>
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Tracking</label>
+          <select
+            aria-label="Letter spacing"
+            disabled={disabled}
+            title={disabled ? disabledReason : 'Adjust letter spacing'}
+            value={currentTracking}
+            onChange={(e) => onChange('letterSpacing', e.target.value)}
+            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+          >
+            <option value="" disabled>Auto</option>
+            {currentTracking && !['tracking-tighter', 'tracking-tight', 'tracking-normal', 'tracking-wide', 'tracking-wider', 'tracking-widest'].includes(currentTracking) && (
+              <option value={currentTracking} disabled>{currentTracking.replace(/^tracking-\[|\]$/g, '')}</option>
+            )}
+            <option value="tracking-tighter">Tighter</option>
+            <option value="tracking-tight">Tight</option>
+            <option value="tracking-normal">Normal</option>
+            <option value="tracking-wide">Wide</option>
+            <option value="tracking-wider">Wider</option>
+            <option value="tracking-widest">Widest</option>
+          </select>
         </div>
+        <div>
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Line height</label>
+          <select
+            aria-label="Line height"
+            disabled={disabled}
+            title={disabled ? disabledReason : 'Adjust line height'}
+            value={currentLeading}
+            onChange={(e) => onChange('lineHeight', e.target.value)}
+            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+          >
+            <option value="" disabled>Auto</option>
+            {currentLeading && !['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose'].includes(currentLeading) && (
+              <option value={currentLeading} disabled>{currentLeading.replace(/^leading-\[|\]$/g, '')}</option>
+            )}
+            <option value="leading-none">None (1.0)</option>
+            <option value="leading-tight">Tight (1.25)</option>
+            <option value="leading-snug">Snug (1.375)</option>
+            <option value="leading-normal">Normal (1.5)</option>
+            <option value="leading-relaxed">Relaxed (1.625)</option>
+            <option value="leading-loose">Loose (2.0)</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Text Wrap & Line Clamp */}
+      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+        <div>
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Wrap</label>
+          <select
+            aria-label="Whitespace wrap"
+            disabled={disabled}
+            value={tokens.find((t) => /^whitespace-(?:normal|nowrap|pre|pre-line|pre-wrap)$/.test(t)) || ''}
+            onChange={(e) => onChange('whitespace', e.target.value)}
+            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+          >
+            <option value="" disabled>Auto</option>
+            <option value="whitespace-normal">Normal</option>
+            <option value="whitespace-nowrap">No wrap</option>
+            <option value="whitespace-pre-line">Pre-line</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Line clamp</label>
+          <select
+            aria-label="Line clamp"
+            disabled={disabled}
+            value={tokens.find((t) => /^line-clamp-(?:none|[1-6])$/.test(t)) || ''}
+            onChange={(e) => onChange('lineClamp', e.target.value)}
+            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+          >
+            <option value="" disabled>None</option>
+            <option value="line-clamp-none">None</option>
+            <option value="line-clamp-1">1 line</option>
+            <option value="line-clamp-2">2 lines</option>
+            <option value="line-clamp-3">3 lines</option>
+            <option value="line-clamp-4">4 lines</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Text Color Picker */}
+      <div className="pt-1 border-t border-[#E8EEEA]">
+        <ColorPicker
+          label="Text Color"
+          prefix="text"
+          compact
+          disabled={disabled}
+          value={[...tokens].reverse().find((t) => /^text-(?:#|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|white|black|transparent|\[#)/.test(t))}
+          onChange={(util) => onChange('textColor', util)}
+        />
       </div>
     </div>
   );
@@ -407,13 +520,15 @@ export function LayoutMatrix({
   const showAlignSelf = caps.inspector.controls.alignSelf.visible;
   const showOverflow = caps.inspector.controls.overflow.visible;
 
-  const flexDir = tokens.find((t) => t === 'flex-row' || t === 'flex-col') || 'flex-row';
-  const alignVal = tokens.find((t) => /^items-(start|center|end|stretch)$/.test(t)) || 'items-start';
+  const flexDir = tokens.find((t) => t === 'flex-row' || t === 'flex-col' || t === 'flex-row-reverse' || t === 'flex-col-reverse') || 'flex-row';
+  const alignVal = tokens.find((t) => /^items-(start|center|end|baseline|stretch)$/.test(t)) || 'items-start';
   const selfAlignVal = tokens.find((t) => /^self-(auto|start|center|end|stretch)$/.test(t)) || 'self-auto';
   const overflowVal = tokens.find((t) => /^overflow-(visible|hidden|clip|scroll|auto)$/.test(t)) || 'overflow-visible';
-  const justifyVal = tokens.find((t) => /^justify-(start|center|end|between|evenly)$/.test(t)) || 'justify-start';
-  const gapTok = tokens.find((t) => /^gap-\d+$/.test(t));
+  const justifyVal = tokens.find((t) => /^justify-(start|center|end|between|around|evenly)$/.test(t)) || 'justify-start';
+  const rowsVal = tokens.find((t) => /^grid-rows-(?:none|\d+|\[[^\]]+\])$/.test(t)) || '';
+  const gapTok = tokens.find((t) => /^gap-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/.test(t));
   const gapVal = gapTok ? gapTok.slice(4) : '0';
+  const gapPxDisplay = gapVal.startsWith('[') ? gapVal.slice(1, -1) : (/^\d+$/.test(gapVal) ? `${Number(gapVal) * 4}px` : gapVal);
 
   const gapOptions = ['0', '1', '2', '3', '4', '6', '8', '12'];
 
@@ -448,9 +563,30 @@ export function LayoutMatrix({
                 onChange={(v) => onChange('flexDirection', v)}
                 options={[
                   { id: 'flex-row', label: 'Row', icon: <ArrowRight size={12} /> },
-                  { id: 'flex-col', label: 'Column', icon: <ArrowDown size={12} /> },
+                  { id: 'flex-col', label: 'Col', icon: <ArrowDown size={12} /> },
+                  { id: 'flex-row-reverse', label: 'Row Rev' },
+                  { id: 'flex-col-reverse', label: 'Col Rev' },
                 ]}
               />
+            </div>
+          )}
+
+          {caps.isGridContainer && (
+            <div>
+              <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Grid Rows</label>
+              <select
+                aria-label="Grid rows"
+                disabled={disabled}
+                value={rowsVal}
+                onChange={(e) => onChange('gridTemplateRows', e.target.value)}
+                className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-40"
+              >
+                <option value="" disabled>Auto rows</option>
+                <option value="grid-rows-none">None (auto)</option>
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={`grid-rows-${n}`}>{n} {n === 1 ? 'Row' : 'Rows'}</option>
+                ))}
+              </select>
             </div>
           )}
 
@@ -468,6 +604,7 @@ export function LayoutMatrix({
                 <option value="items-start" className="bg-white text-slate-900">Start</option>
                 <option value="items-center" className="bg-white text-slate-900">Center</option>
                 <option value="items-end" className="bg-white text-slate-900">End</option>
+                <option value="items-baseline" className="bg-white text-slate-900">Baseline</option>
                 <option value="items-stretch" className="bg-white text-slate-900">Stretch</option>
               </select>
             </div>
@@ -486,17 +623,31 @@ export function LayoutMatrix({
                 <option value="justify-center" className="bg-white text-slate-900">Center</option>
                 <option value="justify-end" className="bg-white text-slate-900">End</option>
                 <option value="justify-between" className="bg-white text-slate-900">Space Between</option>
+                <option value="justify-around" className="bg-white text-slate-900">Space Around</option>
                 <option value="justify-evenly" className="bg-white text-slate-900">Space Evenly</option>
               </select>
             </div>
           </div>
 
           <div>
-            <div className="flex justify-between items-center mb-1">
+            <div className="flex justify-between items-center mb-1 gap-1.5">
               <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em]">Gap (px)</label>
-              <span className="font-mono text-[10px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[4px] border border-[#E1E7E3] tracking-tight tabular-nums">
-                gap-{gapVal} ({Number(gapVal) * 4}px)
-              </span>
+              <input
+                type="text"
+                aria-label="Custom gap px"
+                disabled={disabled}
+                defaultValue={gapPxDisplay}
+                key={`gap:${gapTok || '0'}`}
+                onBlur={(e) => {
+                  const num = Number(e.target.value.trim().replace(/px$/, ''));
+                  if (!Number.isFinite(num) || num < 0) return;
+                  const rounded = Math.round(num);
+                  onChange('gap', rounded % 4 === 0 && rounded <= 96 ? `gap-${rounded / 4}` : `gap-[${rounded}px]`);
+                }}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                className="h-5 w-14 rounded border border-[#DCE3DF] bg-white px-1.5 text-right font-mono text-[10px] text-[#1D2B24] outline-none focus:border-[#16845B]"
+                title="Enter custom gap in px"
+              />
             </div>
             <div className="grid grid-cols-4 gap-1.5">
               {gapOptions.map((g) => (
@@ -587,10 +738,15 @@ export function AppearanceStudio({
   scope?: string;
   onChange: (property: string, value: string) => void;
 }) {
+  const [showCorners, setShowCorners] = useState(false);
+  const [showSideBorders, setShowSideBorders] = useState(false);
   const tokens = unscopedTokens(classes, scope);
-  const currentRadius = tokens.find((t) => /^rounded(-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full)?$/.test(t)) || 'rounded-none';
-  const currentBorderWidth = tokens.find((t) => /^border(-[0248])?$/.test(t)) || 'border-0';
-  const currentBorderColor = tokens.find((t) => /^border-(transparent|slate-200|slate-900|emerald-500)$/.test(t)) || 'border-transparent';
+  const currentRadius = [...tokens].reverse().find((t) => /^rounded(?:-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full|-\[[^\]]+\])?$/.test(t)) || 'rounded-none';
+  const currentBorderWidth = [...tokens].reverse().find((t) => /^border(?:-(?:0|2|4|8|\[(?:\d|[^\]]*px|[^\]]*rem)\]))?$/.test(t)) || 'border-0';
+  const currentBorderStyle = [...tokens].reverse().find((t) => /^border-(?:solid|dashed|dotted|double|none)$/.test(t)) || '';
+  const currentBorderColor = [...tokens].reverse().find((t) => /^border-(?:transparent|slate-\d+|emerald-\d+|blue-\d+|rose-\d+|zinc-\d+|white|black|\[[^\]]+\])(?:\/\d+)?$/.test(t)) || 'border-transparent';
+  const currentRingWidth = [...tokens].reverse().find((t) => /^ring(?:-(?:0|1|2|4|8|\[[^\]]+\]))?$/.test(t)) || '';
+  const currentRingColor = [...tokens].reverse().find((t) => /^ring-(?:transparent|slate-\d+|emerald-\d+|blue-\d+|white|black|\[[^\]]+\])(?:\/\d+)?$/.test(t)) || '';
 
   const radiusPresets = [
     { id: 'rounded-none', label: '0' },
@@ -609,20 +765,45 @@ export function AppearanceStudio({
     { id: 'border-4', label: '4px' },
   ];
 
-  const borderColors = [
-    { label: 'None', class: 'border-transparent', bg: 'bg-transparent' },
-    { label: 'Slate 200', class: 'border-slate-200', bg: 'bg-slate-200' },
-    { label: 'Slate 900', class: 'border-slate-900', bg: 'bg-slate-900' },
-    { label: 'Emerald', class: 'border-emerald-500', bg: 'bg-emerald-500' },
-  ];
+  const commitPx = (prefix: string, property: string, raw: string) => {
+    const clean = raw.trim().replace(/px$/, '');
+    const num = Number(clean);
+    if (!Number.isFinite(num) || num < 0) return;
+    const rounded = Math.round(num);
+    if (prefix === 'rounded' || prefix.startsWith('rounded-')) {
+      onChange(property, rounded === 0 ? `${prefix}-none` : `${prefix}-[${rounded}px]`);
+    } else {
+      onChange(property, rounded === 0 ? `${prefix}-0` : rounded === 1 ? prefix : `${prefix}-[${rounded}px]`);
+    }
+  };
 
   return (
     <div className="space-y-3 text-xs antialiased" style={appleTypographyStyle}>
-      {/* Corner Radius */}
+      {/* Corner Radius + Custom px + Per-Corner */}
       <div>
-        <div className="flex justify-between items-center mb-1">
+        <div className="flex justify-between items-center mb-1 gap-1.5">
           <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em]">Corner Radius (px)</label>
-          <span className="font-mono text-[10px] text-[#495850] bg-[#F3F6F4] px-1.5 py-0.5 rounded-[4px] border border-[#E1E7E3] tracking-tight">{currentRadius}</span>
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              aria-label="Custom radius px"
+              disabled={disabled}
+              placeholder="px"
+              defaultValue={currentRadius.startsWith('rounded-[') ? currentRadius.slice(9, -1) : ''}
+              key={`rad:${currentRadius}`}
+              onBlur={(e) => commitPx('rounded', 'borderRadius', e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              className="h-5 w-12 rounded border border-[#DCE3DF] bg-white px-1 text-right font-mono text-[10px] text-[#1D2B24] outline-none focus:border-[#16845B]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCorners(v => !v)}
+              className="h-5 rounded border border-[#DCE3DF] bg-[#F5F7F6] px-1.5 text-[9.5px] font-medium text-[#495850] hover:bg-[#EAEFEB]"
+              title="Toggle independent corners"
+            >
+              {showCorners ? 'Uniform' : 'Corners'}
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
           {radiusPresets.map((r) => (
@@ -642,11 +823,48 @@ export function AppearanceStudio({
             </button>
           ))}
         </div>
+
+        {showCorners && (
+          <div className="grid grid-cols-4 gap-1 pt-1.5">
+            {[
+              { prop: 'roundedTl', prefix: 'rounded-tl', label: 'TL' },
+              { prop: 'roundedTr', prefix: 'rounded-tr', label: 'TR' },
+              { prop: 'roundedBr', prefix: 'rounded-br', label: 'BR' },
+              { prop: 'roundedBl', prefix: 'rounded-bl', label: 'BL' },
+            ].map((c) => {
+              const cur = [...tokens].reverse().find((t) => t.startsWith(`${c.prefix}-`) || t === c.prefix) || '';
+              return (
+                <label key={c.prop} className="space-y-0.5 text-[9.5px] text-zinc-500">
+                  <span>{c.label}</span>
+                  <input
+                    type="text"
+                    disabled={disabled}
+                    placeholder="px"
+                    defaultValue={cur.startsWith(`${c.prefix}-[`) ? cur.slice(c.prefix.length + 2, -1) : ''}
+                    key={`${c.prop}:${cur}`}
+                    onBlur={(e) => commitPx(c.prefix, c.prop, e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                    className="h-6 w-full rounded border border-zinc-200 bg-white px-1 text-center font-mono text-[10px]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Border Width */}
+      {/* Border Stroke + Style + Per-Side */}
       <div>
-        <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1 block">Border Stroke</label>
+        <div className="flex justify-between items-center mb-1">
+          <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em]">Border Stroke</label>
+          <button
+            type="button"
+            onClick={() => setShowSideBorders(v => !v)}
+            className="h-5 rounded border border-[#DCE3DF] bg-[#F5F7F6] px-1.5 text-[9.5px] font-medium text-[#495850] hover:bg-[#EAEFEB]"
+          >
+            {showSideBorders ? 'All sides' : 'Per side'}
+          </button>
+        </div>
         <SegmentedControl
           value={currentBorderWidth}
           disabled={disabled}
@@ -654,31 +872,83 @@ export function AppearanceStudio({
           onChange={(v) => onChange('borderWidth', v)}
           options={borderPresets}
         />
-      </div>
 
-      {/* Border Color */}
-      <div>
-        <label className="text-[11px] text-[#627168] font-medium tracking-[-0.01em] mb-1.5 block">Border Color</label>
-        <div className="grid grid-cols-2 gap-1.5">
-          {borderColors.map((bc) => (
-            <button
-              key={bc.class}
-              type="button"
-              disabled={disabled}
-              title={disabled ? disabledReason : bc.label}
-              onClick={() => onChange('borderColor', bc.class)}
-              className={`h-[30px] rounded-[8px] flex items-center gap-2 px-2.5 text-[11px] font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-                currentBorderColor === bc.class
-                  ? 'bg-[#ECFDF5] border border-[#16845B] text-[#156948] font-semibold'
-                  : 'bg-[#F5F7F6] hover:bg-[#EAEFEB] border border-[#E2E7E4] text-[#35443C]'
-              }`}
-            >
-              <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${bc.bg} ring-1 ring-black/15`} />
-              <span className="truncate">{bc.label}</span>
-            </button>
-          ))}
+        {showSideBorders && (
+          <div className="grid grid-cols-4 gap-1 pt-1.5">
+            {[
+              { prop: 'borderTopWidth', prefix: 'border-t', label: 'Top' },
+              { prop: 'borderRightWidth', prefix: 'border-r', label: 'Right' },
+              { prop: 'borderBottomWidth', prefix: 'border-b', label: 'Bottom' },
+              { prop: 'borderLeftWidth', prefix: 'border-l', label: 'Left' },
+            ].map((s) => {
+              const cur = [...tokens].reverse().find((t) => t === s.prefix || t.startsWith(`${s.prefix}-`)) || '';
+              return (
+                <label key={s.prop} className="space-y-0.5 text-[9.5px] text-zinc-500">
+                  <span>{s.label}</span>
+                  <input
+                    type="text"
+                    disabled={disabled}
+                    placeholder="0"
+                    defaultValue={cur === s.prefix ? '1' : cur.startsWith(`${s.prefix}-[`) ? cur.slice(s.prefix.length + 2, -1) : cur.startsWith(`${s.prefix}-`) ? cur.slice(s.prefix.length + 1) : ''}
+                    key={`${s.prop}:${cur}`}
+                    onBlur={(e) => commitPx(s.prefix, s.prop, e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                    className="h-6 w-full rounded border border-zinc-200 bg-white px-1 text-center font-mono text-[10px]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5 pt-1.5">
+          <select
+            aria-label="Border style"
+            disabled={disabled}
+            value={currentBorderStyle}
+            onChange={(e) => onChange('borderStyle', e.target.value)}
+            className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1.5 text-[11px] text-[#1D2B24]"
+          >
+            <option value="" disabled>Border Style</option>
+            <option value="border-solid">Solid</option>
+            <option value="border-dashed">Dashed</option>
+            <option value="border-dotted">Dotted</option>
+            <option value="border-none">None</option>
+          </select>
+          <select
+            aria-label="Outline ring width"
+            disabled={disabled}
+            value={currentRingWidth}
+            onChange={(e) => onChange('ringWidth', e.target.value)}
+            className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1.5 text-[11px] text-[#1D2B24]"
+          >
+            <option value="" disabled>Outline Ring</option>
+            <option value="ring-0">Ring 0</option>
+            <option value="ring-1">Ring 1px</option>
+            <option value="ring-2">Ring 2px</option>
+            <option value="ring-4">Ring 4px</option>
+          </select>
         </div>
       </div>
+
+      {/* Border Color Picker */}
+      <ColorPicker
+        label="Border Color"
+        prefix="border"
+        value={currentBorderColor}
+        onChange={(v) => onChange('borderColor', v)}
+        disabled={disabled}
+      />
+
+      {/* Ring Color Picker */}
+      <ColorPicker
+        label="Ring Color"
+        prefix="ring"
+        compact
+        value={currentRingColor}
+        onChange={(v) => onChange('ringColor', v)}
+        disabled={disabled}
+      />
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { scopedUtilities } from '../../slightnudge/appearance-values';
 import { widthSteps } from '../../slightnudge/direct-manipulation';
 
 export const sizePrefixes = {
-  width: 'w', maxWidth: 'max-w', height: 'h', minHeight: 'min-h', flexBasis: 'basis',
+  width: 'w', maxWidth: 'max-w', minWidth: 'min-w', height: 'h', minHeight: 'min-h', maxHeight: 'max-h', flexBasis: 'basis',
 } as const;
 export type SizeProperty = keyof typeof sizePrefixes;
 export type SizeUnit = 'rem' | 'px' | '%' | 'vw' | 'vh';
@@ -21,7 +21,7 @@ export function isSizeUtility(property: string, token: string) {
   if (!Object.hasOwn(sizePrefixes, property)) return false;
   const prefix = sizePrefixes[property as SizeProperty] + '-';
   if (!token.startsWith(prefix)) return false;
-  return /^(?:\[(?:\d+(?:\.\d+)?)(?:px|rem|%|vw|vh)\]|\d+(?:\.\d+)?|\d+\/[1-9]\d*|auto|full|fit|min|max|screen)$/.test(token.slice(prefix.length));
+  return /^(?:\[(?:\d+(?:\.\d+)?)(?:px|rem|em|%|vw|vh|dvh|svh|lvh|ch)\]|\d+(?:\.\d+)?|\d+\/[1-9]\d*|auto|full|fit|min|max|screen)$/.test(token.slice(prefix.length));
 }
 
 export function planResize(classes: string, tag: string, display: string, scope: string, parentDisplay = '', flexDirection = 'row', inherited: readonly string[] = [], direction = 'ltr') {

@@ -797,7 +797,7 @@ export function getBridgeClient(targetRepositoryId = '') {
       if (pendingEdit) {
         const discardBtn = document.createElement('button');
         discardBtn.type = 'button';
-        discardBtn.className = 'sn-btn sn-btn.is-danger';
+        discardBtn.className = 'sn-btn is-danger';
         discardBtn.textContent = 'Discard';
         discardBtn.onclick = discardPending;
         actionBtns.appendChild(discardBtn);

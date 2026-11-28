@@ -165,7 +165,7 @@ export async function previewEditAPI(params: PreviewParams): Promise<PreviewResu
   try {
     const token = await getClientSessionToken();
     const res = await fetch('/api/slightnudge/preview', {
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(45000),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

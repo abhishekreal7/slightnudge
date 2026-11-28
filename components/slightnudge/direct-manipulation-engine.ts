@@ -9,7 +9,7 @@
  * - Delegates matrix transforms, space conversions, resize solving, snapping, and layout intent to lib/editor/geometry
  */
 
-import { snapWidth } from '../../lib/slightnudge/direct-manipulation';
+import { snapWidth, widthSteps } from '../../lib/slightnudge/direct-manipulation';
 import {
   IDENTITY_MATRIX,
   canvasToScreenMatrix,
@@ -353,6 +353,7 @@ export function snapResizeInSession(
       {
         thresholdScreenPx: options.thresholdScreenPx,
         zoom: options.zoom,
+        includeCenters: !fromCenter,
         includeEqualSpacing: false,
       },
       session.scratch,
@@ -385,6 +386,7 @@ export function snapResizeInSession(
       {
         thresholdScreenPx: options.thresholdScreenPx,
         zoom: options.zoom,
+        includeCenters: !fromCenter,
         includeEqualSpacing: false,
       },
       session.scratch,
@@ -1446,11 +1448,16 @@ export function resolveHorizontalResizeMutation(
     !hasMaxWidth &&
     tokens.some((t) => /^w-(?:\d+(?:\.\d+)?|\[.+\]|1\/2|1\/3|2\/3|1\/4|3\/4)$/.test(t));
 
+  const px = Math.max(1, Math.round(requestedPx));
   if (hasExplicitWidth) {
-    const px = Math.max(1, Math.round(requestedPx));
     return { property: 'width', value: `w-[${px}px]`, cssPx: px };
   }
 
-  const snapped = snapWidth(requestedPx, rem, previousMaxWidth);
-  return { property: 'maxWidth', value: snapped.token, cssPx: snapped.width };
+  const exactPreset = widthSteps
+    .map(([value, token]) => ({ width: Math.round(value * rem), token }))
+    .find((step) => Math.abs(step.width - px) <= 0.5);
+  if (exactPreset) {
+    return { property: 'maxWidth', value: exactPreset.token, cssPx: exactPreset.width };
+  }
+  return { property: 'maxWidth', value: `max-w-[${px}px]`, cssPx: px };
 }

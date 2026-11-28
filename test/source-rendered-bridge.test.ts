@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { getBridgeClient } from '../lib/slightnudge/next-source-adapter';
+import { getSourceCanvasBridge } from '../lib/slightnudge/source-canvas-bridge';
 
 const browser = await chromium.launch();
 try {
@@ -85,5 +86,46 @@ try {
   await page.waitForFunction(() => (window as any).messages.some((m: any) => m.type === 'source-selection'));
   const forced = await page.evaluate(() => (window as any).messages.find((m: any) => m.type === 'source-selection').selection);
   assert.equal((await command('preview', { selection: forced, value: 'font-normal forced font-bold' })).success, false); passed++;
+  // Layered Tailwind v4 preview CSS must stay after document @layer order even when a later patch has empty or unlayered CSS.
+  const continuousPage = await browser.newPage();
+  await continuousPage.route('http://127.0.0.1:46112/**', route => route.fulfill({ contentType: 'text/html', body: route.request().url().includes('/frame')
+    ? `<style>@layer theme, base, components, utilities; @layer base { h1 { font-size: inherit; } } @layer utilities { .text-4xl { font-size: 36px; } .mt-1 { margin-top: 4px; } }</style><h1 data-source-file="app/page.tsx" data-source-line="2" data-source-column="1" class="text-4xl">First</h1><script>${getSourceCanvasBridge(true)}</script>`
+    : '<iframe src="/frame?__slightnudge_session=test&__slightnudge_parent=http://127.0.0.1:46112"></iframe><script>window.messages=[];addEventListener("message",e=>messages.push(e.data))</script>' }));
+  await continuousPage.goto('http://127.0.0.1:46112/');
+  const cFrame = continuousPage.frames()[1];
+  await continuousPage.waitForFunction(() => (window as any).messages.some((m: any) => m.type === 'bridge-ready'));
+  await continuousPage.evaluate(data => (document.querySelector('iframe') as HTMLIFrameElement).contentWindow!.postMessage(data, location.origin), {
+    channel: 'slightnudge',
+    session: 'test',
+    type: 'source-edit',
+    requestId: 'restore-layer-order',
+    operation: 'restore',
+    patches: [
+      {
+        before: { path: 'app/page.tsx', line: 2, column: 1 },
+        after: { path: 'app/page.tsx', line: 2, column: 1 },
+        className: 'text-4xl font-bold',
+        css: '@layer theme { :where(:root) { --font-weight-bold: 700; } }\n@layer utilities { .font-bold:where([data-source-file="app/page.tsx"][data-source-line="2"][data-source-column="1"]) { font-weight: 700; } }',
+      },
+      {
+        before: { path: 'app/page.tsx', line: 2, column: 1 },
+        after: { path: 'app/page.tsx', line: 2, column: 1 },
+        css: '',
+      },
+      {
+        before: { path: 'app/page.tsx', line: 2, column: 1 },
+        after: { path: 'app/page.tsx', line: 2, column: 1 },
+        className: 'text-4xl font-bold width-full',
+        css: '.width-full{width:100%}',
+      },
+    ],
+  });
+  await continuousPage.waitForFunction(() => (window as any).messages.some((m: any) => m.type === 'edit-result' && m.requestId === 'restore-layer-order'));
+  const restoreRes = await continuousPage.evaluate(() => (window as any).messages.find((m: any) => m.type === 'edit-result' && m.requestId === 'restore-layer-order'));
+  assert.equal(restoreRes.success, true, restoreRes.reason);
+  assert.equal(await cFrame.locator('h1').evaluate(e => getComputedStyle(e).fontSize), '36px', 'Empty or unlayered CSS must not prepend layered draft sheet before document @layer base');
+  assert.equal(await cFrame.locator('h1').evaluate(e => getComputedStyle(e).fontWeight), '700');
+  await continuousPage.close();
+  passed++;
   console.log(`PASS: ${passed} source-rendered bridge cases`);
 } finally { await browser.close(); }

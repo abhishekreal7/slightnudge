@@ -968,8 +968,10 @@ export function SlightNudgeOverlay({
     };
     const onEscapeOrNudge = async (event: KeyboardEvent) => {
       if (isInlineEditing) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (busy) { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') event.preventDefault(); return; }
       if (event.key === 'Escape') {
+        if (isDraggingMove || isResizing) return;
         if (pendingEdit) { void discardPreview(); return; }
         setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; editGroupIdRef.current = null; originalStyleRef.current = null; setNotice(null); return;
       }
@@ -1023,7 +1025,7 @@ export function SlightNudgeOverlay({
       document.removeEventListener('dblclick', onDoubleClick, true);
       document.removeEventListener('keydown', onEscapeOrNudge);
     };
-  }, [active, busy, defaultFilePath, discardPreview, finishInlineEditing, inspect, isInlineEditing, pendingEdit, previewChange, resolveSource, selected, startInlineEditing, undo, updateSelectedRect]);
+  }, [active, busy, defaultFilePath, discardPreview, finishInlineEditing, inspect, isDraggingMove, isInlineEditing, isResizing, pendingEdit, previewChange, resolveSource, selected, startInlineEditing, undo, updateSelectedRect]);
 
   async function updateStyle(property: keyof typeof propertyNames, value: string, breakpoint = activeBreakpoint) {
     if (!selected || selected.safeToEdit !== true || !selectedNodeRef.current) return;
@@ -1060,7 +1062,7 @@ export function SlightNudgeOverlay({
     return currentFontSize.replace('text-', '');
   }, [currentFontSize]);
 
-  const stepFontSize = useCallback((delta: -1 | 1) => {
+  const stepFontSize = useCallback((delta: number) => {
     if (!selected) return;
     const currentIndex = (styleOptions.fontSize as readonly string[]).indexOf(currentFontSize);
     const validIndex = currentIndex === -1 ? 2 : currentIndex;
@@ -1087,7 +1089,7 @@ export function SlightNudgeOverlay({
     return styleOptions.padding.find((p) => selected.className.split(/\s+/).includes(p)) || 'p-4';
   }, [selected]);
 
-  const stepPadding = useCallback((delta: -1 | 1) => {
+  const stepPadding = useCallback((delta: number) => {
     if (!selected) return;
     const currentIndex = (styleOptions.padding as readonly string[]).indexOf(currentPadding);
     const validIndex = currentIndex === -1 ? 4 : currentIndex;
@@ -1134,22 +1136,30 @@ export function SlightNudgeOverlay({
     const startY = e.clientY;
     let accumulatedSteps = 0;
     const isText = capabilitiesFor({ tag: selected.tagName }).isText;
+    const corner = targetEl.dataset.handleDir || targetEl.dataset.resizeHandle || 'se';
+    const xSign = corner.includes('w') ? -1 : (corner === 'n' || corner === 's') ? 0 : 1;
+    const ySign = corner.includes('n') ? -1 : (corner === 'w' || corner === 'e') ? 0 : 1;
+    const activeAxes = (xSign !== 0 ? 1 : 0) + (ySign !== 0 ? 1 : 0) || 1;
+    const domEl = selectedNodeRef.current;
+    const initialInlineStyle = domEl?.getAttribute('style') || null;
+    const startFontPx = domEl ? parseFloat(getComputedStyle(domEl).fontSize) || 16 : 16;
+    const startPadPx = domEl ? parseFloat(getComputedStyle(domEl).paddingTop) || 16 : 16;
 
     const onPointerMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      const diagonal = Math.round((dx + dy) / 2);
+      const dx = (moveEvent.clientX - startX) * xSign;
+      const dy = (moveEvent.clientY - startY) * ySign;
+      const diagonal = Math.round((dx + dy) / activeAxes);
 
-      // 24px threshold per discrete step change
+      // 24px threshold per discrete step change, previewed smoothly without committing mid-drag
       const targetStep = Math.floor((diagonal + (diagonal >= 0 ? 12 : -12)) / 24);
-      if (targetStep !== accumulatedSteps) {
-        const delta = (targetStep > accumulatedSteps ? 1 : -1) as -1 | 1;
-        accumulatedSteps = targetStep;
+      accumulatedSteps = targetStep;
+      if (domEl) {
         if (isText) {
-          stepFontSize(delta);
+          domEl.style.fontSize = `${Math.max(10, Math.round(startFontPx + targetStep * 4))}px`;
         } else {
-          stepPadding(delta);
+          domEl.style.padding = `${Math.max(0, Math.round(startPadPx + targetStep * 4))}px`;
         }
+        requestAnimationFrame(updateSelectedRect);
       }
 
       if (isText) {
@@ -1166,6 +1176,14 @@ export function SlightNudgeOverlay({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      if (domEl) {
+        if (initialInlineStyle === null) domEl.removeAttribute('style');
+        else domEl.setAttribute('style', initialInlineStyle);
+      }
+      if (accumulatedSteps !== 0) {
+        if (isText) stepFontSize(accumulatedSteps);
+        else stepPadding(accumulatedSteps);
+      }
       setIsResizing(false);
       setResizeBadge(null);
       setResizeDelta({ w: 0, h: 0 });
@@ -1182,22 +1200,21 @@ export function SlightNudgeOverlay({
     e.stopPropagation();
     if (!selected || !selectedNodeRef.current) return;
 
-    setIsDraggingMove(true);
-    setMoveNotice(null);
-    setDragCursor({ x: e.clientX, y: e.clientY });
-
     const startX = e.clientX;
     const startY = e.clientY;
     const el = selectedNodeRef.current;
     const parent = el.parentElement;
     if (!parent) return;
 
+    setIsDraggingMove(true);
+    setMoveNotice(null);
+    setDragCursor({ x: e.clientX, y: e.clientY });
+
     const allSiblings = Array.from(parent.children) as HTMLElement[];
     const currentIndex = allSiblings.indexOf(el);
     if (currentIndex === -1 || allSiblings.length <= 1) {
       setMoveNotice(`Cannot reorder: this element is the only child in <${parent.tagName.toLowerCase()}>.`);
       const cleanupOnly = () => {
-        window.removeEventListener('pointermove', cleanupOnly);
         window.removeEventListener('pointerup', cleanupOnly);
         window.removeEventListener('pointercancel', cleanupOnly);
         setIsDraggingMove(false);
@@ -1482,17 +1499,22 @@ export function SlightNudgeOverlay({
           let noticeText = '';
           if (!isPredominantlyHorizontal) {
             dir = dy < 0 ? 'nudge-up' : 'nudge-down';
-            noticeText = dy < 0 ? 'Alt+Drag: release to decrease top spacing' : 'Alt+Drag: release to increase top spacing';
-            el.style.transform = `translate3d(0, ${dy}px, 0)`;
-            setMoveShift({ x: 0, y: rawDy });
+            const snappedStep = Math.abs(dy) >= 16 ? 16 : 4;
+            const visualDy = dy < 0 ? -snappedStep : snappedStep;
+            noticeText = dy < 0 ? `Alt+Drag: release to nudge up (-${snappedStep}px)` : `Alt+Drag: release to nudge down (+${snappedStep}px)`;
+            el.style.transform = `translate3d(0, ${visualDy}px, 0)`;
+            setMoveShift({ x: 0, y: visualDy });
+            currentDropTargetIndex = snappedStep;
           } else {
             dir = dx < 0 ? 'nudge-left' : 'nudge-right';
-            noticeText = dx < 0 ? 'Alt+Drag: release to decrease left spacing' : 'Alt+Drag: release to increase left spacing';
-            el.style.transform = `translate3d(${dx}px, 0, 0)`;
-            setMoveShift({ x: rawDx, y: 0 });
+            const snappedStep = Math.abs(dx) >= 16 ? 16 : 4;
+            const visualDx = dx < 0 ? -snappedStep : snappedStep;
+            noticeText = dx < 0 ? `Alt+Drag: release to nudge left (-${snappedStep}px)` : `Alt+Drag: release to nudge right (+${snappedStep}px)`;
+            el.style.transform = `translate3d(${visualDx}px, 0, 0)`;
+            setMoveShift({ x: visualDx, y: 0 });
+            currentDropTargetIndex = snappedStep;
           }
           currentDropDirection = dir;
-          currentDropTargetIndex = undefined;
           setDropIndicator(null);
           setMoveNotice(noticeText);
           return;
@@ -1693,6 +1715,7 @@ export function SlightNudgeOverlay({
       if (directionToApply && selected) {
         if (directionToApply.startsWith('nudge-')) {
           const dir = directionToApply === 'nudge-up' ? 'up' : directionToApply === 'nudge-down' ? 'down' : directionToApply === 'nudge-left' ? 'left' : 'right';
+          const dispPx = Math.abs(currentDropTargetIndex ?? 4);
           void previewChange({
             kind: 'nudge',
             filePath: selected.filePath,
@@ -1700,7 +1723,7 @@ export function SlightNudgeOverlay({
             column: Number(selected.column) || undefined,
             elementId: selected.id,
             direction: dir,
-            stepSize: 'normal',
+            stepSize: dispPx >= 16 ? 'big' : 'normal',
           }).finally(() => {
             resetTransforms(false);
             requestAnimationFrame(updateSelectedRect);
@@ -1717,6 +1740,7 @@ export function SlightNudgeOverlay({
             direction: directionToApply,
             targetIndex: targetIndexToApply,
           }).finally(() => {
+            resetTransforms(false);
             requestAnimationFrame(updateSelectedRect);
           });
         }
@@ -1738,7 +1762,8 @@ export function SlightNudgeOverlay({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return;
   }, [previewChange, selected, updateSelectedRect]);
 
   const hudPlacement = useMemo(() => {

@@ -23,7 +23,29 @@ export function LocalSourcePreview({ pageId }: { pageId: string }) {
   }, []);
   useEffect(() => { setMounted(true); }, []);
   useEffect(() => {
-    if (mounted) startLocalSourceCanvas();
+    if (!mounted) return;
+    startLocalSourceCanvas();
+    const els = document.querySelectorAll('[class*="font-["]');
+    for (const el of els) {
+      const cls = el.getAttribute('class') || '';
+      for (const tok of cls.split(/\s+/)) {
+        const bare = tok.split(':').pop() || '';
+        const q = bare.match(/^font-\[[^[]*?'([^']+)'/);
+        const raw = q?.[1] || bare.match(/^font-\[([^\],]+)/)?.[1];
+        if (!raw) continue;
+        const name = raw.replace(/['"]/g, '').replace(/_/g, ' ').trim();
+        if (!name || /^\d+(?:px|rem|em|%)?$/.test(name) || /^(?:sf pro|new york|sf mono|inter|system-ui|sans-serif|serif|monospace)/i.test(name)) continue;
+        const fam = encodeURIComponent(name).replace(/%20/g, '+');
+        const href = `https://fonts.googleapis.com/css2?family=${fam}:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&display=swap`;
+        if (!document.head.querySelector(`link[data-slightnudge-font="${CSS.escape(href)}"]`)) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = href;
+          link.dataset.slightnudgeFont = href;
+          document.head.appendChild(link);
+        }
+      }
+    }
   }, [mounted]);
   return <>
     <style data-canvas-document-chrome>{`

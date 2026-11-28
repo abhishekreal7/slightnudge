@@ -25,10 +25,12 @@ import { findProjectRoot, verifyTailwindClass, getProjectResponsiveScopes } from
 const allowedProperties = new Set<EditableStyleProperty>([
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'columnGap', 'rowGap', 'gridTemplateRows', 'gridRow', 'gridColumn', 'aspectRatio',
   'paddingInline', 'paddingBlock', 'marginInline', 'marginBlock', 'margin',
-  'flexBasis', 'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'height', 'overflow', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
+  'flexBasis', 'backgroundImage', 'boxShadow', 'minWidth', 'minHeight', 'maxHeight', 'height', 'overflow', 'flexGrow', 'flexShrink', 'alignSelf', 'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
   'textColor', 'alignment', 'backgroundColor', 'padding', 'display', 'width', 'maxWidth',
-  'gap', 'borderRadius', 'justifyContent', 'alignItems', 'flexDirection',
-  'borderWidth', 'borderColor', 'fontStyle', 'textDecoration',
+  'gap', 'borderRadius', 'roundedTl', 'roundedTr', 'roundedBr', 'roundedBl', 'justifyContent', 'alignItems', 'flexDirection',
+  'borderWidth', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'borderColor', 'ringWidth', 'ringColor',
+  'opacity', 'blur', 'backdropBlur', 'position', 'zIndex', 'top', 'right', 'bottom', 'left', 'inset', 'cursor', 'whitespace', 'lineClamp', 'scale', 'rotate',
+  'fontStyle', 'textDecoration',
   'gridTemplateColumns', 'flexWrap', 'objectFit', 'objectPosition',
   'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction'
 ]);
@@ -62,7 +64,7 @@ async function measuredPost(request: Request) {
       dryRun: true,
     };
     const drafting = body.draft === true;
-    if(body.instance && body.kind!=='component')throw Error('Use This instance props for this component. Shared definition styles affect every use.');
+    if (body.instance && body.kind !== 'component') throw Error('Use This instance props for this component. Shared definition styles affect every use.');
     if (drafting && (!['component', 'style', 'text', 'image', 'action', 'icon', 'move', 'nudge', 'reorder', 'reparent'].includes(body.kind) || repositoryId && !['component', 'style', 'text', 'image', 'action', 'icon', 'move', 'reorder', 'reparent'].includes(body.kind))) return NextResponse.json({ error: 'This operation is not available in continuous drafts yet.' }, { status: 422 });
     const scope = { repositoryId, root: repositoryId ? await resolveRepositoryRoot(repositoryId) : process.cwd(), component: body.kind === 'component', image: body.kind === 'image', action: body.kind === 'action', icon: body.kind === 'icon', structural: ['reorder', 'reparent'].includes(body.kind), text: body.kind === 'text' };
     const parentId = typeof body.parentPreviewId === 'string' ? body.parentPreviewId : undefined;
@@ -232,56 +234,56 @@ async function measuredPost(request: Request) {
       if (!draft) return NextResponse.json({ error: 'Open the shared editor to edit component properties.' }, { status: 422 });
       const source = { sourceText: target.sourceText || readFileSync(filePath, 'utf8'), line: target.line!, column: target.column! };
       if (body.operation === 'inspect') {
-        if(body.instance){
-          try{
-            const info=inspectInstanceComponent({root:scope.root,filePath:sourcePath||body.filePath,line:body.line,column:body.column,instance:body.instance});
-            const id=body.drafts?.[info.owner.filePath];
-            if(typeof id==='string'){
-              const callerPath=repositoryId?(await resolveRepositorySourcePath(repositoryId,info.owner.filePath)).filePath:resolveWorkspaceSourcePath(info.owner.filePath);
-              const pending=readDraftSource(id,callerPath,repositoryId);
-              if(pending.sourceOrder?.some((value,index)=>value!==index))throw Error('Save structural changes before editing instance props.');
-              info.fields=instanceDraftValues(scope.root,info.dependency,pending.after);
+        if (body.instance) {
+          try {
+            const info = inspectInstanceComponent({ root: scope.root, filePath: sourcePath || body.filePath, line: body.line, column: body.column, instance: body.instance });
+            const id = body.drafts?.[info.owner.filePath];
+            if (typeof id === 'string') {
+              const callerPath = repositoryId ? (await resolveRepositorySourcePath(repositoryId, info.owner.filePath)).filePath : resolveWorkspaceSourcePath(info.owner.filePath);
+              const pending = readDraftSource(id, callerPath, repositoryId);
+              if (pending.sourceOrder?.some((value, index) => value !== index)) throw Error('Save structural changes before editing instance props.');
+              info.fields = instanceDraftValues(scope.root, info.dependency, pending.after);
             }
-            const {dependency,...publicInfo}=info;return NextResponse.json({success:true,component:publicInfo});
-          }catch(error){return NextResponse.json({success:true,component:{component:'Shared component',fields:[],ownership:'unsupported',reason:error instanceof Error?error.message:'Cannot prove this instance owner.'}});}
+            const { dependency, ...publicInfo } = info; return NextResponse.json({ success: true, component: publicInfo });
+          } catch (error) { return NextResponse.json({ success: true, component: { component: 'Shared component', fields: [], ownership: 'unsupported', reason: error instanceof Error ? error.message : 'Cannot prove this instance owner.' } }); }
         }
-        const info=inspectComponentProps(source);
-        if(!info.reason.includes('exported')) return NextResponse.json({success:true,component:info});
+        const info = inspectComponentProps(source);
+        if (!info.reason.includes('exported')) return NextResponse.json({ success: true, component: info });
         try {
-          const definitionPath=repositoryId?sourcePath!:body.filePath;
-          if(parentId)throw new Error('Save or undo changes to this component definition before editing its caller.');
-          const cross=inspectCrossFileComponent({root:scope.root,filePath:definitionPath,line:target.line!,column:target.column!});
-          const ids=body.drafts;
-          if(ids&&typeof ids==='object'&&!Array.isArray(ids)&&Object.keys(ids).length<=16&&typeof ids[cross.owner.filePath]==='string'){
-            const callerPath=repositoryId?(await resolveRepositorySourcePath(repositoryId,cross.owner.filePath)).filePath:resolveWorkspaceSourcePath(cross.owner.filePath);
-            const pending=readDraftSource(ids[cross.owner.filePath],callerPath,repositoryId);
-            if(pending.sourceOrder?.some((value,index)=>value!==index))throw new Error('Save structural changes to the caller before editing this prop.');
-            const prepared=prepareDraftTarget({...cross.owner,filePath:callerPath},pending.id,{...scope,structural:true});
-            cross.fields[0].value=crossFilePropValue(prepared.target.sourceText!,{...cross.owner,line:prepared.target.line!,column:prepared.target.column!},cross.fields[0].name);
+          const definitionPath = repositoryId ? sourcePath! : body.filePath;
+          if (parentId) throw new Error('Save or undo changes to this component definition before editing its caller.');
+          const cross = inspectCrossFileComponent({ root: scope.root, filePath: definitionPath, line: target.line!, column: target.column! });
+          const ids = body.drafts;
+          if (ids && typeof ids === 'object' && !Array.isArray(ids) && Object.keys(ids).length <= 16 && typeof ids[cross.owner.filePath] === 'string') {
+            const callerPath = repositoryId ? (await resolveRepositorySourcePath(repositoryId, cross.owner.filePath)).filePath : resolveWorkspaceSourcePath(cross.owner.filePath);
+            const pending = readDraftSource(ids[cross.owner.filePath], callerPath, repositoryId);
+            if (pending.sourceOrder?.some((value, index) => value !== index)) throw new Error('Save structural changes to the caller before editing this prop.');
+            const prepared = prepareDraftTarget({ ...cross.owner, filePath: callerPath }, pending.id, { ...scope, structural: true });
+            cross.fields[0].value = crossFilePropValue(prepared.target.sourceText!, { ...cross.owner, line: prepared.target.line!, column: prepared.target.column! }, cross.fields[0].name);
           }
-          return NextResponse.json({success:true,component:{component:cross.component,fields:cross.fields,reason:cross.reason,ownership:cross.ownership,owner:cross.owner}});
-        }catch(error){return NextResponse.json({success:true,component:{...info,reason:error instanceof Error?error.message:info.reason}});}
+          return NextResponse.json({ success: true, component: { component: cross.component, fields: cross.fields, reason: cross.reason, ownership: cross.ownership, owner: cross.owner } });
+        } catch (error) { return NextResponse.json({ success: true, component: { ...info, reason: error instanceof Error ? error.message : info.reason } }); }
       }
       if (typeof body.property !== 'string' || typeof body.value !== 'string' || body.breakpoint !== undefined && body.breakpoint !== '') return NextResponse.json({ error: 'Edit component props in All sizes and Default state.' }, { status: 422 });
-      if(body.definition){
-        const definition=body.definition;
-        if(typeof definition.filePath!=='string'||!Number.isSafeInteger(definition.line)||!Number.isSafeInteger(definition.column))throw new Error('Choose an exact component definition.');
-        const validated=repositoryId?(await resolveRepositorySourcePath(repositoryId,definition.filePath)).filePath:resolveWorkspaceSourcePath(definition.filePath);
-        if(definition.instance){
-          const info=inspectInstanceComponent({root:scope.root,filePath:definition.filePath,line:definition.line,column:definition.column,instance:definition.instance});
-          if(path.resolve(scope.root,info.owner.filePath)!==filePath||body.line!==info.owner.line||body.column!==info.owner.column||body.tagName!==info.owner.tagName)throw Error('The instance write owner changed. Select it again.');
-          if(parentId&&readDraftSource(parentId,filePath,repositoryId).sourceOrder?.some((value,index)=>value!==index))throw Error('Save structural changes before editing instance props.');
-          if(path.resolve(validated)!==path.resolve(scope.root,info.dependency.definition))throw Error('The definition is outside its project.');
-          const baseline=parentId?readDraftSource(parentId,filePath,repositoryId).before:readFileSync(filePath,'utf8');
-          const result=updateInstanceComponent(scope.root,info.dependency,source.sourceText,baseline,body.property,body.value);
-          return NextResponse.json({...await createPreview({filePath,...result,componentDependencies:[info.dependency],summary:`Change ${body.property} · this instance`,previewType:'reorder',repositoryId,sourcePath}),ownerPath:info.owner.filePath,success:true});
+      if (body.definition) {
+        const definition = body.definition;
+        if (typeof definition.filePath !== 'string' || !Number.isSafeInteger(definition.line) || !Number.isSafeInteger(definition.column)) throw new Error('Choose an exact component definition.');
+        const validated = repositoryId ? (await resolveRepositorySourcePath(repositoryId, definition.filePath)).filePath : resolveWorkspaceSourcePath(definition.filePath);
+        if (definition.instance) {
+          const info = inspectInstanceComponent({ root: scope.root, filePath: definition.filePath, line: definition.line, column: definition.column, instance: definition.instance });
+          if (path.resolve(scope.root, info.owner.filePath) !== filePath || body.line !== info.owner.line || body.column !== info.owner.column || body.tagName !== info.owner.tagName) throw Error('The instance write owner changed. Select it again.');
+          if (parentId && readDraftSource(parentId, filePath, repositoryId).sourceOrder?.some((value, index) => value !== index)) throw Error('Save structural changes before editing instance props.');
+          if (path.resolve(validated) !== path.resolve(scope.root, info.dependency.definition)) throw Error('The definition is outside its project.');
+          const baseline = parentId ? readDraftSource(parentId, filePath, repositoryId).before : readFileSync(filePath, 'utf8');
+          const result = updateInstanceComponent(scope.root, info.dependency, source.sourceText, baseline, body.property, body.value);
+          return NextResponse.json({ ...await createPreview({ filePath, ...result, componentDependencies: [info.dependency], summary: `Change ${body.property} · this instance`, previewType: 'reorder', repositoryId, sourcePath }), ownerPath: info.owner.filePath, success: true });
         }
-        const cross=inspectCrossFileComponent({root:scope.root,filePath:definition.filePath,line:definition.line,column:definition.column});
-        if(path.resolve(scope.root,cross.owner.filePath)!==filePath||body.line!==cross.owner.line||body.column!==cross.owner.column||body.tagName!==cross.owner.tagName||body.property!==cross.fields[0].name)throw new Error('The component write owner changed. Select it again.');
-        if(parentId&&readDraftSource(parentId,filePath,repositoryId).sourceOrder?.some((value,index)=>value!==index))throw new Error('Save structural changes to the caller before editing this prop.');
-        if(path.resolve(validated)!==path.resolve(scope.root,cross.dependency.definition))throw new Error('The component definition is outside its project.');
-        const result=updateCrossFileComponent(source.sourceText,{...cross.owner,line:target.line!,column:target.column!},body.property,body.value);
-        return NextResponse.json({...await createPreview({filePath,...result,componentDependencies:[cross.dependency],summary:`Change ${body.property} prop`,previewType:'reorder',repositoryId,sourcePath}),ownerPath:cross.owner.filePath,success:true});
+        const cross = inspectCrossFileComponent({ root: scope.root, filePath: definition.filePath, line: definition.line, column: definition.column });
+        if (path.resolve(scope.root, cross.owner.filePath) !== filePath || body.line !== cross.owner.line || body.column !== cross.owner.column || body.tagName !== cross.owner.tagName || body.property !== cross.fields[0].name) throw new Error('The component write owner changed. Select it again.');
+        if (parentId && readDraftSource(parentId, filePath, repositoryId).sourceOrder?.some((value, index) => value !== index)) throw new Error('Save structural changes to the caller before editing this prop.');
+        if (path.resolve(validated) !== path.resolve(scope.root, cross.dependency.definition)) throw new Error('The component definition is outside its project.');
+        const result = updateCrossFileComponent(source.sourceText, { ...cross.owner, line: target.line!, column: target.column! }, body.property, body.value);
+        return NextResponse.json({ ...await createPreview({ filePath, ...result, componentDependencies: [cross.dependency], summary: `Change ${body.property} prop`, previewType: 'reorder', repositoryId, sourcePath }), ownerPath: cross.owner.filePath, success: true });
       }
       const result = updateComponentProp({ ...source, property: body.property, value: body.value });
       return NextResponse.json({ ...await createPreview({ filePath, ...result, summary: `Change ${body.property} prop`, previewType: 'reorder', repositoryId, sourcePath }), success: true });
@@ -344,20 +346,46 @@ async function measuredPost(request: Request) {
       let newClassName = result.newClassName;
       const addedTokens = [result.newToken];
       const removedTokens = result.oldToken ? result.oldToken.split(/\s+/) : [];
+      const extraChanges: Array<{ property: string; value: string }> = Array.isArray(body.changes)
+        ? body.changes.slice(1, 8)
+        : [];
+      for (const extra of extraChanges) {
+        if (!extra || typeof extra.property !== 'string' || !allowedProperties.has(extra.property as EditableStyleProperty) || typeof extra.value !== 'string') {
+          return NextResponse.json({ error: 'Unsupported style change in batch.' }, { status: 422 });
+        }
+        const chained = updateStaticTailwindClass({
+          ...target, sourceText: updatedSource, property: extra.property as EditableStyleProperty,
+          value: extra.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true
+        });
+        if (!chained.success || !chained.updatedSource) {
+          return NextResponse.json({ error: chained.reason || 'A paired style in this preset is unavailable.' }, { status: 422 });
+        }
+        updatedSource = chained.updatedSource;
+        newClassName = chained.newClassName;
+        if (chained.oldToken) removedTokens.push(...chained.oldToken.split(/\s+/));
+        if (chained.newToken) addedTokens.push(chained.newToken);
+      }
       if (pair !== undefined) {
         const sizePair = ['width', 'maxWidth', 'flexBasis'].includes(body.property) && ['height', 'minHeight'].includes(pair?.property);
         const cropPair = body.property === 'aspectRatio' && pair?.property === 'objectFit' && pair.value === 'object-cover';
         if ((!sizePair && !cropPair) || typeof pair.value !== 'string') return NextResponse.json({ error: 'Unsupported paired resize.' }, { status: 422 });
-        const second = updateStaticTailwindClass({ ...target, sourceText: updatedSource, property: pair.property,
-          value: pair.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope) });
+        const second = updateStaticTailwindClass({
+          ...target, sourceText: updatedSource, property: pair.property,
+          value: pair.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true
+        });
         if (!second.success || !second.updatedSource) return NextResponse.json({ error: second.reason || 'The paired edit is unavailable.' }, { status: 422 });
         updatedSource = second.updatedSource;
         newClassName = second.newClassName;
         if (second.oldToken) removedTokens.push(second.oldToken);
         addedTokens.push(second.newToken);
       }
-      const labels:Record<string,string>={backgroundImage:'gradient',boxShadow:'shadow',minWidth:'minimum width',minHeight:'minimum height',flexGrow:'flex growth',flexShrink:'flex shrinking',alignSelf:'self alignment'};
-      const summary = labels[body.property] ? `${['bg-none','shadow-none'].includes(body.value)?'Remove':'Change'} ${labels[body.property]}${breakpoint?` · ${breakpoint}`:''}` : `${result.oldToken || 'none'} → ${result.newToken}`;
+      const labels: Record<string, string> = { backgroundImage: 'gradient', boxShadow: 'shadow', minWidth: 'minimum width', minHeight: 'minimum height', flexGrow: 'flex growth', flexShrink: 'flex shrinking', alignSelf: 'self alignment' };
+      const primarySummary = typeof body.summaryLabel === 'string' && body.summaryLabel.trim()
+        ? body.summaryLabel.trim().slice(0, 60)
+        : labels[body.property]
+          ? `${['bg-none', 'shadow-none'].includes(body.value) ? 'Remove' : 'Change'} ${labels[body.property]}${breakpoint ? ` · ${breakpoint}` : ''}`
+          : `${result.oldToken || 'none'} → ${result.newToken}`;
+      const summary = pair ? `${primarySummary} & ${addedTokens[1] || pair.value}` : primarySummary;
       let css = '';
       for (const candidate of addedTokens) {
         const compiled = await verifyTailwindClass(candidate, findProjectRoot(filePath));

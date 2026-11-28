@@ -150,7 +150,11 @@ export function parseBorderRadius(
       return maxAllowed;
     }
 
-    // Tailwind class names support (rounded-lg, rounded-md, rounded-sm, etc.)
+    // Tailwind class names support (rounded-lg, rounded-md, rounded-sm, rounded-[19px], etc.)
+    const arbitraryMatch = str.match(/^rounded-\[(\d+(?:\.\d+)?(?:px|rem|em|%))\]$/);
+    if (arbitraryMatch) {
+      return parseUnit(arbitraryMatch[1]);
+    }
     const step = RADIUS_SCALE_STEPS.find(s => s.token === str || s.name === str);
     if (step) {
       return step.token === 'rounded-full' ? maxAllowed : Math.min(step.px, maxAllowed);
@@ -226,8 +230,8 @@ export function parseBorderRadius(
     return { tl: r, tr: r, br: r, bl: r };
   }
 
-  // Split tokens by whitespace (protecting calc() blocks if any)
-  const tokens = strVal.split(/\s+/).filter(Boolean);
+  // Split tokens by whitespace (protecting calc()/min()/max()/clamp() blocks if any)
+  const tokens = strVal.match(/(?:calc|min|max|clamp)\([^)]+\)|\S+/g) || [];
   if (tokens.length === 1) {
     const r = parseUnit(tokens[0]);
     return { tl: r, tr: r, br: r, bl: r };
@@ -291,6 +295,58 @@ export function findNearestRadiusStep(px: number, maxRadius: number): NamedRadiu
     }
   }
   return closest;
+}
+
+/**
+ * Returns an exact pixel radius step when between named Tailwind steps so
+ * direct corner-radius dragging preserves exact visual parity on commit.
+ */
+export function exactRadiusStep(px: number, maxRadius: number): NamedRadiusStep {
+  const clamped = Math.max(0, Math.min(maxRadius, Math.round(px)));
+  if (clamped <= 0) return RADIUS_SCALE_STEPS[0];
+  if (clamped >= maxRadius - 1) return RADIUS_SCALE_STEPS[RADIUS_SCALE_STEPS.length - 1];
+  const exact = RADIUS_SCALE_STEPS.find(s => s.px === clamped);
+  if (exact) return exact;
+  return { token: `rounded-[${clamped}px]`, name: `${clamped}px`, px: clamped };
+}
+
+/**
+ * Replaces or removes a scoped Tailwind utility token without partial regex `\b`
+ * boundary bugs on `[...]` arbitrary values or `:` variant prefixes.
+ */
+export function replaceScopedUtilityToken(
+  classes: string,
+  scope: string,
+  matchesBase: (base: string) => boolean,
+  nextUtility: string | null
+): string {
+  const prefix = scope ? `${scope}:` : '';
+  const tokens = (classes || '').trim().split(/\s+/).filter(Boolean);
+  let replaced = false;
+  let hadImportant = false;
+  const kept: string[] = [];
+
+  for (const token of tokens) {
+    const inScope = scope
+      ? token.startsWith(prefix) && !token.slice(prefix.length).split('[')[0].includes(':')
+      : !token.split('[')[0].includes(':');
+    if (inScope) {
+      const stripped = token.slice(prefix.length);
+      const isImp = stripped.startsWith('!') || stripped.endsWith('!');
+      const base = stripped.replace(/^!|!$/g, '');
+      if (matchesBase(base)) {
+        if (!replaced && isImp) hadImportant = true;
+        replaced = true;
+        continue;
+      }
+    }
+    kept.push(token);
+  }
+
+  if (nextUtility && nextUtility.trim()) {
+    kept.push(`${prefix}${hadImportant ? '!' : ''}${nextUtility.trim()}`);
+  }
+  return kept.join(' ');
 }
 
 /**

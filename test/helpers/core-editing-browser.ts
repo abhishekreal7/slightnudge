@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Page } from 'playwright';
 
@@ -43,7 +44,7 @@ export default function Page(){return <main className="bg-white p-10">
         const result = await response.json();
         assert.equal(result.textEditable, true, JSON.stringify(result));
       };
-      const selectHeading = async () => { await frame.locator('h1').click(); await toolbar.waitFor(); };
+      const selectHeading = async () => { await frame.locator('h1').click({ force: true }); await toolbar.waitFor(); };
       const heading = frame.locator('h1');
       await selectHeading();
       const originalSize = await heading.evaluate(el => getComputedStyle(el).fontSize);
@@ -79,9 +80,14 @@ export default function Page(){return <main className="bg-white p-10">
       await page.getByRole('button', { name: 'Close formatting options', exact: true }).click();
       assert.notEqual(await button.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
 
-      if (windowMode) await page.getByRole('button', { name: 'Toggle design panel', exact: true }).click();
+      if (windowMode && await page.getByRole('button', { name: 'Toggle design panel', exact: true }).count()) {
+        await page.getByRole('button', { name: 'Toggle design panel', exact: true }).click();
+      }
       const intro = frame.locator('#intro');
       await intro.click({ position: { x: 8, y: 8 } }); await toolbar.waitFor();
+      if (await page.locator('[data-editor-rail="right"]').count() && !(await page.getByRole('combobox', { name: 'Width', exact: true }).count())) {
+        await page.getByRole('button', { name: 'Layout and display', exact: true }).click();
+      }
       await preview(() => toolbar.getByRole('combobox', { name: 'Padding', exact: true }).selectOption('p-6'));
       assert.equal(await intro.evaluate(el => getComputedStyle(el).paddingTop), '24px');
       await preview(() => inspector.getByRole('combobox', { name: 'Width', exact: true }).selectOption('w-1/2'));
@@ -109,6 +115,9 @@ export default function Page(){return <main className="bg-white p-10">
       await preview(() => page.getByRole('button', { name: 'Move earlier', exact: true }).click());
       assert.deepEqual(await frame.locator('main > section').evaluateAll(els => els.map(el => el.id)), ['details', 'intro']);
       await selectHeading();
+      if (await page.locator('[data-editor-rail="right"]').count() && !(await page.getByRole('combobox', { name: 'Responsive edit scope', exact: true }).count())) {
+        await page.getByRole('button', { name: 'Canvas settings and responsive viewport', exact: true }).click();
+      }
       const scope = page.getByRole('combobox', { name: 'Responsive edit scope', exact: true });
       await scope.selectOption('md');
       await page.waitForFunction(() => document.querySelector('iframe')?.contentWindow?.innerWidth === 768);
@@ -121,7 +130,7 @@ export default function Page(){return <main className="bg-white p-10">
       await scope.selectOption('');
       await width.fill('1100'); await width.press('Enter');
       await page.waitForFunction(() => document.querySelector('iframe')?.contentWindow?.innerWidth === 1100);
-      await page.screenshot({ path: path.join(process.cwd(), `docs/core-editing-${windowMode ? 'window' : 'studio'}.png`) });
+      await page.screenshot({ path: path.join(os.tmpdir(), `sn-core-editing-${windowMode ? 'window' : 'studio'}.png`) });
       await source('apply', () => page.getByRole('button', { name: 'Save changes', exact: true }).click());
       const saved = fs.readFileSync(file, 'utf8');
       assert.ok(saved.includes('Open workspace') && saved.includes('md:text-5xl') && saved.indexOf('id="details"') < saved.indexOf('id="intro"'));
@@ -141,7 +150,7 @@ export default function Page(){return <main className="bg-white p-10">
     return 2;
   } catch (error) {
     console.log('Core editor notice:', await page.getByLabel('Editor notice', { exact: true }).textContent().catch(() => 'none'));
-    await page.screenshot({ path: path.join(process.cwd(), 'docs/core-editing-failure.png') }).catch(() => {});
+    await page.screenshot({ path: path.join(os.tmpdir(), 'sn-core-editing-failure.png') }).catch(() => {});
     throw error;
   } finally { fs.writeFileSync(file, original); }
 }

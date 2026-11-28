@@ -22,7 +22,21 @@ export function ImageContent({ selectionKey, attributes, repositoryId, disabled,
       finally { setUploading(false); }
     }} /></label></div>
     <label className="block space-y-2"><span>Alt text</span><input aria-label="Image alt text" className="w-full rounded-md border border-[#e6eae7] bg-[#f5f6f5] px-2 py-2" value={alt} maxLength={2000} disabled={disabled || scoped || uploading} onFocus={() => { focused.current = true; cancelled.current = false; }} onChange={e => setAlt(e.target.value)} onBlur={() => { focused.current = false; if (!cancelled.current && alt !== (attributes?.alt || '')) void onChange('alt', alt); }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); cancelled.current = true; setAlt(attributes?.alt || ''); e.currentTarget.blur(); } if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }} /></label>
-    {attributes?.alt !== '' && <button type="button" className="text-[11px] text-[#176b55] underline underline-offset-2 disabled:opacity-40" disabled={disabled || scoped || uploading} onMouseDown={e => e.preventDefault()} onClick={() => { cancelled.current = true; focused.current = false; setAlt(''); void onChange('alt', ''); }}>Mark as decorative</button>}
+    {attributes?.alt !== '' && <button type="button" className="text-[11px] text-[#176b55] underline underline-offset-2 disabled:opacity-40" disabled={disabled || scoped || uploading} onMouseDown={e => e.preventDefault()} onClick={async () => {
+      const prevAlt = attributes?.alt || '';
+      cancelled.current = true;
+      focused.current = false;
+      setAlt('');
+      setError('');
+      try {
+        if ((await onChange('alt', '')) !== true) {
+          setAlt(prevAlt);
+        }
+      } catch (err) {
+        setAlt(prevAlt);
+        setError(err instanceof Error ? err.message : 'Could not mark image as decorative.');
+      }
+    }}>Mark as decorative</button>}
     <p className="text-[11px] leading-relaxed text-[#89938d]">Describe meaningful content, or mark the image as decorative. {scoped ? 'Image content applies to all sizes; switch to All sizes to edit it.' : attributes?.responsive === 'true' ? 'Replacement updates the responsive image set and keeps its breakpoints and sizing styles.' : 'Your size and fit styles stay in place.'}</p>
     {error && <p role="alert">{error}</p>}
   </section>;

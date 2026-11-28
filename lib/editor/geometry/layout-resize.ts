@@ -2,7 +2,7 @@ export const spacingPrefixes = {
   paddingTop: 'pt', paddingRight: 'pr', paddingBottom: 'pb', paddingLeft: 'pl',
   marginTop: 'mt', marginRight: 'mr', marginBottom: 'mb', marginLeft: 'ml',
   paddingInline: 'px', paddingBlock: 'py', marginInline: 'mx', marginBlock: 'my', padding: 'p', margin: 'm',
-  columnGap: 'gap-x', rowGap: 'gap-y',
+  gap: 'gap', columnGap: 'gap-x', rowGap: 'gap-y',
 } as const;
 export type SpacingProperty = keyof typeof spacingPrefixes;
 export type LayoutProperty = SpacingProperty | 'gridTemplateColumns' | 'gridTemplateRows' | 'gridColumn' | 'gridRow' | 'aspectRatio';
@@ -10,12 +10,18 @@ export const layoutPrefixes = { ...spacingPrefixes, gridTemplateColumns: 'grid-c
   gridColumn: 'col', gridRow: 'row', aspectRatio: 'aspect' } as const;
 export function layoutUtility(property: string, utility: string) {
   if (!Object.hasOwn(layoutPrefixes, property)) return false;
+  const isMargin = property.startsWith('margin');
+  const rawUtility = isMargin && utility.startsWith('-') ? utility.slice(1) : utility;
   const prefix = layoutPrefixes[property as LayoutProperty] + '-';
-  if (!utility.startsWith(prefix)) return false;
-  const value = utility.slice(prefix.length);
-  if (property === 'aspectRatio') return /^\[[1-9]\d{0,5}\/[1-9]\d{0,5}\]$/.test(value);
+  if (!rawUtility.startsWith(prefix)) return false;
+  const value = rawUtility.slice(prefix.length);
+  if (property === 'aspectRatio') return /^(?:auto|square|video|\[[1-9]\d{0,5}\/[1-9]\d{0,5}\])$/.test(value);
   if (property === 'gridColumn' || property === 'gridRow') return /^span-(?:[1-9]|[1-9]\d)$/.test(value);
-  if (property.startsWith('gridTemplate')) return /^\[(?:\d+(?:\.\d+)?fr_){1,31}\d+(?:\.\d+)?fr\]$/.test(value);
+  if (property.startsWith('gridTemplate')) return /^(?:[1-9]|1[0-2]|\[(?:\d+(?:\.\d+)?fr_){1,31}\d+(?:\.\d+)?fr\])$/.test(value);
+  if (isMargin && value === 'auto') return true;
+  if (isMargin && utility.startsWith('-')) {
+    return /^(?:\d{1,4}(?:\.5)?|\[\d{1,5}(?:\.\d{1,5})?(?:rem|px)\])$/.test(value);
+  }
   return /^(?:\d{1,4}(?:\.5)?|\[\d{1,5}(?:\.\d{1,5})?(?:rem|px)\])$/.test(value);
 }
 
