@@ -143,7 +143,8 @@ export function solveResize(input: ResizeInput): ResizeOutput {
     }
   }
 
-  const fromCenter = Boolean(constraints?.fromCenter);
+  const fromCenterY = Boolean(constraints?.fromCenter);
+  const fromCenterX = fromCenterY || Boolean(constraints?.fromCenterX);
 
   let left = startLeft;
   let right = startRight;
@@ -155,9 +156,11 @@ export function solveResize(input: ResizeInput): ResizeOutput {
   if (hasN) top = startTop + deltaY;
   if (hasS) bottom = startBottom + deltaY;
 
-  if (fromCenter) {
+  if (fromCenterX) {
     if (hasW && !hasE) right = startRight - deltaX;
     if (hasE && !hasW) left = startLeft - deltaX;
+  }
+  if (fromCenterY) {
     if (hasN && !hasS) bottom = startBottom - deltaY;
     if (hasS && !hasN) top = startTop - deltaY;
   }
@@ -252,7 +255,7 @@ export function solveResize(input: ResizeInput): ResizeOutput {
   let finalLeft: number;
   if (!hasW && !hasE && targetRatio === null) {
     finalLeft = startLeft;
-  } else if (fromCenter || (!hasW && !hasE)) {
+  } else if (fromCenterX || (!hasW && !hasE)) {
     finalLeft = cx - width / 2;
   } else if (hasW) {
     finalLeft = startRight - width;
@@ -263,7 +266,7 @@ export function solveResize(input: ResizeInput): ResizeOutput {
   let finalTop: number;
   if (!hasN && !hasS && targetRatio === null) {
     finalTop = startTop;
-  } else if (fromCenter || (!hasN && !hasS)) {
+  } else if (fromCenterY || (!hasN && !hasS)) {
     finalTop = cy - height / 2;
   } else if (hasN) {
     finalTop = startBottom - height;

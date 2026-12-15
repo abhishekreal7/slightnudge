@@ -1,10 +1,13 @@
 /** Serialized into an imported preview. No project source is modified. */
 export function importedCanvasRuntime(send: (type: string, extra?: Record<string, unknown>) => void) {
-  const viewportHeight = 720;
+  let viewportHeight = 720;
   document.documentElement.setAttribute('data-editor-canvas-page', '');
   const chrome = document.createElement('style');
   chrome.dataset.slightnudgeCanvasChrome = '';
-  chrome.textContent = `html[data-editor-canvas-page]{height:${viewportHeight}px!important}html[data-editor-canvas-page],html[data-editor-canvas-page] body{overflow:hidden!important;scrollbar-width:none!important;scrollbar-gutter:auto!important}html[data-editor-canvas-page]::-webkit-scrollbar,html[data-editor-canvas-page] body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}`;
+  const updateChrome = () => {
+    chrome.textContent = `html[data-editor-canvas-page]{height:${viewportHeight}px!important}html[data-editor-canvas-page],html[data-editor-canvas-page] body{overflow:hidden!important;scrollbar-width:none!important;scrollbar-gutter:auto!important}html[data-editor-canvas-page]::-webkit-scrollbar,html[data-editor-canvas-page] body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}`;
+  };
+  updateChrome();
   document.head.append(chrome);
   // Growing the iframe must not repeatedly grow a 100vh hero. Pin vertical
   // viewport units to the design viewport, keeping width breakpoints native.
@@ -25,26 +28,51 @@ export function importedCanvasRuntime(send: (type: string, extra?: Record<string
       values.set(property, { authored, pinned });
     }
   };
-  const rules = (list: CSSRuleList) => {
+  type RuleListSize = { list: CSSRuleList; length: number };
+  const scannedSheets = new WeakMap<CSSStyleSheet, RuleListSize[]>();
+  const rules = (list: CSSRuleList, sizes: RuleListSize[]) => {
+    sizes.push({ list, length: list.length });
     for (const rule of Array.from(list)) {
       const candidate = rule as CSSStyleRule & CSSGroupingRule;
       if (candidate.style) pin(candidate.style);
-      if (candidate.cssRules) rules(candidate.cssRules);
+      if (candidate.cssRules) rules(candidate.cssRules, sizes);
     }
   };
-  let scheduled = false, lastHeight = 0;
+  const inlineSelector = '[style]';
+  const stylesheetSelector = 'style, link[rel~="stylesheet"]';
+  const inlineChanges = new Set<Element>();
+  const pinnedInline = new WeakMap<Element, string | null>();
+  let scheduled = false, lastHeight = 0, lastWidth = 0, lastViewportHeight = 0, refreshSheets = true;
   const measure = () => {
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
+      const viewportChanged = innerWidth !== lastWidth || viewportHeight !== lastViewportHeight;
+      lastWidth = innerWidth;
+      lastViewportHeight = viewportHeight;
+      // Inline animations and drag styles can change every frame. Only walk
+      // a stylesheet when its rules, embedding node, or viewport width change.
       for (const sheet of Array.from(document.styleSheets)) {
         if (sheet.ownerNode === chrome) continue;
-        try { rules(sheet.cssRules); } catch { /* Cross-origin stylesheets remain browser-owned. */ }
+        const prior = scannedSheets.get(sheet);
+        if (!refreshSheets && !viewportChanged && prior && prior.every(({ list, length }) => list.length === length)) continue;
+        try {
+          const sizes: RuleListSize[] = [];
+          rules(sheet.cssRules, sizes);
+          scannedSheets.set(sheet, sizes);
+        } catch { scannedSheets.set(sheet, []); /* Cross-origin stylesheets remain browser-owned. */ }
       }
-      for (const node of Array.from(document.querySelectorAll<HTMLElement>('[style]'))) pin(node.style);
+      refreshSheets = false;
+      const inline = viewportChanged ? document.querySelectorAll(inlineSelector) : inlineChanges;
+      for (const node of inline) {
+        if (!node.isConnected || !(node instanceof HTMLElement || node instanceof SVGElement)) continue;
+        pin(node.style);
+        pinnedInline.set(node, node.getAttribute('style'));
+      }
+      inlineChanges.clear();
       const body = document.body;
-      let height = Math.max(viewportHeight, body.getBoundingClientRect().height, body.scrollHeight);
+      let height = Math.max(240, viewportHeight, body.getBoundingClientRect().height, body.scrollHeight);
       for (const node of Array.from(body.children)) {
         if (/^(SCRIPT|STYLE|LINK|NEXTJS-PORTAL)$/.test(node.tagName) || getComputedStyle(node).position === 'fixed') continue;
         height = Math.max(height, node.getBoundingClientRect().bottom + scrollY);
@@ -54,9 +82,30 @@ export function importedCanvasRuntime(send: (type: string, extra?: Record<string
     });
   };
   const observer = new ResizeObserver(measure); observer.observe(document.body);
-  new MutationObserver(measure).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style'] });
+  new MutationObserver(records => {
+    let needsMeasure = false;
+    for (const record of records) {
+      const node = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (record.attributeName === 'style' && node) {
+        if (pinnedInline.get(node) === node.getAttribute('style')) continue;
+        inlineChanges.add(node);
+      }
+      if (node?.matches(stylesheetSelector)) refreshSheets = true;
+      for (const added of record.addedNodes) {
+        if (!(added instanceof Element)) continue;
+        if (added.matches(inlineSelector)) inlineChanges.add(added);
+        for (const child of added.querySelectorAll(inlineSelector)) inlineChanges.add(child);
+        if (added.matches(stylesheetSelector) || added.querySelector(stylesheetSelector)) refreshSheets = true;
+      }
+      needsMeasure = true;
+    }
+    if (needsMeasure) measure();
+  }).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'href', 'media', 'rel'] });
   window.addEventListener('resize', measure);
-  document.addEventListener('load', measure, true);
+  document.addEventListener('load', event => {
+    if (event.target instanceof HTMLLinkElement && event.target.relList.contains('stylesheet')) refreshSheets = true;
+    measure();
+  }, true);
   void document.fonts.ready.then(measure);
   document.addEventListener('wheel', event => {
     // Keep intentionally scrollable widgets usable; root scrolling belongs to
@@ -73,4 +122,10 @@ export function importedCanvasRuntime(send: (type: string, extra?: Record<string
     send('source-canvas-wheel', { deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode, ctrlKey: event.ctrlKey, metaKey: event.metaKey, clientX: event.clientX, clientY: event.clientY });
   }, { passive: false });
   measure();
+  return (height: unknown) => {
+    if (typeof height !== 'number' || !Number.isInteger(height) || height <= 0 || height > 16384 || height === viewportHeight) return;
+    viewportHeight = height;
+    updateChrome();
+    measure();
+  };
 }

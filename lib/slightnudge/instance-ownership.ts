@@ -4,18 +4,21 @@ import { componentSourceHash as hash, instanceGraph as graph, instanceSymbols as
 import { isElementInsideLoop } from './ast-nudger';
 import { parseInstanceTrace, rebaseInstanceTrace } from './instance-trace';
 import { instanceProvider, instanceFieldValue, instanceFieldClass, validateInstanceValue } from './instance-props';
+import { verifyNestedInstanceCaller } from './component-ownership';
 import type { CanvasRenderPatch } from './source-canvas-contract';
 
 function resolve(g:ReturnType<typeof graph>,definition:string,line:number,column:number,instance:string,record?:ComponentDependency){
   const calls=parseInstanceTrace(instance);
-  if(!calls||calls.length!==1)throw Error('This instance is nested inside another shared component. Edit its forwarding props in source.');
-  const marker=calls[0],source=g.files.get(key(path.resolve(g.root,definition))),callerSource=g.files.get(key(path.resolve(g.root,marker.path)));
+  if(!calls)throw Error('Refresh the preview and select this component again.');
+  const [marker, ...outerCalls] = calls;
+  const source=g.files.get(key(path.resolve(g.root,definition))),callerSource=g.files.get(key(path.resolve(g.root,marker.path)));
   if(!source||!callerSource)throw Error('The instance source is outside this project.');
   const callerHash=hash(callerSource.getFullText());
   if(record ? ![record.callerBeforeHash,record.callerAfterHash].includes(callerHash) : marker.hash!==callerHash)throw Error('The component caller changed. Reload the preview before editing.');
   const file=symbols(source),caller=symbols(callerSource),node=record?openings(file)[record.nativeIndex!]:openings(file).find(node=>{const pos=file.getLineAndColumnAtPos(node.getStart());return pos.line===line&&pos.column===column}),call=openings(caller)[marker.index];
   const provider=node&&instanceProvider(node);
-  if(!node||!provider||!call||isElementInsideLoop(call))throw Error('This instance has no supported directly owned props, or comes from repeated data.');
+  if(!node||!provider||!call)throw Error('This element has no editable instance props. Its text or styles come from the component definition.');
+  if(isElementInsideLoop(call))throw Error('This instance comes from a repeated list. Edit the item’s data in source.');
   if(record&&(hash(provider.declaration.getText())!==record.hash||record.caller!==marker.path||record.callerIndex!==marker.index))throw Error('The shared definition or caller ownership changed. Nothing was overwritten.');
   const tag=call.getTagNameNode();if(!Node.isIdentifier(tag))throw Error('This component call is indirect.');
   const localName=provider.declaration.getNameNode();
@@ -27,6 +30,15 @@ function resolve(g:ReturnType<typeof graph>,definition:string,line:number,column
     if(name&&file.getExportedDeclarations().get(name)?.includes(provider.declaration))belongs=true;
   }
   if(!belongs)throw Error('This caller does not own the selected component.');
+  if (outerCalls.length) {
+    const markers = outerCalls.map(outer => record && outer.path === marker.path && outer.hash === record.callerBeforeHash
+      ? { ...outer, hash: callerHash } : outer);
+    try { verifyNestedInstanceCaller(g, caller, call, markers); }
+    catch (error) {
+      if (error instanceof Error && /caller has changed/i.test(error.message)) throw error;
+      throw Error('This prop’s caller can affect more than one instance. Edit the prop at the outer call in source.');
+    }
+  }
   return {file,node,provider,caller,call,marker};
 }
 export function validateInstanceDependency(g:ReturnType<typeof graph>,record:ComponentDependency){resolve(g,record.definition,record.line,record.column,record.instance!,record);}

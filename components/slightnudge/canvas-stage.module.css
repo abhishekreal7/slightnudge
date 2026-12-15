@@ -1,3 +1,35 @@
+.fullCanvas {
+  --preview-gutter: 0px;
+  position: relative;
+  width: max(100%, calc(var(--preview-width, 100%) * var(--canvas-zoom) + 2 * var(--preview-gutter)));
+  height: calc(max(100%, 100% * var(--canvas-zoom)) + var(--preview-gutter));
+  overflow: clip;
+}
+
+.fullCanvas[data-responsive-preview='true'] {
+  --preview-gutter: 32px;
+}
+
+@media (any-pointer: coarse) {
+  .fullCanvas[data-responsive-preview='true'] {
+    --preview-gutter: 48px;
+  }
+}
+
+.fullPage {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--preview-width, calc(100% / max(1, var(--canvas-zoom))));
+  height: calc((100% - var(--preview-gutter)) / max(1, var(--canvas-zoom)));
+  transform-origin: top left;
+  transform: translateX(calc(-50% * var(--canvas-zoom))) scale(var(--canvas-zoom));
+}
+
+.fullPage > [data-source-ready] {
+  overflow: visible;
+}
+
 .viewport {
   position: absolute;
   inset: 0;
@@ -5,6 +37,7 @@
   outline: none;
   scrollbar-width: none;
   overscroll-behavior: contain;
+  overflow-anchor: none;
   background-color: #f2f4f3;
   background-image: radial-gradient(rgba(38, 52, 44, 0.085) 1px, transparent 1px);
   background-size: 20px 20px;
@@ -22,7 +55,7 @@
 }
 .page > section { gap: 0; }
 .page [data-selection-artboard] { border: 0; border-radius: 10px; box-shadow: none; }
-.page iframe { border: 0; border-radius: 10px; box-shadow: none; }
+.page iframe { border: 0; box-shadow: none; }
 .viewport[data-hand='true'] { cursor: grab; }
 .viewport[data-hand='true']:active { cursor: grabbing; }
 .viewport[data-hand='true'] .page { pointer-events: none; }

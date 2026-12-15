@@ -44,8 +44,51 @@ try{
   const loopIndex=instanceOpenings(parsed(loopContent)).findIndex(node=>node.getTagNameNode().getText()==='Action');const loop=await request({operation:'inspect',instance:JSON.stringify(['page.tsx',loopIndex,componentSourceHash(loopContent)])});assert.equal(loop.component.ownership,'unsupported');
  }
  fs.writeFileSync('Action.tsx',definition);fs.writeFileSync('page.tsx',caller);
+ const wrapper='import {Action} from "./Action"; export default function Toolbar(){return <main><Action label="First"/><Action label="Second"/></main>}';
+ const landing='import Toolbar from "../Toolbar"; export default function Page(){return <Toolbar/>}';
+ fs.mkdirSync('app');
+ fs.writeFileSync('Toolbar.tsx',wrapper);
+ fs.writeFileSync('app/page.tsx',landing);
+ const actionFile=parsed(definition),native=instanceOpenings(actionFile)[0];
+ const target={filePath:'Action.tsx',...actionFile.getLineAndColumnAtPos(native.getStart()),tagName:'button'};
+ const wrapperIndex=instanceOpenings(parsed(wrapper)).findLastIndex(node=>node.getTagNameNode().getText()==='Action');
+ const trace=(page:string,index=0)=>[JSON.stringify(['Toolbar.tsx',wrapperIndex,componentSourceHash(wrapper)]),
+   JSON.stringify(['app/page.tsx',index,componentSourceHash(page)])].join('\n');
+ const nestedRequest=async(data:Record<string,unknown>)=>{
+  const response=await POST(new Request('http://127.0.0.1:3000/api/slightnudge/preview',{method:'POST',headers:{host:'127.0.0.1:3000',origin:'http://127.0.0.1:3000','content-type':'application/json','x-slightnudge-token':getSessionToken()},
+   body:JSON.stringify({...target,kind:'component',draft:true,instance:trace(landing),...data})}));
+  return response.json();
+ };
+ const nested=await nestedRequest({operation:'inspect'});
+ assert.equal(nested.component.ownership,'instance-call',JSON.stringify(nested));
+ assert.equal(nested.component.owner.filePath,'Toolbar.tsx');
+ assert.equal(nested.component.fields[0].value,'Second');
+ const nestedEdit=await nestedRequest({...nested.component.owner,definition:{...target,instance:trace(landing)},property:'label',value:'Nested change'});
+ assert.equal(nestedEdit.success,true,JSON.stringify(nestedEdit));
+ assert.equal(nestedEdit.renderPatches.length,1);
+ assert.equal(nestedEdit.renderPatches[0].before.instance,trace(landing));
+ assert.equal(nestedEdit.renderPatches[0].text,'Nested change');
+ assert.equal((await applyPendingSourceEdit(nestedEdit.id)).success,true);
+ assert.match(fs.readFileSync('Toolbar.tsx','utf8'),/<Action label="First"\/><Action label=\{"Nested change"\}\/>/);
+ assert.equal(undoReviewedSourceEdit(nestedEdit.id).success,true);
+ assert.equal(fs.readFileSync('Toolbar.tsx','utf8'),wrapper);
+ const shared=landing.replace('<Toolbar/>','<><Toolbar/><Toolbar/></>');
+ fs.writeFileSync('app/page.tsx',shared);
+ const blocked=await nestedRequest({operation:'inspect',instance:trace(shared)});
+ assert.equal(blocked.component.ownership,'unsupported');
+ assert.equal(blocked.component.fields.length,0);
+ fs.writeFileSync('app/page.tsx',landing+'\n// Updated after the preview');
+ const staleNested=await nestedRequest({operation:'inspect'});
+ assert.equal(staleNested.component.ownership,'unsupported');
+ assert.match(staleNested.component.reason,/caller has changed/i);
+ fs.writeFileSync('app/page.tsx',landing);
+ const nestedConflict=await nestedRequest({...nested.component.owner,definition:{...target,instance:trace(landing)},property:'label',value:'Changed during review'});
+ assert.equal(nestedConflict.success,true,JSON.stringify(nestedConflict));
+ fs.writeFileSync('app/page.tsx',shared);
+ assert.equal((await applyPendingSourceEdit(nestedConflict.id)).success,false);
+ assert.equal(fs.readFileSync('Toolbar.tsx','utf8'),wrapper);
  for(const [name,source]of [['Action.tsx',definition],['page.tsx',caller]]){
   const context={resourcePath:path.join(root,name),getOptions:()=>({development:true,root})};const output=loader.call(context,source);assert.ok(output.includes('data-slightnudge-callsite'));parsed(output);assert.equal(loader.call({...context,getOptions:()=>({development:false,root})},source),source);
  }
- console.log('PASS shared instances: exact repeated caller identity, same/cross-file typed props, draft recovery, Save, exact Undo, invalid enums, stale callers, repeated-data refusal, development-only loader');
+ console.log('PASS shared instances: direct and nested call sites, draft recovery, Save, exact Undo, stale and repeated callers, development-only loader');
 }finally{process.chdir(previous);assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^sn-instance-proof-/);fs.rmSync(root,{recursive:true,force:true})}

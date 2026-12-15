@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,24 @@ try {
   const bareResult = reorderElement({ ...barePlan.target, direction: 'earlier' }); assert.ok(bareResult.success);
   const bareDraft = await barePlan.create({ filePath: file, before: bare, after: bareResult.updatedSource!, oldValue: '', newValue: '', summary: 'Arrange unstyled section' }, false, bareResult.sourceOrder); assert.ok(bareDraft.id);
   const bareReplay = await readRenderableDraft(bareDraft.id, file); assert.ok(bareReplay.renderPatches, 'Draft replay must contain render patches'); assert.ok(bareReplay.renderPatches.some(patch => patch.order)); assert.equal(fs.readFileSync(file, 'utf8'), bare);
-  console.log('PASS section order: unequal subtrees without IDs, stable identities, edit after move, refresh reconstruction, return to baseline, no preview writes, grouped Save/exact Undo, dynamic-boundary refusal');
+  const staleSelection = {
+    filePath: file, line: 1, column: bare.indexOf('<h2') + 1, tagName: 'h2',
+    sourceRevision: createHash('sha256').update(bare).digest('hex'),
+  };
+  fs.writeFileSync(file, bare.replace('First', 'Third'));
+  assert.throws(() => prepareDraftTarget(staleSelection, undefined, { text: true }), /reselect/i);
+
+  const stateful = 'export default function Page(){return <main><section><input defaultValue="First" /></section><section><input defaultValue="Second" /></section></main>}';
+  const reorder = (sourceText: string) => reorderElement({
+    filePath: file, sourceText, line: 1, column: sourceText.indexOf('<section') + 1,
+    tagName: 'section', direction: 'later', dryRun: true,
+  });
+  assert.match(reorder(stateful).reason || '', /unique React keys/);
+  const keyed = stateful.replace(/<section><input defaultValue="([^"]+)"/g, '<section key="$1"><input defaultValue="$1"');
+  const shifted = reorder(keyed);
+  assert.equal(shifted.success, true, shifted.reason || 'Keyed siblings preserve their identity');
+  assert.match(shifted.updatedSource || '', /key="Second".*key="First"/);
+  console.log('PASS section order: unequal subtrees, stable identities, stale source refusal, keyed state, exact Save/Undo and source boundary guards');
 } finally {
   process.chdir(root); assert.ok(path.resolve(workspace).startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(workspace).startsWith('sn-section-order-'));
   fs.unlinkSync(path.join(workspace, 'node_modules')); fs.rmSync(workspace, { recursive: true, force: true });

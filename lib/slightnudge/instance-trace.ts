@@ -1,4 +1,14 @@
 export interface InstanceCall { path: string; index: number; hash: string }
+export function isAppRouterPageSource(path: string) {
+  return /^(?:src\/)?app\/(?:[^/]+\/)*page\.[jt]sx$/.test(path);
+}
+export function isPagesRouterPageSource(path: string) {
+  return /^(?:src\/)?pages\/(?!api\/|_app\.|_document\.|_error\.).*\.[jt]sx?$/.test(path);
+}
+export function isNextPageSource(path: string) {
+  return isAppRouterPageSource(path) || isPagesRouterPageSource(path);
+}
+
 /** Serialized into the preview bridge; keep independent of server modules. */
 export function parseInstanceTrace(value: unknown): InstanceCall[] | undefined {
   if(typeof value!=='string'||!value||value.length>8192)return undefined;

@@ -13,8 +13,17 @@ import { nextDevCommand } from '@/lib/slightnudge/editing-capabilities';
 import type { ProjectCompatibility as CompatibilityReport } from '@/lib/slightnudge/project-compatibility';
 import { getClientSessionToken, undoEditAPI, type UndoContext } from '@/lib/slightnudge/client';
 
+interface WorkspaceAppOption {
+  path: string;
+  name: string;
+  framework: string;
+  sourceMapping: boolean;
+}
+
 interface RepositoryDetail {
   repository: { id: string; name: string; owner: string; url: string; defaultBranch: string };
+  appPath?: string;
+  workspaceApps?: WorkspaceAppOption[];
   files: string[];
   framework: string;
   compatibility?: CompatibilityReport;
@@ -37,6 +46,11 @@ interface PreviewSelection {
   textEditable?: boolean;
   textReason?: string;
   propSource?: string;
+  inlineStyleEditable?: boolean;
+  inlineStyles?: Record<string, string>;
+  cssModuleClass?: string;
+  cssModuleFile?: string;
+  cssModuleDeclarations?: Record<string, string>;
 }
 
 interface DockerPreviewStatus {
@@ -50,6 +64,7 @@ interface DockerPreviewStatus {
 interface ImportedEditPreview {
   id: string;
   filePath: string;
+  targetSourcePath?: string;
   line?: number;
   summary: string;
   oldValue: string;
@@ -87,6 +102,27 @@ const importedStyleNames = {
   alignment: 'Alignment', backgroundColor: 'Fill', padding: 'Padding', display: 'Display', flexDirection: 'Direction', alignItems: 'Align items', justifyContent: 'Justify content', width: 'Width', maxWidth: 'Max width', gap: 'Gap', borderRadius: 'Corner radius',
 } as const;
 const importedBreakpoints = [['', 'Base'], ['sm', '≥640'], ['md', '≥768'], ['lg', '≥1024'], ['xl', '≥1280'], ['2xl', '≥1536']] as const;
+const defaultLocalPreview = 'http://127.0.0.1:3001';
+const defaultVitePreview = 'http://127.0.0.1:5173';
+const defaultAstroPreview = 'http://127.0.0.1:4321';
+
+function defaultPreviewUrlForProject(project: RepositoryDetail | null | undefined): string {
+  if (!project) return defaultLocalPreview;
+  if (project.framework === 'Astro') return defaultAstroPreview;
+  if (project.framework === 'Next.js' || project.framework === 'Nuxt') return defaultLocalPreview;
+  if (
+    project.framework === 'Vite' ||
+    project.framework === 'HTML' ||
+    project.framework === 'SvelteKit' ||
+    project.framework === 'React Router' ||
+    project.framework === 'Remix' ||
+    project.compatibility?.sourceAdapter === 'vite-react' ||
+    project.compatibility?.sourceAdapter === 'vite-template'
+  ) {
+    return defaultVitePreview;
+  }
+  return defaultLocalPreview;
+}
 
 function hasImportedBreakpointClass(className: string, value: string, breakpoint: string) {
   return className.split(/\s+/).includes(breakpoint ? `${breakpoint}:${value}` : value);
@@ -102,7 +138,7 @@ export default function ImportedRepositoryPage() {
   const [sourceError, setSourceError] = useState('');
   const [sourceRevision, setSourceRevision] = useState(0);
   const [query, setQuery] = useState('');
-  const [previewInput, setPreviewInput] = useState('http://127.0.0.1:3001');
+  const [previewInput, setPreviewInput] = useState(defaultLocalPreview);
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
@@ -156,6 +192,10 @@ export default function ImportedRepositoryPage() {
           setProject(data);
           setSelectedFile(data.files[0] || '');
           setAdapterEnabled(Boolean(data.sourceAdapterEnabled));
+          const targetDefault = defaultPreviewUrlForProject(data);
+          if (targetDefault !== defaultLocalPreview) {
+            setPreviewInput(previous => previous === defaultLocalPreview ? targetDefault : previous);
+          }
           fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}/docker-preview`)
             .then(async (response) => {
               const status = await readApiJson(response);
@@ -278,6 +318,11 @@ export default function ImportedRepositoryPage() {
               textEditable: result.textEditable,
               textReason: result.textReason,
               propSource: result.propSource,
+              inlineStyleEditable: result.inlineStyleEditable,
+              inlineStyles: result.inlineStyles,
+              cssModuleClass: result.cssModuleClass,
+              cssModuleFile: result.cssModuleFile,
+              cssModuleDeclarations: result.cssModuleDeclarations,
             }
           : current);
         undoTargetRef.current = result.undoTarget ? { ...result.undoTarget, repositoryId: params.repoId, sourcePath: nextSelection.path } : null;
@@ -311,27 +356,63 @@ export default function ImportedRepositoryPage() {
 
   const visibleFiles = useMemo(() => project?.files.filter((file) => file.toLowerCase().includes(query.trim().toLowerCase())) || [], [project, query]);
 
-  async function connectPreview(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function connectPreviewUrl(targetUrl: string, forceStart = false) {
     if (undoUncertainRef.current) { setPreviewError('Check Undo status before reconnecting.'); return; }
     if (editPreviewRef.current || editBusyRef.current) { setPreviewError(reviewNotice); return; }
     setPreviewLoading(true);
     setPreviewError('');
     try {
       const token = await getClientSessionToken();
-      const response = await fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}/preview-check`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
-        body: JSON.stringify({ url: previewInput }),
-      });
-      const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.error || 'Could not connect to your local preview.');
-      attachPreview(data.url);
+      const checkUrl = async (address: string) => {
+        const response = await fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}/preview-check`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
+          body: JSON.stringify({ url: address }),
+        });
+        return { response, data: await readApiJson(response) };
+      };
+      let nextAddress = targetUrl;
+      if (forceStart) {
+        const started = await fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}/preview-server`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
+          body: JSON.stringify({ url: nextAddress }),
+        });
+        const serverData = await readApiJson(started);
+        if (!started.ok) throw new Error(serverData.error || 'Could not start your local preview server.');
+        if (typeof serverData.url === 'string' && serverData.url) {
+          nextAddress = serverData.url;
+          setPreviewInput(serverData.url);
+        }
+      }
+      let checked = await checkUrl(nextAddress);
+      if (checked.response.status === 502 && !forceStart) {
+        const started = await fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}/preview-server`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
+          body: JSON.stringify({ url: nextAddress }),
+        });
+        const serverData = await readApiJson(started);
+        if (started.ok && typeof serverData.url === 'string' && serverData.url) {
+          nextAddress = serverData.url;
+          setPreviewInput(serverData.url);
+          checked = await checkUrl(nextAddress);
+        } else if (started.status === 422 && serverData.error) {
+          throw new Error(serverData.error);
+        }
+      }
+      if (!checked.response.ok) throw new Error(checked.data.error || 'Could not connect to your local preview.');
+      setPreviewInput(checked.data.url);
+      attachPreview(checked.data.url);
     } catch (cause) {
       setPreviewError(cause instanceof Error ? cause.message : 'Could not connect to your local preview.');
     } finally {
       setPreviewLoading(false);
     }
+  }
+  function connectPreview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void connectPreviewUrl(previewInput);
   }
 
   function attachPreview(url: string) {
@@ -430,10 +511,13 @@ export default function ImportedRepositoryPage() {
     }, targetOrigin);
   }
 
-  async function previewImportedChange(kind: 'style' | 'text' | 'image-source' | 'reorder', value: string, property?: keyof typeof importedStyleNames, breakpoint = activeBreakpoint, direction?: 'earlier' | 'later') {
+  async function previewImportedChange(kind: 'style' | 'stylesheet-style' | 'inline-style' | 'text' | 'image-source' | 'reorder', value: string, property?: keyof typeof importedStyleNames, breakpoint = activeBreakpoint, direction?: 'earlier' | 'later') {
     if (undoUncertainRef.current) { setEditNotice('Check Undo status before making another change.'); return; }
     if (editPreviewRef.current || editBusyRef.current) { setEditNotice(reviewNotice); return; }
-    if (!selection?.safeToEdit) return;
+    if (!selection) return;
+    if (kind === 'style' && !selection.safeToEdit) return;
+    if (kind === 'text' && !selection.safeToEdit && selection.textEditable === false) return;
+    if ((kind === 'inline-style' || kind === 'stylesheet-style') && !selection.inlineStyleEditable && !selection.cssModuleClass) return;
     editBusyRef.current = true;
     setEditBusy(true);
     setEditNotice('');
@@ -530,7 +614,7 @@ export default function ImportedRepositoryPage() {
       const token = await getClientSessionToken();
       const response = await fetch('/api/slightnudge/apply', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
-        body: JSON.stringify({ previewId: editPreview.id, groupId: editGroupIdRef.current, repositoryId: params.repoId, sourcePath: selection.path }),
+        body: JSON.stringify({ previewId: editPreview.id, groupId: editGroupIdRef.current, repositoryId: params.repoId, sourcePath: editPreview.targetSourcePath || selection.path }),
       });
       const data = await readApiJson(response);
       if (!response.ok || !data.success) {
@@ -543,7 +627,7 @@ export default function ImportedRepositoryPage() {
         throw new Error(data.error || 'The source changed after review. Preview it again before applying.');
       }
       setEditPreview(null);
-      undoTargetRef.current = { previewId: editPreview.id, editId: data.editId, repositoryId: params.repoId, sourcePath: selection.path };
+      undoTargetRef.current = { previewId: editPreview.id, editId: data.editId, repositoryId: params.repoId, sourcePath: editPreview.targetSourcePath || selection.path };
       setCanUndo(true);
       setSelection((current) => current ? editPreview.previewType === 'textContent'
         ? { ...current, textContent: editPreview.newValue }
@@ -553,6 +637,14 @@ export default function ImportedRepositoryPage() {
             ? current
             : { ...current, className: editPreview.newClassName! } : current);
       setSourceRevision((revision) => revision + 1);
+      if (project?.framework === 'HTML / Static' || project?.framework === 'HTML') {
+        setPreviewFrameUrl(current => {
+          if (!current) return current;
+          const updated = new URL(current);
+          updated.searchParams.set('__slightnudge_refresh', String(Date.now()));
+          return updated.toString();
+        });
+      }
       setEditNotice('Applied to the imported source and visible in the live preview. You can keep refining this element.');
     } catch (cause) {
       setEditNotice(cause instanceof Error ? cause.message : 'Could not apply this source change.');
@@ -601,20 +693,55 @@ export default function ImportedRepositoryPage() {
         headers: { 'x-slightnudge-token': token },
       });
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.error || 'Could not update the Next.js source adapter.');
+      if (!response.ok) throw new Error(data.error || 'Could not update the source adapter.');
       setAdapterEnabled(enable);
       setProject(current => current ? { ...current, sourceAdapterEnabled: enable, sourceAdapterNeedsUpdate: false } : current);
       setAdapterNotice(enable
         ? 'Source mapping is installed in this local clone. Stop its dev server, then restart it with the command below.'
-        : 'Source mapping has been removed and the original Next.js config restored. Restart the dev server.');
+        : 'Source mapping has been removed and the original dev config restored. Restart the dev server.');
     } catch (cause) {
-      setAdapterError(cause instanceof Error ? cause.message : 'Could not update the Next.js source adapter.');
+      setAdapterError(cause instanceof Error ? cause.message : 'Could not update the source adapter.');
     } finally {
       setAdapterLoading(false);
     }
   }
 
-  const projectName = project ? `${project.repository.owner}/${project.repository.name}` : 'Imported repository';
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+
+  async function switchWorkspaceApp(appPath: string) {
+    setWorkspaceBusy(true);
+    setError('');
+    setAdapterError('');
+    setAdapterNotice('');
+    try {
+      const token = await getClientSessionToken();
+      const response = await fetch(`/api/slightnudge/repositories/${encodeURIComponent(params.repoId)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-slightnudge-token': token },
+        body: JSON.stringify({ appPath }),
+      });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.error || 'Could not switch workspace application.');
+      setProject(data);
+      setSelectedFile(data.files[0] || '');
+      setSource('');
+      setAdapterEnabled(Boolean(data.sourceAdapterEnabled));
+      setPreviewInput(defaultPreviewUrlForProject(data));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not switch workspace application.');
+    } finally {
+      setWorkspaceBusy(false);
+    }
+  }
+
+  const projectName = project ? project.repository.url ? `${project.repository.owner}/${project.repository.name}` : project.repository.name : 'Imported repository';
+  const isViteProject = project?.compatibility?.sourceAdapter === 'vite-react' || project?.compatibility?.sourceAdapter === 'vite-template' || ['Vite', 'SvelteKit', 'React Router', 'Remix'].includes(project?.framework || '');
+  const isDockerSupported = Boolean(project && (['Next.js', 'Vite', 'Astro', 'Nuxt', 'SvelteKit', 'React Router', 'Remix'].includes(project.framework) || isViteProject));
+  const adapterLabel = project?.framework === 'Next.js' ? 'Next.js'
+    : project?.compatibility?.sourceAdapter === 'vite-react' ? `${project.framework} (Vite + React)`
+    : project?.compatibility?.sourceAdapter === 'vite-template' ? `${project.framework} (Template)` : undefined;
+  const localPreviewDefault = defaultPreviewUrlForProject(project);
+  const editorPreview = previewUrl || (localPreviewDefault !== defaultLocalPreview || project?.framework === 'Nuxt' ? localPreviewDefault : '');
   return <StudioLayout projectName={projectName} activeFile={selectedFile || 'Repository sources'} inspectorEnabled={false} previewConnected={Boolean(previewUrl)}>
     <section className="sn-repository-welcome">
       <div className="sn-repo-welcome-icon"><Code2 size={21}/></div>
@@ -625,31 +752,53 @@ export default function ImportedRepositoryPage() {
       {!project && !error && <p className="sn-loading-line"><LoaderCircle className="sn-spinner" size={15}/> Reading repository…</p>}
       {project && <>
         <div className="sn-repo-facts"><span><GitBranch size={14}/>{project.repository.defaultBranch}</span><span><FileCode2 size={14}/>{project.files.length} source {project.files.length === 1 ? 'file' : 'files'}</span><span><Check size={14}/>{project.framework}</span></div>
+        {project.workspaceApps && project.workspaceApps.length > 0 && (
+          <section className="sn-next-adapter" aria-label="Workspace applications">
+            <div>
+              <strong>Monorepo workspace application</strong>
+              <p>Select a runnable app folder inside this repository to inspect and edit.</p>
+            </div>
+            <select
+              aria-label="Select workspace application"
+              disabled={workspaceBusy}
+              value={project.appPath || ''}
+              onChange={(event) => void switchWorkspaceApp(event.target.value)}
+              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid #d5ddd9', background: '#fff', fontSize: 13 }}
+            >
+              <option value="">Repository root (.)</option>
+              {project.workspaceApps.map((app) => (
+                <option key={app.path} value={app.path}>
+                  {app.path} — {app.framework}{app.sourceMapping ? ' (editable)' : ' (preview only)'}
+                </option>
+              ))}
+            </select>
+          </section>
+        )}
         {project.compatibility && <ProjectCompatibility report={project.compatibility}/>}
         <div className="sn-repo-next"><span><ShieldCheck size={16}/></span><div><strong>Isolated local preview</strong><p>Starting runs this repository’s install scripts and dev server inside Docker. The source mount is read only; the container has memory, CPU, and process limits. Network access stays enabled for dependencies and app services.</p></div></div>
         <section className="sn-docker-preview" aria-label="Docker preview">
-          <div className="sn-docker-preview-copy"><div className="sn-docker-preview-heading"><span className={`sn-docker-indicator ${dockerStatus?.state === 'running' ? 'is-running' : ''}`}/><strong>Docker preview</strong><span>{dockerStatus?.available ? dockerStatus.state === 'running' ? 'Running' : dockerStatus.state === 'exited' ? 'Stopped with an error' : 'Engine ready' : dockerStatus ? 'Engine unavailable' : 'Checking engine'}</span></div><p>{dockerStatus?.message || 'Checking Docker Desktop…'}</p></div>
-          <div className="sn-docker-preview-actions">{dockerStatus?.state === 'running' ? <button type="button" className="sn-button sn-button-secondary" disabled={dockerBusy} onClick={() => void stopDockerPreview()}>{dockerBusy ? <LoaderCircle className="sn-spinner" size={14}/> : <Square size={13}/>} Stop preview</button> : <button type="button" className="sn-button sn-button-primary" disabled={dockerBusy || !dockerStatus?.available || !['Next.js', 'Vite'].includes(project.framework)} onClick={() => void startDockerPreview()}>{dockerBusy ? <><LoaderCircle className="sn-spinner" size={14}/> {dockerStatus?.state === 'starting' ? 'Starting…' : 'Preparing…'}</> : <><Play size={14}/> Start in Docker</>}</button>}</div>
+          <div className="sn-docker-preview-copy"><div className="sn-docker-preview-heading"><span className={`sn-docker-indicator ${dockerStatus?.state === 'running' ? 'is-running' : ''}`}/><strong>Docker preview</strong><span>{dockerStatus?.state === 'running' ? 'Running' : dockerStatus?.state === 'exited' ? 'Stopped with an error' : 'Engine ready'}</span></div><p>{dockerStatus?.message || 'Checking Docker Desktop…'}</p></div>
+          <div className="sn-docker-preview-actions">{dockerStatus?.state === 'running' ? <button type="button" className="sn-button sn-button-secondary" disabled={dockerBusy} onClick={() => void stopDockerPreview()}>{dockerBusy ? <LoaderCircle className="sn-spinner" size={14}/> : <Square size={13}/>} Stop preview</button> : <button type="button" className="sn-button sn-button-primary" disabled={dockerBusy || !dockerStatus?.available || !isDockerSupported} onClick={() => void startDockerPreview()}>{dockerBusy ? <><LoaderCircle className="sn-spinner" size={14}/> {dockerStatus?.state === 'starting' ? 'Starting…' : 'Preparing…'}</> : <><Play size={14}/> Start in Docker</>}</button>}</div>
           {dockerStatus?.state === 'exited' && dockerStatus.logs && <pre className="sn-docker-logs" aria-label="Docker preview logs">{dockerStatus.logs}</pre>}
           {(dockerError || (!dockerStatus && project)) && <p className="sn-form-error" role="alert"><CircleAlert size={15}/>{dockerError || 'Docker status is still loading.'}</p>}
         </section>
-        {project.framework === 'Next.js' && <section className="sn-next-adapter" aria-label="Next.js source mapping">
-          <div><strong>Click-to-source for Next.js</strong><p>{adapterEnabled ? project.sourceAdapterNeedsUpdate ? 'This adapter needs an update for the current editing tools. Remove and enable source mapping, then restart the local dev server. Modified config files are preserved.' : 'The reversible adapter is installed in this local clone.' : 'Install a reversible development adapter to map preview clicks to JSX source files and exact lines.'}</p></div>
+        {adapterLabel && <section className="sn-next-adapter" aria-label={adapterLabel + ' source mapping'}>
+          <div><strong>Click-to-source for {adapterLabel}</strong><p>{adapterEnabled ? project.sourceAdapterNeedsUpdate ? 'This adapter needs an update for the current editing tools. Remove and enable source mapping, then restart the local dev server. Modified config files are preserved.' : 'The reversible adapter is installed in this local project.' : 'Install a reversible development adapter to map preview clicks to JSX source files and exact lines.'}</p></div>
           <button type="button" className="sn-button sn-button-secondary" disabled={adapterLoading || !adapterEnabled && (project.compatibility?.sourceMapping === false || project.compatibility?.checks.some(check => check.id === 'framework' && check.state === 'setup'))} onClick={() => void updateAdapter(!adapterEnabled)}>{adapterLoading ? <><LoaderCircle className="sn-spinner" size={14}/> Updating…</> : adapterEnabled ? 'Remove adapter' : 'Enable source mapping'}</button>
           {adapterNotice && <p className="sn-next-adapter-notice" role="status">{adapterNotice}</p>}
           {adapterError && <p className="sn-form-error" role="alert"><CircleAlert size={15}/>{adapterError}</p>}
         </section>}
         <form className="sn-preview-connect" onSubmit={connectPreview}>
-          <div className="sn-preview-connect-heading"><span><Play size={15}/></span><div><strong>Connect a local preview</strong><p>Start the app yourself, then connect to its local address.</p></div></div>
-          <div className="sn-preview-command"><span>In the repository folder, start its dev server on <code>127.0.0.1:3001</code>.</span><code>{project.framework === 'Next.js' ? adapterEnabled ? nextDevCommand(project.compatibility?.nextVersion) : 'npm run dev -- --hostname 127.0.0.1 --port 3001' : project.framework === 'Vite' ? 'npm run dev -- --host 127.0.0.1 --port 3001' : 'Use your framework’s dev command on port 3001'}</code></div>
+          <div className="sn-preview-connect-heading"><span><Play size={15}/></span><div><strong>Connect a local preview</strong><p>Connect to a running dev server, or start it automatically on your machine.</p></div></div>
+          <div className="sn-preview-command"><span>In the repository folder, start its dev server on <code>{new URL(localPreviewDefault).host}</code>.</span><code>{project.framework === 'Next.js' ? adapterEnabled ? nextDevCommand(project.compatibility?.nextVersion) : 'npm run dev -- --hostname 127.0.0.1 --port 3001' : project.framework === 'HTML' ? 'Static HTML site: click "Start server" directly' : project.framework === 'Astro' ? 'npx astro dev --host 127.0.0.1 --port 4321' : project.framework === 'Nuxt' ? 'npx nuxt dev --host 127.0.0.1 --port 3001' : isViteProject ? 'npm run dev -- --host 127.0.0.1 --port 5173' : 'Use your framework’s dev command on port 3001'}</code></div>
           <label className="sn-preview-url-label" htmlFor="sn-preview-url">Local preview URL</label>
-          <div className="sn-preview-connect-row"><input id="sn-preview-url" type="url" inputMode="url" autoComplete="url" value={previewInput} onChange={(event) => setPreviewInput(event.target.value)} placeholder="http://127.0.0.1:3001" required/><button className="sn-button sn-button-primary" type="submit" disabled={previewLoading}>{previewLoading ? <><LoaderCircle className="sn-spinner" size={15}/> Checking…</> : <>{previewUrl ? 'Reconnect' : 'Connect'} <ArrowUpRight size={15}/></>}</button></div>
+          <div className="sn-preview-connect-row"><input id="sn-preview-url" type="url" inputMode="url" autoComplete="url" value={previewInput} onChange={(event) => setPreviewInput(event.target.value)} placeholder={localPreviewDefault} required/><button className="sn-button sn-button-primary" type="submit" disabled={previewLoading}>{previewLoading ? <><LoaderCircle className="sn-spinner" size={15}/> Connecting…</> : <>{previewUrl ? 'Reconnect' : 'Connect'} <ArrowUpRight size={15}/></>}</button><button className="sn-button" type="button" disabled={previewLoading} onClick={() => void connectPreviewUrl(previewInput, true)}>Start server</button></div>
           <p className="sn-preview-safety"><ShieldCheck size={14}/> Connect only to code you trust. The frame is isolated from SlightNudge; your dev server runs under your user account.</p>
           {previewError && <p className="sn-form-error" role="alert"><CircleAlert size={15}/>{previewError}</p>}
         </form>
         <div className="sn-repo-actions">
-          {project.framework === 'Next.js' && project.compatibility?.sourceMapping !== false && <Link className="sn-button sn-button-primary" href={editorHref(params.repoId, previewUrl ? { preview: previewUrl } : {})}>Open editor <ArrowUpRight size={15}/></Link>}
-          <Link className="sn-button sn-button-secondary" href={project.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ExternalLink size={15}/></Link><Link className="sn-text-action" href="/editor">Try the visual playground <ArrowUpRight size={15}/></Link>
+          {(adapterLabel || project.framework === 'HTML') && project.compatibility?.sourceMapping !== false && <Link className="sn-button sn-button-primary" href={editorHref(params.repoId, editorPreview ? { preview: editorPreview } : {})}>Open editor <ArrowUpRight size={15}/></Link>}
+          {project.repository.url && <Link className="sn-button sn-button-secondary" href={project.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ExternalLink size={15}/></Link>}<Link className="sn-text-action" href="/editor">Try the visual playground <ArrowUpRight size={15}/></Link>
         </div>
         {previewUrl && <section className="sn-live-preview" aria-label="Connected local preview">
           <div className="sn-live-preview-head"><div><span className="sn-live-dot"/><strong>Live preview</strong><code>{previewUrl}</code></div><a href={previewUrl} target="_blank" rel="noreferrer" referrerPolicy="no-referrer">Open in new tab <ExternalLink size={13}/></a></div>
@@ -659,7 +808,7 @@ export default function ImportedRepositoryPage() {
         {!selection && editNotice && <p className="sn-imported-edit-notice" role="status">{editNotice}</p>}
         {selection && <section className="sn-imported-edit" aria-label="Edit selected element">
           <div className="sn-imported-edit-heading"><div><p className="sn-eyebrow">Source editor</p><h2>Refine selected element</h2><p>{selection.path}:{selection.line} · {selection.safeToEdit ? 'Static Tailwind classes are editable' : selection.refusalReason || 'Checking whether this element can be edited safely'}</p></div><button type="button" className="sn-button sn-button-secondary" disabled={!canUndo || editBusy || Boolean(editPreview)} onClick={() => void undoImportedEdit()}><RotateCcw size={14}/> {undoUncertain ? 'Check Undo status' : 'Undo last change'}</button></div>
-          {selection.safeToEdit && <>
+          {(selection.safeToEdit || selection.textEditable || selection.inlineStyleEditable || selection.cssModuleClass) && <>
             {editPreview && (
               <div className="sn-pending-dock" aria-live="polite">
                 <div className="sn-pending-info">
@@ -685,34 +834,60 @@ export default function ImportedRepositoryPage() {
               </div>
             )}
             {['p', 'span', 'a', 'button', 'label', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(selection.tagName) && <section className="sn-imported-text-control" aria-label="Text content editor"><label htmlFor="sn-imported-text"><span><Type size={15}/> Text content</span><small>{textDraft.length} / 2,000</small></label><textarea id="sn-imported-text" maxLength={2000} value={textDraft} onChange={(event) => setTextDraft(event.target.value)} disabled={editBusy || selection.textEditable === false}/>{selection.textEditable === false ? <p className="sn-imported-text-notice" role="status" style={{ color: '#b43e35', margin: '0.5rem 0', fontSize: '0.8125rem' }}>{selection.textReason || 'This text cannot be edited directly.'}</p> : <button type="button" className="sn-button sn-button-secondary" disabled={editBusy || !textDraft.trim() || textDraft === (selection.textContent || '')} onClick={() => void previewImportedText()}>Preview text change</button>}<small>Static text only. Nested or generated content is protected.</small></section>}
-            {selection.tagName === 'img' && <section className="sn-imported-assets" aria-label="Image assets"><div className="sn-imported-assets-heading"><div><strong><ImagePlus size={15}/> Image library</strong><p>Imported images are stored in this repository’s public folder.</p></div><input ref={assetInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Import image" onChange={(event) => void importImage(event.target.files?.[0])} hidden/><button type="button" className="sn-button sn-button-secondary" disabled={assetBusy} onClick={() => assetInputRef.current?.click()}>{assetBusy ? <LoaderCircle className="sn-spinner" size={14}/> : <ImagePlus size={14}/>} Import image</button></div><div className="sn-asset-grid">{assets.map((asset) => <button type="button" key={asset.id} className={`sn-asset-card ${selection.imageSource === asset.url ? 'is-selected' : ''}`} disabled={editBusy} onClick={() => void previewImportedChange('image-source', asset.url)}><img src={asset.url} alt=""/><span>{asset.id}</span></button>)}{assets.length === 0 && <p className="sn-asset-empty">No images yet. Import a PNG, JPEG, WebP, or GIF up to 8 MB.</p>}</div></section>}
-            <fieldset className="sn-imported-control sn-imported-breakpoints"><legend>Apply at breakpoint</legend><div className="sn-breakpoint-options">{importedBreakpoints.map(([value, label]) => <button type="button" key={value || 'base'} className={activeBreakpoint === value ? 'is-selected' : ''} aria-pressed={activeBreakpoint === value} onClick={() => setActiveBreakpoint(value)}>{label}</button>)}</div></fieldset>
-            <fieldset className="sn-imported-control" aria-label="Arrange element">
-              <legend>Arrange</legend>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', width: '100%' }}>
-                <button
-                  type="button"
-                  className="sn-button sn-button-secondary"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '11px', padding: '6px 10px' }}
-                  disabled={editBusy}
-                  onClick={() => void previewImportedChange('reorder', '', undefined, undefined, 'earlier')}
-                >
-                  <ArrowUp size={13}/> Move earlier
-                </button>
-                <button
-                  type="button"
-                  className="sn-button sn-button-secondary"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '11px', padding: '6px 10px' }}
-                  disabled={editBusy}
-                  onClick={() => void previewImportedChange('reorder', '', undefined, undefined, 'later')}
-                >
-                  <ArrowDown size={13}/> Move later
-                </button>
-              </div>
-            </fieldset>
-            <div className="sn-imported-control-grid">{(Object.keys(importedStyleOptions) as Array<keyof typeof importedStyleOptions>).map((property) => <fieldset className="sn-imported-control" key={property}><legend>{importedStyleNames[property]}</legend><div>{importedStyleOptions[property].map((value) => <button type="button" key={value} className={`sn-imported-style-chip ${hasImportedBreakpointClass(selection.className, value, activeBreakpoint) ? 'is-selected' : ''}`} aria-pressed={hasImportedBreakpointClass(selection.className, value, activeBreakpoint)} disabled={editBusy} onClick={() => void previewImportedStyle(property, value)}>{property === 'textColor' || property === 'backgroundColor' ? <i style={{ backgroundColor: value.match(/#([0-9a-f]{6})/i)?.[0] || '#fff' }}/> : null}{value.replace(/^text-\[|^bg-\[|\]$/g, '').replace(/^(text-|font-|bg-|p-|max-w-|rounded-|leading-|tracking-|w-|gap-)/, '').replace('semibold', 'semi-bold')}</button>)}</div></fieldset>)}</div>
+            {selection.safeToEdit && project.compatibility?.tailwindVersion && <>
+              {selection.tagName === 'img' && <section className="sn-imported-assets" aria-label="Image assets"><div className="sn-imported-assets-heading"><div><strong><ImagePlus size={15}/> Image library</strong><p>Imported images are stored in this repository’s public folder.</p></div><input ref={assetInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Import image" onChange={(event) => void importImage(event.target.files?.[0])} hidden/><button type="button" className="sn-button sn-button-secondary" disabled={assetBusy} onClick={() => assetInputRef.current?.click()}>{assetBusy ? <LoaderCircle className="sn-spinner" size={14}/> : <ImagePlus size={14}/>} Import image</button></div><div className="sn-asset-grid">{assets.map((asset) => <button type="button" key={asset.id} className={`sn-asset-card ${selection.imageSource === asset.url ? 'is-selected' : ''}`} disabled={editBusy} onClick={() => void previewImportedChange('image-source', asset.url)}><img src={asset.url} alt=""/><span>{asset.id}</span></button>)}{assets.length === 0 && <p className="sn-asset-empty">No images yet. Import a PNG, JPEG, WebP, or GIF up to 8 MB.</p>}</div></section>}
+              <fieldset className="sn-imported-control sn-imported-breakpoints"><legend>Apply at breakpoint</legend><div className="sn-breakpoint-options">{importedBreakpoints.map(([value, label]) => <button type="button" key={value || 'base'} className={activeBreakpoint === value ? 'is-selected' : ''} aria-pressed={activeBreakpoint === value} onClick={() => setActiveBreakpoint(value)}>{label}</button>)}</div></fieldset>
+              <fieldset className="sn-imported-control" aria-label="Arrange element">
+                <legend>Arrange</legend>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', width: '100%' }}>
+                  <button
+                    type="button"
+                    className="sn-button sn-button-secondary"
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '11px', padding: '6px 10px' }}
+                    disabled={editBusy}
+                    onClick={() => void previewImportedChange('reorder', '', undefined, undefined, 'earlier')}
+                  >
+                    <ArrowUp size={13}/> Move earlier
+                  </button>
+                  <button
+                    type="button"
+                    className="sn-button sn-button-secondary"
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '11px', padding: '6px 10px' }}
+                    disabled={editBusy}
+                    onClick={() => void previewImportedChange('reorder', '', undefined, undefined, 'later')}
+                  >
+                    <ArrowDown size={13}/> Move later
+                  </button>
+                </div>
+              </fieldset>
+              <div className="sn-imported-control-grid">{(Object.keys(importedStyleOptions) as Array<keyof typeof importedStyleOptions>).map((property) => <fieldset className="sn-imported-control" key={property}><legend>{importedStyleNames[property]}</legend><div>{importedStyleOptions[property].map((value) => <button type="button" key={value} className={`sn-imported-style-chip ${hasImportedBreakpointClass(selection.className, value, activeBreakpoint) ? 'is-selected' : ''}`} aria-pressed={hasImportedBreakpointClass(selection.className, value, activeBreakpoint)} disabled={editBusy} onClick={() => void previewImportedStyle(property, value)}>{property === 'textColor' || property === 'backgroundColor' ? <i style={{ backgroundColor: value.match(/#([0-9a-f]{6})/i)?.[0] || '#fff' }}/> : null}{value.replace(/^text-\[|^bg-\[|\]$/g, '').replace(/^(text-|font-|bg-|p-|max-w-|rounded-|leading-|tracking-|w-|gap-)/, '').replace('semibold', 'semi-bold')}</button>)}</div></fieldset>)}</div>
+            </>}
+            {(!selection.safeToEdit || !project.compatibility?.tailwindVersion) && (selection.cssModuleClass || selection.inlineStyleEditable) && (
+              <fieldset className="sn-imported-control" aria-label="CSS and inline style editor">
+                <legend>{selection.cssModuleClass ? `CSS rule (.${selection.cssModuleClass.replace(/^[^.]+\./, '')})` : 'Inline CSS styles'}</legend>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {[
+                    ['padding', '16px', 'Pad 16px'],
+                    ['padding', '24px', 'Pad 24px'],
+                    ['backgroundColor', '#f8fafc', 'Surface #f8fafc'],
+                    ['textColor', '#0f172a', 'Text #0f172a'],
+                    ['borderRadius', '12px', 'Radius 12px'],
+                  ].map(([prop, val, label]) => (
+                    <button
+                      key={`${prop}-${val}`}
+                      type="button"
+                      className="sn-imported-style-chip"
+                      disabled={editBusy}
+                      onClick={() => void previewImportedChange(selection.cssModuleClass ? 'stylesheet-style' : 'inline-style', val, prop as keyof typeof importedStyleNames)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            )}
           </>}
-          {!selection.safeToEdit && <div className="sn-imported-edit-locked"><ShieldCheck size={15}/> Editing stays disabled until the source mapping passes its safety check.</div>}
+          {!(selection.safeToEdit || selection.textEditable || selection.inlineStyleEditable || selection.cssModuleClass) && <div className="sn-imported-edit-locked"><ShieldCheck size={15}/> Editing stays disabled until the source mapping passes its safety check.</div>}
           {editBusy && !editPreview && <p className="sn-imported-edit-notice"><LoaderCircle className="sn-spinner" size={14}/> Preparing a change preview…</p>}
           {editNotice && <p className="sn-imported-edit-notice" role="status">{editNotice}</p>}
         </section>}

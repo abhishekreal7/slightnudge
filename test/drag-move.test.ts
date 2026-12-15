@@ -20,6 +20,7 @@ try {
   assert.deepEqual(snappedMove(1000, -1000, 1, bounds), { x: 100, y: -100 });
   assert.equal(translatedClasses('text-xl ml-2', { x: 24, y: -16 }), 'text-xl ml-2 translate-x-[24px] translate-y-[-16px]');
   assert.deepEqual(readTranslation('text-xl translate-x-[24px] translate-y-[-16px]'), { x: 24, y: -16 });
+  assert.deepEqual(readTranslation('bg-primary px-6 py-2.5 rounded-full active:scale-95 hover:scale-105'), { x: 0, y: 0 });
   for (const classes of ['rotate-6', 'scale-110', 'sm:translate-x-4', 'transform-gpu', 'translate-x-4', 'translate-x-[4px] translate-x-[8px]']) assert.throws(() => readTranslation(classes));
   assert.throws(() => translatedClasses('text-xl', { x: Infinity, y: 0 }));
 
@@ -34,12 +35,12 @@ try {
   assert.equal((await POST(request(24, 16, 'wrong'))).status, 403);
   for (const [x, y] of [[4096, 0], ['24', 0], [1.5, 0]]) assert.equal((await POST(request(x, y))).status, 400);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
-  const response = await POST(request(24, 16)); assert.equal(response.status, 200);
+  const response = await POST(request(48, 0)); assert.equal(response.status, 200);
   const proposal = await response.json(); assert.equal(proposal.success, true);
   assert.equal(fs.readFileSync(file, 'utf8'), before, 'Drag preview must not write source');
   const accepted = await applyPendingSourceEdit(proposal.id); assert.equal(accepted.success, true, accepted.error || 'Move must apply successfully');
   assert.equal(readHistory().length, 1);
-  assert.ok(fs.readFileSync(file, 'utf8').includes('translate-x-[24px] translate-y-[16px]'));
+  assert.equal(fs.readFileSync(file, 'utf8'), before.replace('ml-2', 'ml-2 translate-x-[48px]'));
   const firstPosition = fs.readFileSync(file, 'utf8');
   const second = await (await POST(request(40, 20))).json(); assert.equal(second.success, true);
   assert.equal((await applyPendingSourceEdit(second.id)).success, true);
@@ -59,8 +60,16 @@ try {
   const sectionPreview = await (await POST(request(0, 24))).json(); assert.equal(sectionPreview.success, true, sectionPreview.error);
   assert.equal(fs.readFileSync(file, 'utf8'), section);
   assert.equal((await applyPendingSourceEdit(sectionPreview.id)).success, true);
-  assert.equal(fs.readFileSync(file, 'utf8'), section.replace('grid gap-8', 'grid gap-8 translate-x-[0px] translate-y-[24px]'));
+  assert.equal(fs.readFileSync(file, 'utf8'), section.replace('grid gap-8', 'grid gap-8 translate-y-[24px]'));
   assert.equal(undoReviewedSourceEdit(sectionPreview.id).success, true); assert.equal(fs.readFileSync(file, 'utf8'), section);
+  const bom = '\uFEFF' + before.replace('text-xl ml-2', 'text-xl\r\n    ml-2');
+  fs.writeFileSync(file, bom);
+  const bomProposal = await (await POST(request(48, 0))).json();
+  assert.equal(bomProposal.success, true, bomProposal.error);
+  assert.equal((await applyPendingSourceEdit(bomProposal.id)).success, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), bom.replace('ml-2', 'ml-2 translate-x-[48px]'));
+  assert.equal(undoReviewedSourceEdit(bomProposal.id).success, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), bom);
   console.log('PASS: snapping, axis lock, scale, bounds, transform refusals, authorized API, unchanged preview, repeated moves, whole-section child preservation and exact Undo');
 } finally {
   process.chdir(previous);

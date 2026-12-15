@@ -118,6 +118,16 @@ describe('resize solver', () => {
     assert.equal(edge.rect.top, 90);
   });
 
+  it('centers a corner resize horizontally with the opposite vertical edge fixed', () => {
+    const resized = solveResize({
+      startRect: { left: 100, top: 200, width: 160, height: 80 },
+      handle: 'se',
+      pointerDeltaScreen: { x: 40, y: 20 },
+      constraints: { fromCenterX: true },
+    });
+    assert.deepEqual(resized.rect, { left: 60, top: 200, right: 300, bottom: 300, width: 240, height: 100 });
+  });
+
   it('resizes symmetrically around center when fromCenter is true', () => {
     const startRect = { left: 100, top: 100, width: 200, height: 100 };
     const res = solveResize({

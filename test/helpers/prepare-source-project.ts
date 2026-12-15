@@ -3,8 +3,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSaasSample } from './create-saas-sample';
 
-export function prepareSourceProject(root: string, workspace: string, repo: string, env: NodeJS.ProcessEnv) {
-  const selected = process.argv.find(arg => arg.startsWith('--public='))?.split('=')[1];
+export function prepareSourceProject(root: string, workspace: string, repo: string, env: NodeJS.ProcessEnv,
+  selected = process.argv.find(arg => arg.startsWith('--public='))?.split('=')[1]) {
   const urls: Record<string, string> = { '2': 'https://github.com/bennyjoel/nextjs-saas-starter-lite', '3': 'https://github.com/EdgeOneDev/saas-starter', 'next-saas': 'https://github.com/nextjs/saas-starter', 'open-react': 'https://github.com/cruip/open-react-template' };
   if (selected) {
     const url = urls[selected]; if (!url) throw new Error('Choose public project 2, 3, next-saas, or open-react.');

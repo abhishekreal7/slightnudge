@@ -1,3 +1,4 @@
+import { isEditorBillingDenial } from './billing';
 import { readApiJson, apiResponseDiagnostic } from './api-response';
 /**
  * SlightNudge Thin Client Module
@@ -13,6 +14,11 @@ export interface InspectParams {
   elementId?: string;
   tagName?: string;
   className?: string;
+  instance?: string;
+  itemIndex?: number;
+  itemVariant?: number;
+  sourceRevision?: string;
+  includeUndoTarget?: boolean;
   rect?: { top: number; left: number; width: number; height: number };
   clickedRect?: { top: number; left: number; width: number; height: number };
 }
@@ -20,29 +26,61 @@ export interface InspectParams {
 export interface InspectResult {
   found: boolean;
   safeToEdit: boolean;
+  repeated?: boolean;
+  directEdit?: boolean;
+  directTextEdit?: boolean;
+  directLayoutTargets?: import('./source-inspection-cache').DirectLayoutTarget[];
+  listData?: import('./list-data').ListDataInfo;
   refusedSafely?: boolean;
+  code?: string;
   reason?: string;
   filePath: string;
   line?: number;
   column?: number;
   tagName?: string;
   className?: string;
+  partialClassName?: boolean;
   textContent?: string;
   textEditable?: boolean;
+  textSegments?: import('./source-canvas-contract').CanvasTextSegment[];
   textReason?: string;
   propSource?: string;
+  inlineStyleEditable?: boolean;
+  inlineStyles?: Record<string, string>;
+  cssModuleClass?: string;
+  cssModuleFile?: string;
+  cssModuleDeclarations?: Record<string, string>;
   canUndo?: boolean;
   undoTarget?: { previewId: string; editId: string } | null;
 }
 
 export interface PreviewParams {
+  sourceRevision?: string;
   instance?: string;
+  directDefinition?: boolean;
   important?: boolean;
+  preferDarkFill?: boolean;
   draft?: boolean;
   parentPreviewId?: string;
   repositoryId?: string;
   sourcePath?: string;
-  kind: 'style' | 'text' | 'nudge' | 'reorder' | 'reparent' | 'image' | 'action' | 'icon' | 'component' | 'move' | 'duplicate' | 'delete' | 'wrap';
+  kind: 'style' | 'inline-style' | 'stylesheet-style' | 'text' | 'text-span' | 'list-data' | 'nudge' | 'reorder' | 'reparent' | 'image' | 'action' | 'icon' | 'component' | 'variant-prop' | 'move' | 'duplicate' | 'delete' | 'wrap' | 'class-token' | 'insert';
+  selector?: string;
+  stylesheetPath?: string;
+  start?: number;
+  end?: number;
+  selectedText?: string;
+  itemIndex?: number;
+  itemVariant?: number;
+  expectedText?: string;
+  operation?: 'add' | 'remove' | 'slider-thumb';
+  token?: string;
+  thumbColor?: string;
+  thumbSize?: string;
+  presetId?: string;
+  presetName?: string;
+  position?: 'inside-end' | 'after';
+  changes?: Array<{ property: string; value: string; utility?: string }>;
   destination?: { path: string; line: number; column: number; tagName?: string; elementId?: string };
   containerTag?: string;
   containerClassName?: string;
@@ -80,10 +118,20 @@ export async function inspectComponentPropsAPI(params: {
 export type ComponentPropsInfo = {component:string;fields:{name:string;value:string;type:'text'|'boolean'|'enum';target?:string;options?:string[]}[];reason:string;ownership:'local-call'|'cross-file-call'|'instance-call'|'unsupported';owner?:import('./component-ownership').ComponentOwner};
 
 export interface PreviewResult {
+  utilities?: { property: string; utility: string }[];
   ownerPath?: string;
   responsiveMedia?: string;
   responsiveScopes?: import('./tailwind-verifier').ResponsiveScope[];
   css?: string;
+  cssProperty?: string;
+  cssValue?: string;
+  layoutDeclarations?: Record<string, string>;
+  previewCss?: string;
+  selector?: string;
+  targetSourcePath?: string;
+  spanClassName?: string;
+  oldSpanClassName?: string;
+  selectedText?: string;
   renderPatches?: import('./source-canvas-contract').CanvasRenderPatch[];
   sourceTargets?: { before: { line: number; column: number }; after: { line: number; column: number }; tag: string }[];
   draftClean?: boolean;
@@ -161,19 +209,49 @@ export async function getClientSessionToken(refresh = false): Promise<string> {
   return '';
 }
 
+async function fetchDraftRevision(operation: 'preview' | 'draft-view', payload: object, retry: boolean) {
+  let token = await getClientSessionToken();
+  const body = JSON.stringify(payload);
+  const timeout = operation === 'preview' ? 45000 : 30000;
+  const expiresAt = Date.now() + timeout;
+  const transient = [408, 502, 503, 504, 403];
+  const send = async (limit: number, deferTransientBody = false) => {
+    const response = await fetch(`/api/slightnudge/${operation}`, {
+      signal: AbortSignal.timeout(limit),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-slightnudge-token': token },
+      body,
+    });
+    return { response, result: deferTransientBody && transient.includes(response.status) ? undefined : await readApiJson(response) };
+  };
+  let first: Awaited<ReturnType<typeof send>> | undefined;
+  try { first = await send(retry ? timeout / 3 : timeout, retry); }
+  catch (error) {
+    const cause = error instanceof Error && error.cause ? error.cause : error;
+    if (!retry || !(cause instanceof TypeError || cause instanceof Error && ['TimeoutError', 'AbortError'].includes(cause.name))) throw error;
+  }
+  // These operations prepare or read immutable revisions. Never retry Save or Undo here.
+  if (retry && (!first || transient.includes(first.response.status))) {
+    if (first?.response.status === 403) token = await getClientSessionToken(true);
+    else await new Promise(resolve => setTimeout(resolve, 150 + Math.random() * 150));
+    const remaining = expiresAt - Date.now();
+    if (remaining > 0) {
+      void first?.response.body?.cancel().catch(() => {});
+      return send(remaining);
+    }
+  }
+  if (!first) throw new Error('The draft request timed out.');
+  const { response, result } = first;
+  return { response, result: result === undefined ? await readApiJson(response) : result };
+}
+
+export async function viewDraftAPI(params: { previewId: string; filePath: string; repositoryId?: string; sourcePath?: string }) {
+  return fetchDraftRevision('draft-view', params, true);
+}
+
 export async function previewEditAPI(params: PreviewParams): Promise<PreviewResult> {
   try {
-    const token = await getClientSessionToken();
-    const res = await fetch('/api/slightnudge/preview', {
-      signal: AbortSignal.timeout(45000),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-slightnudge-token': token,
-      },
-      body: JSON.stringify(params),
-    });
-    const data = await readApiJson(res);
+    const { response: res, result: data } = await fetchDraftRevision('preview', params, params.draft === true);
     if (!res.ok || !data.success) {
       return {
         success: false,
@@ -190,7 +268,15 @@ export async function previewEditAPI(params: PreviewParams): Promise<PreviewResu
       sourceTargets: data.sourceTargets,
       renderPatches: data.renderPatches,
       css: data.css,
+      cssProperty: data.cssProperty,
+      cssValue: data.cssValue,
+      layoutDeclarations: data.layoutDeclarations,
+      previewCss: data.previewCss,
+      selector: data.selector,
+      targetSourcePath: data.targetSourcePath,
+      ownerPath: data.ownerPath ?? data.targetSourcePath,
       responsiveMedia: data.responsiveMedia,
+      utilities: data.utilities,
       responsiveScopes: data.responsiveScopes,
       id: data.id,
       summary: data.summary || `${params.property || params.kind} modified`,
@@ -257,6 +343,7 @@ export async function applyEditAPI(previewId: string, context: ApplyContext = {}
       return { success: false, code: 'AUTH_REQUIRED', error: 'The save was denied before writing. Check the project connection, then apply this reviewed change again.' };
     }
     if (!res.ok || !data.success) {
+      if (isEditorBillingDenial(data.code)) return { success: false, code: data.code, error: data.error };
       if (res.status >= 500 || data.success !== false) return checkApplyOutcomeAPI(previewId, context);
       return { success: false, error: data.error || 'Could not apply change to disk.', code: data.code };
     }
@@ -272,6 +359,7 @@ export async function discardEditAPI(previewId: string): Promise<boolean> {
     const token = await getClientSessionToken();
     const res = await fetch(`/api/slightnudge/preview?id=${encodeURIComponent(previewId)}`, {
       method: 'DELETE',
+      signal: AbortSignal.timeout(10000),
       headers: {
         'x-slightnudge-token': token,
       },
@@ -293,11 +381,13 @@ export interface ChangeSetResult {
 export async function changeSetAPI(operation: 'save'|'status'|'undo', transactionId: string, members: {previewId:string;filePath:string}[], repositoryId?: string): Promise<ChangeSetResult> {
   try {
     let token = await getClientSessionToken();
-    const request = () => fetch('/api/slightnudge/change-set', { method:'POST', signal:AbortSignal.timeout(15000), headers:{'content-type':'application/json','x-slightnudge-token':token},body:JSON.stringify({operation,transactionId,repositoryId,...(operation==='save'?{members}:{})}) });
+    const timeout = operation === 'status' ? 15000 : 45000;
+    const request = () => fetch('/api/slightnudge/change-set', { method:'POST', signal:AbortSignal.timeout(timeout), headers:{'content-type':'application/json','x-slightnudge-token':token},body:JSON.stringify({operation,transactionId,repositoryId,...(operation==='save'?{members}:{})}) });
     let response=await request();
     if(response.status===403&&operation==='status'){token=await getClientSessionToken(true);response=await request();}
     const data=await readApiJson(response);
     if(response.status===403)return {success:false,transactionId,code:'GROUP_AUTH_DENIED',error:'The change-set request was denied before writing. Reconnect, then explicitly retry.'};
+    if (isEditorBillingDenial(data.code)) return { ...data, transactionId };
     if(response.status>=500&&operation!=='status')return changeSetAPI('status',transactionId,[],repositoryId);
     return {...data,transactionId};
   }catch(error){
@@ -481,6 +571,26 @@ export function getFileQueueStatus(filePath?: string): { inFlight: boolean; queu
     inFlight: getTotalActive() > 0,
     queuedCount: getTotalPending(),
   };
+}
+
+export function waitForAllFileOperations(timeoutMs = 5000): Promise<boolean> {
+  if (getTotalActive() === 0 && getTotalPending() === 0) return Promise.resolve(true);
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unsub: (() => void) | null = null;
+    const done = (drained: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      unsub?.();
+      resolve(drained);
+    };
+    timer = setTimeout(() => done(false), timeoutMs);
+    unsub = subscribeQueueState(state => {
+      if (state.activeCount === 0 && state.pendingCount === 0) done(true);
+    });
+  });
 }
 
 export function cancelPendingFileOperations(filePath: string): number {

@@ -102,10 +102,11 @@ export default function PlainStaticPage() {
         {/* Primary Headline */}
         <h1
           id="target"
-          className="text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight text-slate-950 dark:text-white max-w-4xl mx-auto leading-[1.08] mb-6 text-center"
+          className="text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight text-slate-950 dark:text-white max-w-4xl mx-auto leading-[1.08] mb-6 text-center translate-x-[-101px] translate-y-[36px]"
         >
           Craft digital products at the speed of thought.
         </h1>
+        <p className="text-sm text-slate-600 leading-relaxed max-w-xl">Write supporting copy clearly here.</p>
 
         {/* Subtitle */}
         <p className="text-base sm:text-lg lg:text-xl text-slate-600 dark:text-slate-400 max-w-2xl mx-auto leading-relaxed mb-10">

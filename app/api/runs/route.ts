@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDatabaseRepository } from '@/lib/db/client';
 import { encryptCredentials } from '@/lib/security/encryption';
 import { PipelineRunner } from '@/lib/pipeline/runner';
+import { enqueueRun, runClaimedJob } from '@/lib/pipeline/run-queue';
 import { requireAccount, ownsResource } from '@/lib/auth/account';
 import { randomUUID } from 'node:crypto';
 import { validateTargetUrl } from '@/lib/security/ssrf';
@@ -89,20 +90,23 @@ export async function POST(req: Request) {
       },
     });
 
-    // Create queue job for background worker
-    await repo.createJob({
-      run_id: runId,
-      type: 'test_run',
-      status: 'queued',
-    });
+    try {
+      await enqueueRun(repo, runId);
+    } catch (error) {
+      // The queued run is durable. The worker will reconcile a missing job by run ID.
+      console.warn('[Run Queue] Job enqueue will be reconciled:', error);
+    }
 
     // In local dev/demo environment, we can also trigger execution in background
     if (process.env.NODE_ENV !== 'production' && process.env.AUTO_RUN_WORKER !== 'false') {
       setTimeout(async () => {
         try {
+          await enqueueRun(repo, runId);
+          const job = await repo.claimNextJob(`local_${process.pid}`, runId);
+          if (!job) return;
           const runner = new PipelineRunner(repo);
-          await runner.runPipeline({
-            runId: run.id,
+          await runClaimedJob(repo, job, (claimed, assertLease) => runner.runPipeline({
+            claim: { run: claimed, assertLease },
             targetUrl: url,
             userId: auth.account.userId,
             siteId: runSite.id,
@@ -114,7 +118,7 @@ export async function POST(req: Request) {
               skipOwnershipCheck: auth.account.localDemo && (skipOwnershipCheck ?? true),
               limits: run.limits_json,
             },
-          });
+          }));
         } catch (e: any) {
           console.error('[Async Run Trigger Error]:', e.message);
         }

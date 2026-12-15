@@ -1,12 +1,21 @@
 import { layoutUtility, type LayoutProperty } from '../editor/geometry/layout-resize';
 import { isSizeUtility, sizePrefixes, type SizeProperty } from '../editor/geometry/resize-plan';
-import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { perfSync } from './perf-stages';
 import { appearanceValue, gradientPattern, shadowPattern, parseGradient, parseShadow } from './appearance-values';
-import { isNextLink } from './link-identity';
+import { isActionElement, isMappedLink } from './link-identity';
 import { isLucideIcon } from './icon-identity';
+import { motionHtmlTag } from './motion-identity';
 import { isNextImage } from './image-identity';
+import { renderJsxText } from './jsx-text';
+import { planSliderThumb, type SliderThumbValues } from './slider-thumb';
+import { INSERTABLE_ELEMENT_PRESETS, type InsertableElementPreset } from './insert-presets';
+import { INLINE_SPAN_STYLE_PROPERTIES, type CanvasTextSegment } from './source-canvas-contract';
+export { INSERTABLE_ELEMENT_PRESETS, type InsertableElementPreset };
 import { Project, SyntaxKind, Node, JsxOpeningElement, JsxSelfClosingElement, StringLiteral } from 'ts-morph';
+import { applyStaticInlineStyle, inspectCssModuleUsage, inspectInlineStyle } from './inline-style';
+import { inspectTemplateElement, isTemplateSourceFile, updateTemplateInlineStyle, updateTemplateTailwindClass, updateTemplateText } from './template-source';
 import { translatedClasses, type Translation } from './translation';
 import {
   TAILWIND_SPACING_SCALE,
@@ -15,6 +24,65 @@ import {
 } from './nudge-calculator';
 
 export { TAILWIND_SPACING_SCALE, getNextSpacingValue, computeNudgedClass };
+
+let sharedInMemoryAstProject: Project | null = null;
+let sharedInMemoryAstSeq = 0;
+
+function getSharedInMemoryAstProject(): Project {
+  if (!sharedInMemoryAstProject) {
+    sharedInMemoryAstProject = new Project({
+      useInMemoryFileSystem: true,
+      skipAddingFilesFromTsConfig: true,
+      compilerOptions: { noLib: true, noResolve: true, types: [] },
+    });
+  }
+  return sharedInMemoryAstProject;
+}
+
+function openAstSourceFile(
+  filePath: string,
+  sourceText: string | undefined,
+  dryRun: boolean
+) {
+  const inMemory = sourceText !== undefined || dryRun;
+  if (inMemory) {
+    const project = perfSync('ast-project', () => getSharedInMemoryAstProject());
+    const text = sourceText ?? readFileSync(filePath, 'utf8');
+    const ext = filePath.endsWith('.jsx') ? '.jsx' : filePath.endsWith('.js') ? '.js' : '.tsx';
+    const virtualPath = `/__sn_ast_${++sharedInMemoryAstSeq}${ext}`;
+    const sourceFile = perfSync('ast-parse', () => project.createSourceFile(virtualPath, text));
+    return {
+      project,
+      sourceFile,
+      dispose() {
+        try { project.removeSourceFile(sourceFile); } catch {}
+      },
+    };
+  }
+  const project = perfSync('ast-project', () => new Project({
+    skipAddingFilesFromTsConfig: true,
+    compilerOptions: { noLib: true, noResolve: true, types: [] },
+  }));
+  const sourceFile = perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
+  return { project, sourceFile, dispose() {} };
+}
+
+export function renderedSourceTag(element: JsxOpeningElement | JsxSelfClosingElement) {
+  return isNextImage(element) ? 'img' : isMappedLink(element) ? 'a' : isLucideIcon(element) ? 'svg'
+    : motionHtmlTag(element) || element.getTagNameNode().getText();
+}
+
+function hasParseDiagnostics(sourceText: string): boolean {
+  const project = getSharedInMemoryAstProject();
+  const virtualPath = `/__sn_parse_${++sharedInMemoryAstSeq}.tsx`;
+  const testFile = project.createSourceFile(virtualPath, sourceText);
+  try {
+    const diagnostics = (testFile.compilerNode as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics;
+    return Boolean(diagnostics && diagnostics.length > 0);
+  } finally {
+    try { project.removeSourceFile(testFile); } catch {}
+  }
+}
 
 export interface NudgeOptions {
   sourceText?: string;
@@ -55,7 +123,7 @@ export function isComponentUsedMultipleTimes(targetNode: JsxOpeningElement | Jsx
 
   // 1. Check if target element itself is a custom component (starts with capital letter)
   const tagName = targetNode.getTagNameNode().getText();
-  if (/^[A-Z]/.test(tagName) && !isNextImage(targetNode) && !isNextLink(targetNode) && !isLucideIcon(targetNode)) {
+  if (/^[A-Z]/.test(tagName) && !isNextImage(targetNode) && !isMappedLink(targetNode) && !isLucideIcon(targetNode) && !motionHtmlTag(targetNode)) {
     let usageCount = 0;
     for (const el of jsxElements) {
       if (el.getTagNameNode().getText() === tagName) {
@@ -133,15 +201,25 @@ export interface TextSourceAnalysis {
   reason?: string;
 }
 
-/** A button/link may contain one static label alongside untouched icon JSX. */
+/** Find a single direct label without replacing any JSX siblings. */
 export function editableTextChild(target: JsxOpeningElement) {
   const parent = target.getParent();
   if (!Node.isJsxElement(parent)) return undefined;
   const children = parent.getJsxChildren().filter(child => !Node.isJsxText(child) || !child.containsOnlyTriviaWhiteSpaces());
   if (children.length === 1) return children[0];
-  if (!['a', 'button'].includes(target.getTagNameNode().getText()) && !isNextLink(target)) return undefined;
+  const inlineTag = (child: Node) => Node.isJsxElement(child) ? child.getOpeningElement().getTagNameNode().getText()
+    : Node.isJsxSelfClosingElement(child) ? child.getTagNameNode().getText() : '';
+  const isInline = (child: Node) => /^(br|span|strong|em|b|i|small|wbr)$/.test(inlineTag(child));
+  if (motionHtmlTag(target) === 'div') {
+    const [label, ...siblings] = children;
+    const staticLabel = label && (Node.isJsxText(label) || Node.isJsxExpression(label) && Node.isStringLiteral(label.getExpression()));
+    if (staticLabel && inlineTag(siblings[0]) === 'br' && siblings.every(isInline)) return label;
+  }
   const labels = children.filter(child => Node.isJsxText(child) || Node.isJsxExpression(child));
-  return labels.length === 1 ? labels[0] : undefined;
+  if (labels.length !== 1) return undefined;
+  const tagName = target.getTagNameNode().getText();
+  if (isActionElement(target)) return labels[0];
+  if (/^(h[1-6]|p|span|label|div)$/.test(tagName) && children.every(child => child === labels[0] || isInline(child))) return labels[0];
 }
 
 export function analyzeElementText(targetNode: JsxOpeningElement | JsxSelfClosingElement): TextSourceAnalysis {
@@ -231,7 +309,7 @@ export function analyzeElementText(targetNode: JsxOpeningElement | JsxSelfClosin
     return {
       textEditable: false,
       isProp: false,
-      reason: 'For safety, text editing currently supports elements with one plain text value and no nested elements.',
+      reason: 'Select a single static text label to edit.',
     };
   }
 
@@ -278,14 +356,31 @@ export function analyzeElementText(targetNode: JsxOpeningElement | JsxSelfClosin
  * Never rewrites the whole file. Modifies only the single className string literal.
  */
 export function nudgeElement(options: NudgeOptions): NudgeResult {
-  const { filePath, line, column, elementId, direction, stepSize = 'normal', breakpoint = '' } = options;
+  const { filePath, line, column, elementId, direction, stepSize = 'normal', breakpoint = '', dryRun = false } = options;
 
-  const project = perfSync('ast-project', () => new Project({
-    skipAddingFilesFromTsConfig: true,
-  }));
-
-  if (options.sourceText !== undefined && !options.dryRun) throw new Error('Draft source is read-only until Save.');
-  const sourceFile = options.sourceText === undefined ? perfSync('ast-parse', () => project.addSourceFileAtPath(filePath)) : perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }));
+  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+  if (options.translation && isTemplateSourceFile(filePath)) {
+    const translation = options.translation;
+    const inspected = inspectTemplateElement(options);
+    if (!inspected.inlineStyleEditable || ['translate', 'transform', 'rotate', 'scale'].some(name => inspected.inlineStyles?.[name])) {
+      return { success: false, refusedSafely: true, reason: 'Resolve the existing template transform before moving this element.', filePath };
+    }
+    const changed = updateTemplateTailwindClass({ ...options, dryRun: true }, current => {
+      try { return { success: true, updated: translatedClasses(current, translation), oldToken: '', newToken: '' }; }
+      catch (error) { return { success: false, reason: error instanceof Error ? error.message : 'This movement cannot be prepared safely.' }; }
+    });
+    if (!changed.success) return { ...changed, refusedSafely: true, filePath };
+    if (!dryRun && changed.updatedSource !== undefined && changed.updatedSource !== changed.originalSource) writeFileSync(filePath, changed.updatedSource);
+    return { success: true, refusedSafely: false, filePath, line: changed.line,
+      oldClass: changed.oldClassName, newClass: changed.newClassName,
+      oldClassNameValue: changed.oldClassName, newClassNameValue: changed.newClassName,
+      originalSource: dryRun ? changed.originalSource : undefined, updatedSource: dryRun ? changed.updatedSource : undefined };
+  }
+  const input = options.sourceText ?? readFileSync(filePath, 'utf8');
+  const bom = input.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const ast = openAstSourceFile(filePath, dryRun ? input.slice(bom.length) : undefined, dryRun);
+  try {
+  const { project, sourceFile } = ast;
 
   // 1. Locate the JSX element by line number or element ID
   const jsxElements = [
@@ -379,7 +474,8 @@ export function nudgeElement(options: NudgeOptions): NudgeResult {
   }
 
   // Safety Check: Variable or Expression/Condition
-  if (Node.isJsxExpression(initializer)) {
+  const stringLiteralNode = editableClassLiteral(initializer);
+  if (!stringLiteralNode && Node.isJsxExpression(initializer)) {
     const expr = initializer.getExpression();
     if (!expr) {
       return {
@@ -434,13 +530,7 @@ export function nudgeElement(options: NudgeOptions): NudgeResult {
     }
   }
 
-  // Get StringLiteral node
-  let stringLiteralNode: StringLiteral;
-  if (Node.isStringLiteral(initializer)) {
-    stringLiteralNode = initializer;
-  } else if (Node.isJsxExpression(initializer) && initializer.getExpression() && Node.isStringLiteral(initializer.getExpression()!)) {
-    stringLiteralNode = initializer.getExpression() as StringLiteral;
-  } else {
+  if (!stringLiteralNode) {
     return {
       success: false,
       refusedSafely: true,
@@ -463,23 +553,22 @@ export function nudgeElement(options: NudgeOptions): NudgeResult {
   }
   if (options.translation && targetElement.getAttribute('style')) return { success: false, refusedSafely: true, reason: 'Inline styles need to be resolved before this element can be moved. Nothing was changed.', filePath };
   let computed: { oldClass?: string; newClass: string; newClassName: string };
-  try { computed = options.translation ? {
-    oldClass: rawValue,
-    newClass: translatedClasses(rawValue, options.translation),
-    newClassName: translatedClasses(rawValue, options.translation),
-  } : computeNudgedClass({
-    currentClassName: rawValue,
-    direction,
-    stepSize,
-    breakpoint,
-  }); } catch (error) { return { success: false, refusedSafely: true, reason: error instanceof Error ? error.message : 'This movement cannot be prepared safely.', filePath }; }
+  try {
+    if (options.translation) {
+      const classes = translatedClasses(rawValue, options.translation);
+      computed = { oldClass: rawValue, newClass: classes, newClassName: classes };
+    } else {
+      computed = computeNudgedClass({ currentClassName: rawValue, direction, stepSize, breakpoint });
+    }
+  } catch (error) { return { success: false, refusedSafely: true, reason: error instanceof Error ? error.message : 'This movement cannot be prepared safely.', filePath }; }
 
   // 5. Apply the edit strictly to the string literal node ONLY
-  stringLiteralNode.setLiteralValue(computed.newClassName);
-
-  // Save changes to disk
-  const updatedSource = sourceFile.getFullText();
-  if (!options.dryRun) sourceFile.saveSync();
+  const literalStart = stringLiteralNode.getStart();
+  const literalEnd = stringLiteralNode.getEnd();
+  const replacement = serializeClassLiteral(stringLiteralNode, computed.newClassName);
+  if (!replacement) return { success: false, refusedSafely: true, reason: 'The updated className cannot be represented safely.', filePath };
+  const updatedSource = bom + originalSource.slice(0, literalStart) + replacement + originalSource.slice(literalEnd);
+  if (!dryRun && updatedSource !== input) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), updatedSource);
 
   return {
     success: true,
@@ -491,8 +580,11 @@ export function nudgeElement(options: NudgeOptions): NudgeResult {
     filePath,
     line: targetElement.getStartLineNumber(),
     updatedSource: options.dryRun ? updatedSource : undefined,
-    originalSource: options.dryRun ? originalSource : undefined,
+    originalSource: options.dryRun ? input : undefined,
   };
+  } finally {
+    ast.dispose();
+  }
 }
 
 export interface InspectOptions {
@@ -510,6 +602,7 @@ export interface InspectOptions {
 export interface InspectResult {
   found: boolean;
   safeToEdit: boolean;
+  repeated?: boolean;
   refusedSafely?: boolean;
   reason?: string;
   filePath: string;
@@ -517,9 +610,150 @@ export interface InspectResult {
   column?: number;
   tagName?: string;
   className?: string;
+  partialClassName?: boolean;
   textEditable?: boolean;
+  textSegments?: CanvasTextSegment[];
   textReason?: string;
   propSource?: string;
+  inlineStyleEditable?: boolean;
+  inlineStyles?: Record<string, string>;
+  cssModuleClass?: string;
+  cssModuleFile?: string;
+  cssModuleDeclarations?: Record<string, string>;
+}
+
+function resolveCvaVariantCall(expression: Node) {
+  if (!Node.isCallExpression(expression)) return undefined;
+  const callee = expression.getExpression();
+  if (!Node.isIdentifier(callee)) return undefined;
+  const decls = callee.getSymbol()?.getDeclarations();
+  const variable = decls?.length === 1 && Node.isVariableDeclaration(decls[0]) ? decls[0] : undefined;
+  if (!variable || variable.getVariableStatement()?.getDeclarationKind() !== 'const') return undefined;
+  const init = variable.getInitializer();
+  if (!init || !Node.isCallExpression(init)) return undefined;
+  const initCallee = init.getExpression();
+  if (!Node.isIdentifier(initCallee)) return undefined;
+  const helperName = initCallee.getText();
+  if (!['cva', 'tv'].includes(helperName)) return undefined;
+  const sourceFile = expression.getSourceFile();
+  const isImported = sourceFile.getImportDeclarations().some(d =>
+    !d.isTypeOnly() &&
+    ['class-variance-authority', 'tailwind-variants'].includes(d.getModuleSpecifierValue()) &&
+    d.getNamedImports().some(n => !n.isTypeOnly() && (n.getAliasNode() || n.getNameNode()).getText() === helperName)
+  );
+  if (!isImported) return undefined;
+
+  // 1) Prefer per-call `className: "..."` or `class: "..."` override in the variant options object.
+  const firstArg = expression.getArguments()[0];
+  if (firstArg && Node.isObjectLiteralExpression(firstArg)) {
+    const classProp = firstArg.getProperties().find(
+      p => Node.isPropertyAssignment(p) && ['className', 'class'].includes(p.getName())
+    );
+    const val = classProp && Node.isPropertyAssignment(classProp) ? classProp.getInitializer() : undefined;
+    if (val && Node.isStringLiteral(val)) return { literal: val, mode: 'override' as const, helperName };
+  }
+
+  // 2) Otherwise allow editing the base literal inside `cva("base ...", ...)` or `tv({ base: "..." })`
+  // strictly when the variant variable is non-exported and invoked only at this element.
+  if (variable.getVariableStatement()?.isExported()) return undefined;
+  const symbol = callee.getSymbol()?.compilerSymbol;
+  const refs = sourceFile.getDescendantsOfKind(SyntaxKind.Identifier).filter(id =>
+    id !== variable.getNameNode() && id.getSymbol()?.compilerSymbol === symbol && !id.getFirstAncestorByKind(SyntaxKind.ImportSpecifier)
+  );
+  if (refs.length !== 1 || refs[0] !== callee) return undefined;
+
+  if (helperName === 'cva') {
+    const base = init.getArguments()[0];
+    if (base && Node.isStringLiteral(base)) return { literal: base, mode: 'cva-base' as const, helperName };
+  } else {
+    const cfg = init.getArguments()[0];
+    if (cfg && Node.isObjectLiteralExpression(cfg)) {
+      const baseProp = cfg.getProperty('base');
+      const val = baseProp && Node.isPropertyAssignment(baseProp) ? baseProp.getInitializer() : undefined;
+      if (val && Node.isStringLiteral(val)) return { literal: val, mode: 'tv-base' as const, helperName };
+    }
+  }
+  return undefined;
+}
+
+export function editableClassLiteral(initializer: Node | undefined): StringLiteral | undefined {
+  if (Node.isStringLiteral(initializer)) return initializer;
+  if (!Node.isJsxExpression(initializer)) return;
+  const expression = initializer.getExpression();
+  if (Node.isStringLiteral(expression)) return expression;
+  if (!Node.isCallExpression(expression)) return;
+  const callee = expression.getExpression();
+  if (Node.isIdentifier(callee) && ['cn', 'clsx', 'twMerge'].includes(callee.getText())) {
+    return expression.getArguments().find(Node.isStringLiteral);
+  }
+  return resolveCvaVariantCall(expression)?.literal;
+}
+
+/** Prove that replacing this argument cannot reorder or merge the other classes. */
+export function isConcatenatedClassLiteral(literal: StringLiteral | undefined) {
+  const parent = literal?.getParent();
+  if (Node.isPropertyAssignment(parent)) {
+    const propName = parent.getName();
+    if (['className', 'class'].includes(propName)) {
+      const call = parent.getFirstAncestorByKind(SyntaxKind.CallExpression);
+      const cvaMatch = call ? resolveCvaVariantCall(call) : undefined;
+      return Boolean(cvaMatch && cvaMatch.literal === literal && cvaMatch.helperName === 'cva');
+    }
+    return false;
+  }
+  const call = parent;
+  if (!Node.isCallExpression(call)) return false;
+  const callee = call.getExpression();
+  if (Node.isIdentifier(callee) && callee.getText() === 'cva') {
+    const isCvaImport = callee.getSourceFile().getImportDeclarations().some(declaration =>
+      declaration.getModuleSpecifierValue() === 'class-variance-authority' && !declaration.isTypeOnly() &&
+      declaration.getNamedImports().some(binding => !binding.isTypeOnly() && binding.getName() === 'cva' &&
+        (binding.getAliasNode() || binding.getNameNode()).getSymbol()?.compilerSymbol === callee.getSymbol()?.compilerSymbol));
+    if (isCvaImport) return true;
+  }
+  const isClsxImport = (callee: Node) => {
+    if (!Node.isIdentifier(callee)) return false;
+    const symbol = callee.getSymbol()?.compilerSymbol;
+    return Boolean(symbol && callee.getSourceFile().getImportDeclarations().some(declaration =>
+      declaration.getModuleSpecifierValue() === 'clsx' && !declaration.isTypeOnly()
+      && (declaration.getDefaultImport()?.getSymbol()?.compilerSymbol === symbol
+        || declaration.getNamedImports().some(binding => !binding.isTypeOnly() && binding.getName() === 'clsx'
+          && (binding.getAliasNode() || binding.getNameNode()).getSymbol()?.compilerSymbol === symbol))));
+  };
+  if (isClsxImport(callee)) return true;
+  if (!Node.isIdentifier(callee) || callee.getText() !== 'cn') return false;
+  const definitions = callee.getSymbol()?.getDeclarations();
+  const wrapper = definitions?.length === 1 ? definitions[0] : undefined;
+  if (!Node.isFunctionDeclaration(wrapper) || wrapper.isAsync() || wrapper.isGenerator()) return false;
+  const wrapperSymbol = callee.getSymbol()?.compilerSymbol;
+  const usesWrapperAsValue = call.getSourceFile().getDescendantsOfKind(SyntaxKind.Identifier).some(identifier => {
+    if (identifier.getText() !== 'cn' || identifier === wrapper.getNameNode() || identifier.getSymbol()?.compilerSymbol !== wrapperSymbol) return false;
+    const use = identifier.getParent();
+    return !Node.isCallExpression(use) || use.getExpression() !== identifier;
+  });
+  if (usesWrapperAsValue) return false;
+  const params = wrapper.getParameters();
+  const rest = params.length === 1 && params[0].isRestParameter() ? params[0].getNameNode() : undefined;
+  const body = wrapper.getBody();
+  const statements = Node.isBlock(body) ? body.getStatements() : [];
+  const returned = statements.length === 1 && Node.isReturnStatement(statements[0]) ? statements[0].getExpression() : undefined;
+  if (!Node.isIdentifier(rest) || !Node.isCallExpression(returned) || !isClsxImport(returned.getExpression())) return false;
+  const args = returned.getArguments();
+  if (args.length !== 1) return false;
+  const forwarded = Node.isSpreadElement(args[0]) ? args[0].getExpression() : args[0];
+  const symbol = rest.getSymbol()?.compilerSymbol;
+  return Boolean(symbol && Node.isIdentifier(forwarded) && forwarded.getSymbol()?.compilerSymbol === symbol);
+}
+
+function serializeClassLiteral(literal: StringLiteral, value: string): string | undefined {
+  const raw = literal.getText();
+  if (value === literal.getLiteralValue()) return raw;
+  const jsxAttribute = Node.isJsxAttribute(literal.getParent());
+  if (jsxAttribute && value.includes(raw[0])) return undefined;
+  literal.setLiteralValue(value);
+  // The TypeScript string serializer can escape JSX line breaks. JSX attribute
+  // strings use raw newlines, so preserve the verified token spans exactly.
+  return jsxAttribute ? raw[0] + value + raw.at(-1) : literal.getText();
 }
 
 /**
@@ -528,12 +762,11 @@ export interface InspectResult {
  */
 function inspectElementUnmeasured(options: InspectOptions): InspectResult {
   const { filePath, line, column, elementId, tagName: expectedTagName, className: domClassName } = options;
+  if (isTemplateSourceFile(filePath)) return inspectTemplateElement(options);
 
-  const project = perfSync('ast-project', () => new Project({
-    skipAddingFilesFromTsConfig: true,
-  }));
-
-  const sourceFile = options.sourceText === undefined ? perfSync('ast-parse', () => project.addSourceFileAtPath(filePath)) : perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }));
+  const ast = openAstSourceFile(filePath, options.sourceText, true);
+  try {
+  const { project, sourceFile } = ast;
 
   const jsxElements = [
     ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
@@ -595,7 +828,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     };
   }
 
-  const tagName = isNextImage(targetElement) ? 'img' : isNextLink(targetElement) ? 'a' : isLucideIcon(targetElement) ? 'svg' : targetElement.getTagNameNode().getText();
+  const tagName = renderedSourceTag(targetElement);
   const actualLine = targetElement.getStartLineNumber();
   const actualPos = sourceFile.getLineAndColumnAtPos(targetElement.getStart());
 
@@ -638,6 +871,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     return {
       found: true,
       safeToEdit: false,
+      repeated: true,
       refusedSafely: true,
       reason: "can't edit this safely: component used in several places",
       filePath,
@@ -647,8 +881,31 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     };
   }
 
-  // Task 4: Prop-fed text analysis
+  if (isElementInsideLoop(targetElement)) {
+    return {
+      found: true,
+      safeToEdit: false,
+      repeated: true,
+      refusedSafely: true,
+      reason: 'This element repeats from a list. Edit the item or its data in source.',
+      filePath,
+      line: actualLine,
+      column: actualPos.column,
+      tagName,
+    };
+  }
+
+  // Task 4: Prop-fed text analysis & inline-style / CSS module metadata
   const textAnalysis = analyzeElementText(targetElement);
+  const textSegments = !textAnalysis.isProp ? readEditableTextSegments(targetElement) : undefined;
+  const inlineStyleInfo = inspectInlineStyle(targetElement);
+  const cssModuleInfo = inspectCssModuleUsage(sourceFile, targetElement, path.dirname(filePath), filePath);
+  const styleMeta = {
+    ...(textSegments ? { textSegments } : {}),
+    inlineStyleEditable: inlineStyleInfo.editable,
+    ...(Object.keys(inlineStyleInfo.styles).length ? { inlineStyles: inlineStyleInfo.styles } : {}),
+    ...(cssModuleInfo || {}),
+  };
 
   const classAttr = targetElement.getAttribute('className');
   if (!classAttr || !Node.isJsxAttribute(classAttr)) {
@@ -666,6 +923,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
         textEditable: textAnalysis.textEditable,
         textReason: textAnalysis.reason,
         propSource: textAnalysis.propName,
+        ...styleMeta,
       };
     }
     return {
@@ -680,6 +938,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
       textEditable: textAnalysis.textEditable,
       textReason: textAnalysis.reason,
       propSource: textAnalysis.propName,
+      ...styleMeta,
     };
   }
 
@@ -700,7 +959,8 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     };
   }
 
-  if (Node.isJsxExpression(initializer)) {
+  const literal = editableClassLiteral(initializer);
+  if (!literal && Node.isJsxExpression(initializer)) {
     const expr = initializer.getExpression();
     if (!expr) {
       return {
@@ -767,12 +1027,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     }
   }
 
-  let classNameValue = '';
-  if (Node.isStringLiteral(initializer)) {
-    classNameValue = initializer.getLiteralValue();
-  } else if (Node.isJsxExpression(initializer) && initializer.getExpression() && Node.isStringLiteral(initializer.getExpression()!)) {
-    classNameValue = (initializer.getExpression() as StringLiteral).getLiteralValue();
-  } else {
+  if (!literal) {
     return {
       found: true,
       safeToEdit: false,
@@ -785,22 +1040,11 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
       textEditable: textAnalysis.textEditable,
       textReason: textAnalysis.reason,
       propSource: textAnalysis.propName,
+      ...styleMeta,
     };
   }
 
-  // Task 3: Repeated elements inside loops / .map()
-  if (isElementInsideLoop(targetElement)) {
-    return {
-      found: true,
-      safeToEdit: false,
-      refusedSafely: true,
-      reason: "This element repeats from a list, so one edit would change every copy. Nothing was changed.",
-      filePath,
-      line: actualLine,
-      column: actualPos.column,
-      tagName,
-    };
-  }
+  const classNameValue = literal.getLiteralValue();
 
   // Task 2: Class list runtime verification
   if (domClassName !== undefined && domClassName !== null) {
@@ -820,6 +1064,7 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
         textEditable: textAnalysis.textEditable,
         textReason: textAnalysis.reason,
         propSource: textAnalysis.propName,
+        ...styleMeta,
       };
     }
   }
@@ -832,13 +1077,42 @@ function inspectElementUnmeasured(options: InspectOptions): InspectResult {
     column: actualPos.column,
     tagName,
     className: classNameValue,
+    partialClassName: Node.isCallExpression(literal.getParent()) || Node.isPropertyAssignment(literal.getParent()),
     textEditable: textAnalysis.textEditable,
     textReason: textAnalysis.reason,
     propSource: textAnalysis.propName,
+    ...styleMeta,
   };
+  } finally {
+    ast.dispose();
+  }
 }
 
-export type EditableStyleProperty = LayoutProperty | 'flexBasis' | 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'maxHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderTopWidth' | 'borderRightWidth' | 'borderBottomWidth' | 'borderLeftWidth' | 'borderStyle' | 'borderColor' | 'roundedTl' | 'roundedTr' | 'roundedBr' | 'roundedBl' | 'ringWidth' | 'ringColor' | 'opacity' | 'blur' | 'backdropBlur' | 'position' | 'zIndex' | 'top' | 'right' | 'bottom' | 'left' | 'inset' | 'cursor' | 'whitespace' | 'lineClamp' | 'scale' | 'rotate' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
+export function updateStaticInlineStyle(options: {
+  filePath: string;
+  sourceText?: string;
+  line?: number;
+  column?: number;
+  elementId?: string;
+  property: string;
+  value: string;
+  dryRun?: boolean;
+  nativeOnly?: boolean;
+}) {
+  if (isTemplateSourceFile(options.filePath)) {
+    return updateTemplateInlineStyle(options);
+  }
+  return applyStaticInlineStyle({
+    ...options,
+    guardElement: (el, project) => {
+      if (options.nativeOnly && !/^[a-z][a-z0-9]*$/.test(el.getTagNameNode().getText())) return 'Choose an element that owns its rendered styles.';
+      if (isElementInsideLoop(el)) return 'This element repeats from a list. Edit the item or its data in source.';
+      if (isComponentUsedMultipleTimes(el, project)) return "can't edit this safely: component used in several places";
+    },
+  });
+}
+
+export type EditableStyleProperty = LayoutProperty | 'flexBasis' | 'backgroundImage' | 'boxShadow' | 'minWidth' | 'minHeight' | 'maxHeight' | 'height' | 'overflow' | 'flexGrow' | 'flexShrink' | 'alignSelf' | 'fontSize' | 'fontWeight' | 'fontFamily' | 'lineHeight' | 'letterSpacing' | 'textTransform' | 'textColor' | 'alignment' | 'backgroundColor' | 'padding' | 'display' | 'width' | 'maxWidth' | 'gap' | 'borderRadius' | 'justifyContent' | 'alignItems' | 'flexDirection' | 'flexWrap' | 'gridTemplateColumns' | 'borderWidth' | 'borderTopWidth' | 'borderRightWidth' | 'borderBottomWidth' | 'borderLeftWidth' | 'borderStyle' | 'borderColor' | 'roundedTl' | 'roundedTr' | 'roundedBr' | 'roundedBl' | 'ringWidth' | 'ringColor' | 'opacity' | 'blur' | 'backdropBlur' | 'position' | 'zIndex' | 'top' | 'right' | 'bottom' | 'left' | 'inset' | 'cursor' | 'whitespace' | 'overflowWrap' | 'lineClamp' | 'scale' | 'rotate' | 'fontStyle' | 'textDecoration' | 'transitionProperty' | 'transitionDuration' | 'transitionDelay' | 'transitionTimingFunction' | 'objectFit' | 'objectPosition';
 
 export interface ReorderOptions {
   filePath: string;
@@ -864,12 +1138,43 @@ export interface ReorderResult {
   sourceOrder?: number[];
 }
 
+/** React can retain DOM or component state in the old slot of an unkeyed subtree. */
+export function carriesJsxState(node: Node) {
+  const openings = [node, ...node.getDescendants()].filter(candidate => Node.isJsxOpeningElement(candidate) || Node.isJsxSelfClosingElement(candidate));
+  return openings.some(element => {
+    const tag = element.getTagNameNode().getText();
+    return /^(?:input|select|textarea|details|audio|video|iframe|dialog|canvas)$/.test(tag)
+      || !/^[a-z][a-z0-9-]*$/.test(tag) && !isLucideIcon(element)
+      || Boolean(element.getAttribute('ref') || element.getAttribute('contentEditable'))
+      || element.getAttributes().some(Node.isJsxSpreadAttribute);
+  });
+}
+
+export function canShiftJsxState(siblings: Node[], shifted: Node[]) {
+  const keys = siblings.map(node => {
+    const opening = Node.isJsxElement(node) ? node.getOpeningElement() : node;
+    const key = (Node.isJsxOpeningElement(opening) || Node.isJsxSelfClosingElement(opening)) && opening.getAttribute('key');
+    if (!key || !Node.isJsxAttribute(key)) return undefined;
+    const initializer = key.getInitializer();
+    const value = Node.isJsxExpression(initializer) ? initializer.getExpression() : initializer;
+    if (Node.isStringLiteral(value)) return value.getLiteralValue();
+    if (Node.isNumericLiteral(value)) return String(value.getLiteralValue());
+    return undefined;
+  });
+  return shifted.every(node => {
+    if (!carriesJsxState(node)) return true;
+    const key = keys[siblings.indexOf(node)];
+    return key !== undefined && keys.indexOf(key) === keys.lastIndexOf(key);
+  });
+}
+
 export function reorderElement(options: ReorderOptions): ReorderResult {
   const { filePath, line, column, elementId, direction, dryRun = false } = options;
   if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
-  const sourceFile = perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
-  if (options.sourceText !== undefined) sourceFile.replaceWithText(options.sourceText);
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
+  const sourceFile = options.sourceText !== undefined
+    ? perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }))
+    : perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
   const elements = [
     ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
     ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
@@ -1021,6 +1326,10 @@ export function reorderElement(options: ReorderOptions): ReorderResult {
       return { success: false, refusedSafely: true, reason: check.reason || 'Cannot reorder across dynamic or conditional content.', filePath, line: targetLine };
     }
   }
+  const shifted = elementChildren.slice(Math.min(targetIdx, destIdx), Math.max(targetIdx, destIdx) + 1);
+  if (!canShiftJsxState(elementChildren, shifted)) {
+    return { success: false, refusedSafely: true, reason: 'This reorder could move input or component state to the wrong element. Give the affected siblings unique React keys in source first.', filePath, line: targetLine };
+  }
 
   const originalSource = sourceFile.getFullText();
 
@@ -1074,7 +1383,7 @@ export interface DuplicateResult {
 export function duplicateElement(options: DuplicateOptions): DuplicateResult {
   const { filePath, line, column, elementId, dryRun = false } = options;
   if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
   const sourceFile = options.sourceText !== undefined
     ? perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }))
     : perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
@@ -1151,10 +1460,7 @@ export function duplicateElement(options: DuplicateOptions): DuplicateResult {
   const insertion = newline + indent + cloneText;
   const updatedSource = originalSource.slice(0, nodeEnd) + insertion + originalSource.slice(nodeEnd);
 
-  const testProject = new Project({ useInMemoryFileSystem: true });
-  const testFile = testProject.createSourceFile('test.tsx', updatedSource);
-  const diagnostics = (testFile.compilerNode as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics;
-  if (diagnostics && diagnostics.length > 0) {
+  if (hasParseDiagnostics(updatedSource)) {
     return { success: false, refusedSafely: true, reason: 'Duplicating this element would produce invalid JSX syntax.', filePath };
   }
 
@@ -1197,7 +1503,7 @@ export interface DeleteResult {
 export function deleteElement(options: DeleteOptions): DeleteResult {
   const { filePath, line, column, elementId, dryRun = false } = options;
   if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
   const sourceFile = options.sourceText !== undefined
     ? perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }))
     : perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
@@ -1271,10 +1577,7 @@ export function deleteElement(options: DeleteOptions): DeleteResult {
 
   const updatedSource = originalSource.slice(0, deleteStart) + originalSource.slice(deleteEnd);
 
-  const testProject = new Project({ useInMemoryFileSystem: true });
-  const testFile = testProject.createSourceFile('test.tsx', updatedSource);
-  const diagnostics = (testFile.compilerNode as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics;
-  if (diagnostics && diagnostics.length > 0) {
+  if (hasParseDiagnostics(updatedSource)) {
     return { success: false, refusedSafely: true, reason: 'Deleting this element would produce invalid JSX syntax.', filePath };
   }
 
@@ -1318,7 +1621,7 @@ export interface WrapResult {
 export function wrapElement(options: WrapOptions): WrapResult {
   const { filePath, line, column, elementId, containerTag = 'div', containerClassName = 'flex flex-col', dryRun = false } = options;
   if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
   const sourceFile = options.sourceText !== undefined
     ? perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }))
     : perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
@@ -1390,10 +1693,7 @@ export function wrapElement(options: WrapOptions): WrapResult {
 
   const updatedSource = originalSource.slice(0, start) + wrapped + originalSource.slice(end);
 
-  const testProject = new Project({ useInMemoryFileSystem: true });
-  const testFile = testProject.createSourceFile('test.tsx', updatedSource);
-  const diagnostics = (testFile.compilerNode as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics;
-  if (diagnostics && diagnostics.length > 0) {
+  if (hasParseDiagnostics(updatedSource)) {
     return { success: false, refusedSafely: true, reason: 'Wrapping this element would produce invalid JSX syntax.', filePath };
   }
 
@@ -1415,7 +1715,7 @@ export function wrapElement(options: WrapOptions): WrapResult {
 export function updateStaticImageSource(options: { filePath: string; line?: number; column?: number; elementId?: string; value: string; dryRun?: boolean }) {
   const { filePath, line, column, elementId, value, dryRun = false } = options;
   if (!/^\/slightnudge-assets\/[a-f0-9-]{36}\.(?:png|jpe?g|webp|gif)$/i.test(value)) throw new Error('Choose an image from the imported asset library.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
   const sourceFile = perfSync('ast-parse', () => project.addSourceFileAtPath(filePath));
   const elements = [...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement), ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement)];
   const target = elements.find((element) => {
@@ -1443,10 +1743,27 @@ export function updateStaticImageSource(options: { filePath: string; line?: numb
 }
 
 /** Change one static label; buttons/links preserve adjacent icon JSX. Dynamic labels are refused. */
-export function updateStaticJsxText(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; value: string; dryRun?: boolean }) {
+export function updateStaticJsxText(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; value: string; segments?: { before: string[]; after: string[] }; dryRun?: boolean }) {
   const { filePath, line, column, elementId, value, dryRun = false } = options;
   if (value.length > 2000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(value)) throw new Error('Text must be under 2,000 characters and cannot contain control characters.');
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
+  if (isTemplateSourceFile(filePath)) {
+    if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+    const res = updateTemplateText({ ...options, dryRun: true });
+    if (!res.success) return { success: false as const, reason: res.reason };
+    if (!dryRun && res.updatedSource && res.newValue !== res.oldValue) {
+      writeFileSync(filePath, res.updatedSource);
+    }
+    return {
+      success: true as const,
+      oldValue: res.oldValue,
+      newValue: res.newValue,
+      filePath,
+      line: res.line,
+      updatedSource: dryRun ? res.updatedSource : undefined,
+      originalSource: dryRun ? res.originalSource : undefined,
+    };
+  }
+  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true, compilerOptions: { noLib: true, noResolve: true, types: [] } }));
   if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
   const sourceFile = options.sourceText === undefined ? perfSync('ast-parse', () => project.addSourceFileAtPath(filePath)) : perfSync('ast-parse', () => project.createSourceFile(filePath, options.sourceText, { overwrite: true }));
   const elements = [...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement), ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement)];
@@ -1461,6 +1778,13 @@ export function updateStaticJsxText(options: { sourceText?: string; filePath: st
     return line !== undefined && element.getStartLineNumber() === line;
   });
   if (!target || !Node.isJsxOpeningElement(target)) return { success: false as const, reason: 'Select a text element with a stable source mapping.' };
+  if (options.segments) {
+    const originalSource = sourceFile.getFullText();
+    const result = replaceStaticTextSegments(target, originalSource, options.segments);
+    if (!result.success) return result;
+    if (!dryRun && result.updatedSource !== originalSource) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), result.updatedSource);
+    return { ...result, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? result.updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  }
   const textAnalysis = analyzeElementText(target);
   if (textAnalysis.isProp) {
     return { success: false as const, reason: textAnalysis.reason || `This text comes from prop '${textAnalysis.propName}' and cannot be edited directly. Nothing was changed.` };
@@ -1473,20 +1797,34 @@ export function updateStaticJsxText(options: { sourceText?: string; filePath: st
   const child = editableTextChild(target);
   if (!child) return { success: false as const, reason: 'Select one static text label to edit.' };
   const originalSource = sourceFile.getFullText();
+  const nested = jsxElement.getJsxChildren().some(sibling => Node.isJsxElement(sibling) || Node.isJsxSelfClosingElement(sibling));
+  const nextValue = nested ? value.trim() : value;
+  const withLabelSpacing = (previous: string) => nested
+    ? (previous.match(/^\s*/)?.[0] || '') + nextValue + (previous.match(/\s*$/)?.[0] || '')
+    : nextValue;
   let oldValue: string;
+  let updatedSource: string;
   if (Node.isJsxText(child)) {
-    oldValue = child.getText().trim();
-    child.replaceWithText(`{${JSON.stringify(value)}}`);
+    const raw = child.getFullText();
+    const previous = renderJsxText(raw);
+    oldValue = previous.trim();
+    const leading = raw.match(/^\s*/)?.[0] || '';
+    const trailing = raw.match(/\s*$/)?.[0] || '';
+    const beforeLabel = /[\r\n]/.test(leading) ? leading : '';
+    const afterLabel = /[\r\n]/.test(trailing) ? trailing : '';
+    const replacement = `${beforeLabel}{${JSON.stringify(withLabelSpacing(previous))}}${afterLabel}`;
+    updatedSource = originalSource.slice(0, child.getPos()) + replacement + originalSource.slice(child.getEnd());
   } else if (Node.isJsxExpression(child) && child.getExpression() && Node.isStringLiteral(child.getExpression()!)) {
     const literal = child.getExpression() as StringLiteral;
-    oldValue = literal.getLiteralValue();
-    literal.setLiteralValue(value);
+    const previous = literal.getLiteralValue();
+    oldValue = nested ? previous.trim() : previous;
+    literal.setLiteralValue(withLabelSpacing(previous));
+    updatedSource = sourceFile.getFullText();
   } else {
     return { success: false as const, reason: 'This text is generated dynamically and cannot be edited safely.' };
   }
-  const updatedSource = sourceFile.getFullText();
-  if (!dryRun) sourceFile.saveSync();
-  return { success: true as const, oldValue, newValue: value, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  if (!dryRun && updatedSource !== originalSource) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), updatedSource);
+  return { success: true as const, oldValue, newValue: nextValue, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
 }
 
 // Background and text prefixes each cover several independent CSS properties.
@@ -1579,6 +1917,7 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
   inset: { pattern: /^-?inset-[^:]+$/, values: new Set<string>() },
   cursor: { pattern: /^cursor-[a-z-]+$/, values: new Set<string>() },
   whitespace: { pattern: /^whitespace-[a-z-]+$/, values: new Set<string>() },
+  overflowWrap: { pattern: /^(?:break-(?:normal|words|all|keep)|wrap-(?:normal|break-word|anywhere))$/, values: new Set(['break-normal', 'break-words', 'break-all', 'break-keep', 'wrap-normal', 'wrap-break-word', 'wrap-anywhere']) },
   lineClamp: { pattern: /^line-clamp-(?:none|[1-6])$/, values: new Set<string>() },
   scale: { pattern: /^scale-(?:\d+|\[\d+(?:\.\d+)?\])$/, values: new Set<string>() },
   rotate: { pattern: /^-?rotate-(?:\d+|\[\d+(?:\.\d+)?deg\])$/, values: new Set<string>() },
@@ -1589,58 +1928,31 @@ const editableUtilities: Record<EditableStyleProperty, { pattern: RegExp; values
 /** Allowed variant and responsive prefixes */
 export const ALLOWED_UTILITY_VARIANTS = new Set(['', 'sm', 'md', 'lg', 'xl', '2xl', 'hover', 'focus', 'focus-visible', 'active', 'dark']);
 
-/** Update one statically-defined Tailwind utility while preserving every other source token. */
-export function updateStaticTailwindClass(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; property: EditableStyleProperty; value: string; breakpoint?: string; verifiedResponsiveScope?: boolean; dryRun?: boolean; important?: boolean }) {
-  const { filePath, line, column, elementId, property, value, breakpoint = '', dryRun = false } = options;
+function validateTailwindUtilityChange(
+  property: EditableStyleProperty,
+  value: string,
+  breakpoint = '',
+  verifiedResponsiveScope = false,
+) {
   const rule = editableUtilities[property];
-  if (!rule || !(rule.values.has(value) || (isSizeUtility(property, value) || layoutUtility(property, value)) || appearanceValue(property,value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(options.verifiedResponsiveScope && /^(?:[a-z0-9][a-z0-9-]{0,31}:max-)?[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) throw new Error('That style value or breakpoint is not supported.');
-
-  const originalSource = options.sourceText ?? readFileSync(filePath, 'utf8');
-  // Parse without the BOM so source coordinates match the file-backed AST.
-  const bom = originalSource.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const parseSource = originalSource.slice(bom.length);
-  const inspected = inspectElement({ filePath, line, column, elementId, sourceText: parseSource });
-  if (!inspected.found || !inspected.safeToEdit || !inspected.className) {
-    return { success: false as const, reason: inspected.reason || 'This element cannot be edited safely.' };
+  if (!rule || !(rule.values.has(value) || (isSizeUtility(property, value) || layoutUtility(property, value)) || appearanceValue(property, value)) || !ALLOWED_UTILITY_VARIANTS.has(breakpoint) && !(verifiedResponsiveScope && /^(?:[a-z0-9][a-z0-9-]{0,31}:max-)?[a-z0-9][a-z0-9-]{0,31}$/i.test(breakpoint))) {
+    throw new Error('That style value or breakpoint is not supported.');
   }
+  return rule;
+}
 
-  const project = perfSync('ast-project', () => new Project({ skipAddingFilesFromTsConfig: true }));
-  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
-  const sourceFile = perfSync('ast-parse', () => dryRun
-    ? project.createSourceFile(filePath, parseSource, { overwrite: true })
-    : project.addSourceFileAtPath(filePath));
-  const elements = [
-    ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
-    ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
-  ];
-  const target = elements.find((element) => {
-    const idAttr = element.getAttribute('id');
-    if (elementId && idAttr && Node.isJsxAttribute(idAttr) && idAttr.getInitializer() && Node.isStringLiteral(idAttr.getInitializer()!) && (idAttr.getInitializer() as StringLiteral).getLiteralValue() === elementId) return true;
-    if (elementId) return false;
-    if (column !== undefined) {
-      const pos = sourceFile.getLineAndColumnAtPos(element.getStart());
-      return pos.line === line && pos.column === column;
-    }
-    return line !== undefined && element.getStartLineNumber() === line;
-  });
-  if (!target) return { success: false as const, reason: 'The selected source element could not be found.' };
-  if ((property === 'objectFit' || property === 'objectPosition') && !['img', 'video'].includes(target.getTagNameNode().getText()) && !isNextImage(target)) return { success: false as const, reason: 'Choose a source-mapped image to adjust its framing.' };
-  if (options.important && !['a', 'button'].includes(target.getTagNameNode().getText()) && !isNextLink(target)) return { success: false as const, reason: 'Button style priority is only available on links and buttons.' };
-
-  const classAttr = target.getAttribute('className');
-  if (!classAttr || !Node.isJsxAttribute(classAttr)) return { success: false as const, reason: 'This element has no editable className.' };
-  const initializer = classAttr.getInitializer();
-  const literal = initializer && Node.isStringLiteral(initializer)
-    ? initializer
-    : initializer && Node.isJsxExpression(initializer) && initializer.getExpression() && Node.isStringLiteral(initializer.getExpression())
-      ? initializer.getExpression() as StringLiteral
-      : null;
-  if (!literal) return { success: false as const, reason: 'This element uses dynamic styles and cannot be edited safely.' };
-
-  const original = literal.getLiteralValue();
-  const rawLiteral = literal.getText();
-  const rawContent = rawLiteral.slice(1, -1);
-  if (rawContent !== original) return { success: false as const, reason: 'This className contains JavaScript escapes. Edit the literal in source to preserve its spelling.' };
+function replaceStaticClassToken(
+  original: string,
+  options: {
+    property: EditableStyleProperty;
+    value: string;
+    breakpoint?: string;
+    verifiedResponsiveScope?: boolean;
+    important?: boolean;
+  },
+) {
+  const { property, value, breakpoint = '', verifiedResponsiveScope = false, important = false } = options;
+  const rule = validateTailwindUtilityChange(property, value, breakpoint, verifiedResponsiveScope);
   const prefix = breakpoint ? `${breakpoint}:` : '';
   const spans = [...original.matchAll(/\S+/g)].map(match => ({ token: match[0], start: match.index }));
   const tokens = spans.map(span => span.token);
@@ -1654,21 +1966,20 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
     if (unsupported) return { success: false as const, reason: 'This size is controlled by a custom source declaration.' };
   }
   if (!effects && matches.length > 1) return { success: false as const, reason: 'This element has conflicting styles in this state. Resolve the conflict in code before editing.' };
-  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token))) || appearanceValue(property,baseUtility(token)) || property==='backgroundImage'&&/^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !(rule.values.has(baseUtility(token)) || appearanceValue(property, baseUtility(token)))))) {
+  if (matches.some(({ token }) => token.includes('[') && !(rule.values.has(baseUtility(token)) || (isSizeUtility(property, baseUtility(token)) || layoutUtility(property, baseUtility(token))) || appearanceValue(property, baseUtility(token)) || property === 'backgroundImage' && /^(?:from|via|to)-\[(?:#[a-f0-9]{3,8}|\d{1,3}%)\]$/i.test(baseUtility(token)) || property === 'boxShadow' && /^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token))) || (property.startsWith('transition') && !(rule.values.has(baseUtility(token)) || appearanceValue(property, baseUtility(token)))))) {
     return { success: false as const, reason: 'This style uses a custom value that cannot be replaced safely. Nothing was changed.' };
   }
-  if(effects){
-    const local=tokens.filter(token=>token.startsWith(prefix)&&!baseUtility(token).split('[')[0].includes(':')).map(baseUtility);
-    if(property==='backgroundImage'&&local.some(token=>/^bg-(?:radial|conic|\()/.test(token)))return {success:false as const,reason:'This background uses a radial, conic or variable fill. Edit it in source.'};
-    if(property==='backgroundImage'&&local.some(token=>/^bg-\[/.test(token)&&!/^bg-\[#[a-f0-9]+\]$/i.test(token)&&!parseGradient(token)))return {success:false as const,reason:'This background uses a custom image or layered fill. Edit it in source.'};
-    if(property==='boxShadow'&&local.some(token=>/^(?:inset-shadow|shadow-inset)/.test(token)))return {success:false as const,reason:'This element uses an inset shadow. Edit it in source.'};
-    const geometry=matches.filter(({token})=>!(property==='boxShadow'&&/^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token)))).filter(({token})=>property==='backgroundImage'?/^bg-/.test(baseUtility(token)):/^shadow(?:$|-(?:none|sm|md|lg|xl|2xl|xs|2xs|\[))/.test(baseUtility(token)));
-    if(geometry.length>1)return {success:false as const,reason:'Resolve conflicting effects in source before editing.'};
+  if (effects) {
+    const local = tokens.filter(token => token.startsWith(prefix) && !baseUtility(token).split('[')[0].includes(':')).map(baseUtility);
+    if (property === 'backgroundImage' && local.some(token => /^bg-(?:radial|conic|\()/.test(token))) return { success: false as const, reason: 'This background uses a radial, conic or variable fill. Edit it in source.' };
+    if (property === 'backgroundImage' && local.some(token => /^bg-\[/.test(token) && !/^bg-\[#[a-f0-9]+\]$/i.test(token) && !parseGradient(token))) return { success: false as const, reason: 'This background uses a custom image or layered fill. Edit it in source.' };
+    if (property === 'boxShadow' && local.some(token => /^(?:inset-shadow|shadow-inset)/.test(token))) return { success: false as const, reason: 'This element uses an inset shadow. Edit it in source.' };
+    const geometry = matches.filter(({ token }) => !(property === 'boxShadow' && /^shadow-\[#[a-f0-9]{3,8}\](?:\/\d{1,3})?$/i.test(baseUtility(token)))).filter(({ token }) => property === 'backgroundImage' ? /^bg-/.test(baseUtility(token)) : /^shadow(?:$|-(?:none|sm|md|lg|xl|2xl|xs|2xs|\[))/.test(baseUtility(token)));
+    if (geometry.length > 1) return { success: false as const, reason: 'Resolve conflicting effects in source before editing.' };
   }
   const index = matches[0]?.index ?? -1;
-  const oldToken = effects ? matches.map(item=>item.token).join(' ') : index >= 0 ? tokens[index] : '';
-  const nextToken = `${prefix}${options.important || matches.some(({token})=>token.slice(prefix.length).startsWith('!')||token.endsWith('!')) ? '!' : ''}${value}`;
-  const newToken = nextToken;
+  const oldToken = effects ? matches.map(item => item.token).join(' ') : index >= 0 ? tokens[index] : '';
+  const nextToken = `${prefix}${important || matches.some(({ token }) => token.slice(prefix.length).startsWith('!') || token.endsWith('!')) ? '!' : ''}${value}`;
   let updated = original;
   if (oldToken !== nextToken) {
     if (index < 0) {
@@ -1685,13 +1996,729 @@ export function updateStaticTailwindClass(options: { sourceText?: string; filePa
       updated = updated.slice(0, span.start) + nextToken + updated.slice(span.start + span.token.length);
     }
   }
+  return { success: true as const, updated, oldToken, newToken: nextToken };
+}
+
+/** Update one statically-defined Tailwind utility while preserving every other source token. */
+export function updateStaticTailwindClass(options: { sourceText?: string; filePath: string; line?: number; column?: number; elementId?: string; property: EditableStyleProperty; value: string; breakpoint?: string; verifiedResponsiveScope?: boolean; dryRun?: boolean; important?: boolean; skipInspect?: boolean }) {
+  const { filePath, line, column, elementId, property, value, breakpoint = '', dryRun = false, skipInspect = false } = options;
+  validateTailwindUtilityChange(property, value, breakpoint, options.verifiedResponsiveScope);
+
+  const originalSource = options.sourceText ?? readFileSync(filePath, 'utf8');
+  // Parse without the BOM so source coordinates match the file-backed AST.
+  const bom = originalSource.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const parseSource = originalSource.slice(bom.length);
+  if (isTemplateSourceFile(filePath)) {
+    if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+    const replacedTemplate = updateTemplateTailwindClass({ ...options, sourceText: parseSource, dryRun: true }, (original) => replaceStaticClassToken(original, {
+      property,
+      value,
+      breakpoint,
+      verifiedResponsiveScope: options.verifiedResponsiveScope,
+      important: options.important,
+    }));
+    if (!replacedTemplate.success) return replacedTemplate;
+    if (!dryRun && replacedTemplate.updatedSource && replacedTemplate.newClassName !== replacedTemplate.oldClassName) {
+      writeFileSync(filePath, bom + replacedTemplate.updatedSource);
+    }
+    return {
+      ...replacedTemplate,
+      updatedSource: dryRun && replacedTemplate.updatedSource ? bom + replacedTemplate.updatedSource : undefined,
+      originalSource: dryRun ? originalSource : undefined,
+    };
+  }
+  if (!skipInspect) {
+    const inspected = inspectElement({ filePath, line, column, elementId, sourceText: parseSource });
+    if (!inspected.found || !inspected.safeToEdit || typeof inspected.className !== 'string') {
+      return { success: false as const, reason: inspected.reason || 'This element cannot be edited safely.' };
+    }
+  }
+
+  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+  const ast = openAstSourceFile(filePath, dryRun || options.sourceText !== undefined ? parseSource : undefined, dryRun);
+  try {
+  const { project, sourceFile } = ast;
+  const elements = [
+    ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
+    ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
+  ];
+  const target = elements.find((element) => {
+    const idAttr = element.getAttribute('id');
+    if (elementId && idAttr && Node.isJsxAttribute(idAttr) && idAttr.getInitializer() && Node.isStringLiteral(idAttr.getInitializer()!) && (idAttr.getInitializer() as StringLiteral).getLiteralValue() === elementId) return true;
+    if (elementId) return false;
+    if (column !== undefined) {
+      const pos = sourceFile.getLineAndColumnAtPos(element.getStart());
+      return pos.line === line && pos.column === column;
+    }
+    return line !== undefined && element.getStartLineNumber() === line;
+  });
+  if (!target) return { success: false as const, reason: 'The selected source element could not be found.' };
+  if ((property === 'objectFit' || property === 'objectPosition') && !['img', 'video'].includes(target.getTagNameNode().getText()) && !isNextImage(target)) return { success: false as const, reason: 'Choose a source-mapped image to adjust its framing.' };
+  if (options.important && !isActionElement(target)) return { success: false as const, reason: 'Button style priority is only available on links and buttons.' };
+
+  const classAttr = target.getAttribute('className');
+  if (!classAttr || !Node.isJsxAttribute(classAttr)) return { success: false as const, reason: 'This element has no editable className.' };
+  const initializer = classAttr.getInitializer();
+  const literal = editableClassLiteral(initializer);
+  if (!literal) return { success: false as const, reason: 'This element uses dynamic styles and cannot be edited safely.' };
+
+  const original = literal.getLiteralValue();
+  const rawLiteral = literal.getText();
+  const rawContent = rawLiteral.slice(1, -1);
+  if (rawContent !== original) return { success: false as const, reason: 'This className contains JavaScript escapes. Edit the literal in source to preserve its spelling.' };
+  const replaced = replaceStaticClassToken(original, {
+    property,
+    value,
+    breakpoint,
+    verifiedResponsiveScope: options.verifiedResponsiveScope,
+    important: options.important,
+  });
+  if (!replaced.success) return { success: false as const, reason: replaced.reason };
+  const { updated, oldToken, newToken } = replaced;
   const targetLine = target.getStartLineNumber();
   const start = literal.getStart();
-  const updatedSource = parseSource.slice(0, start + 1) + updated + parseSource.slice(start + rawLiteral.length - 1);
+  const replacement = serializeClassLiteral(literal, updated);
+  if (!replacement) return { success: false as const, reason: 'The updated className cannot be represented safely.' };
+  const updatedSource = parseSource.slice(0, start) + replacement + parseSource.slice(start + rawLiteral.length);
   if (!dryRun && updated !== original) {
     project.getFileSystem().writeFileSync(sourceFile.getFilePath(), bom + updatedSource);
   }
   return { success: true as const, oldClassName: original, newClassName: updated, oldToken, newToken, filePath, line: targetLine, updatedSource: dryRun ? bom + updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+  } finally {
+    ast.dispose();
+  }
+}
+
+interface ExtractedTextSegment {
+  start: number;
+  end: number;
+  text: string;
+  className: string | null;
+  nodePos: number;
+  nodeEnd: number;
+  leadingIndent: string;
+  trailingIndent: string;
+  lineBreak?: true;
+  spanElement?: JsxOpeningElement;
+  spanLiteral?: StringLiteral;
+}
+
+function readStaticSpanChildrenText(spanElement: import('ts-morph').JsxElement): string | null {
+  let text = '';
+  for (const child of spanElement.getJsxChildren()) {
+    if (Node.isJsxText(child)) {
+      text += renderJsxText(child.getFullText());
+      continue;
+    }
+    if (Node.isJsxExpression(child)) {
+      const expr = child.getExpression();
+      if (expr && Node.isStringLiteral(expr)) {
+        text += expr.getLiteralValue();
+        continue;
+      }
+      if (!expr) continue;
+    }
+    return null;
+  }
+  return text;
+}
+
+function extractStaticTextSegments(element: JsxOpeningElement, includeEmptySpans = false) {
+  const parent = element.getParent();
+  if (!Node.isJsxElement(parent)) return null;
+  const segments: ExtractedTextSegment[] = [];
+  let offset = 0;
+  let fullText = '';
+  const emptyLine = (position: number) => ({ start: offset, end: offset, text: '', className: null,
+    nodePos: position, nodeEnd: position, leadingIndent: '', trailingIndent: '' });
+  for (const child of parent.getJsxChildren()) {
+    if (Node.isJsxSelfClosingElement(child) && child.getTagNameNode().getText() === 'br') {
+      if (includeEmptySpans && (!segments.length || segments.at(-1)?.lineBreak)) segments.push(emptyLine(child.getStart()));
+      segments.push({ ...emptyLine(child.getStart()), nodeEnd: child.getEnd(), lineBreak: true });
+      continue;
+    }
+    if (Node.isJsxText(child)) {
+      const raw = child.getFullText();
+      const text = renderJsxText(raw);
+      if (!text) continue;
+      const leadingRaw = raw.match(/^\s*/)?.[0] || '';
+      const trailingRaw = raw.match(/\s*$/)?.[0] || '';
+      segments.push({
+        start: offset,
+        end: offset + text.length,
+        text,
+        className: null,
+        nodePos: child.getPos(),
+        nodeEnd: child.getEnd(),
+        leadingIndent: /[\r\n]/.test(leadingRaw) ? leadingRaw : '',
+        trailingIndent: /[\r\n]/.test(trailingRaw) ? trailingRaw : '',
+      });
+      fullText += text;
+      offset += text.length;
+      continue;
+    }
+    if (Node.isJsxExpression(child)) {
+      const expr = child.getExpression();
+      if (!expr) continue;
+      if (!Node.isStringLiteral(expr)) return null;
+      const text = expr.getLiteralValue();
+      if (!text) continue;
+      segments.push({
+        start: offset,
+        end: offset + text.length,
+        text,
+        className: null,
+        nodePos: child.getPos(),
+        nodeEnd: child.getEnd(),
+        leadingIndent: '',
+        trailingIndent: '',
+      });
+      fullText += text;
+      offset += text.length;
+      continue;
+    }
+    if (Node.isJsxElement(child) && child.getOpeningElement().getTagNameNode().getText() === 'span') {
+      const open = child.getOpeningElement();
+      const attrs = open.getAttributes();
+      if (attrs.some(attr => !Node.isJsxAttribute(attr) || attr.getNameNode().getText() !== 'className')) return null;
+      const classAttr = open.getAttribute('className');
+      let className = '';
+      let spanLiteral: StringLiteral | undefined;
+      if (classAttr && Node.isJsxAttribute(classAttr)) {
+        const literal = editableClassLiteral(classAttr.getInitializer());
+        if (!literal) return null;
+        className = literal.getLiteralValue();
+        const rawLiteral = literal.getText();
+        if (rawLiteral.slice(1, -1) !== className) return null;
+        spanLiteral = literal;
+      }
+      const text = readStaticSpanChildrenText(child);
+      if (text === null) return null;
+      if (!text && !includeEmptySpans) continue;
+      segments.push({
+        start: offset,
+        end: offset + text.length,
+        text,
+        className,
+        nodePos: child.getPos(),
+        nodeEnd: child.getEnd(),
+        leadingIndent: '',
+        trailingIndent: '',
+        spanElement: open,
+        spanLiteral,
+      });
+      fullText += text;
+      offset += text.length;
+      continue;
+    }
+    return null;
+  }
+  const last = segments.at(-1);
+  if (includeEmptySpans && last?.lineBreak) segments.push(emptyLine(last.nodeEnd));
+  if (!segments.length) return null;
+  return { segments, fullText };
+}
+
+/** Read coalesced static text, inline spans, and authored breaks for canvas draft rendering. */
+export function readElementTextSegments(element: JsxOpeningElement | JsxSelfClosingElement, includeEmptySpans = false): CanvasTextSegment[] | undefined {
+  if (!Node.isJsxOpeningElement(element)) return undefined;
+  const extracted = extractStaticTextSegments(element, includeEmptySpans);
+  if (!extracted) return undefined;
+  const out: CanvasTextSegment[] = [];
+  for (const segment of extracted.segments) {
+    const previous = out.at(-1);
+    if (!segment.lineBreak && segment.className === null && previous && !previous.lineBreak && previous.className === null) {
+      previous.text += segment.text;
+    } else {
+      out.push(segment.lineBreak ? { text: '', className: null, lineBreak: true } : { text: segment.text, className: segment.className });
+    }
+  }
+  return out;
+}
+
+export function readEditableTextSegments(element: JsxOpeningElement | JsxSelfClosingElement) {
+  if (!/^(h[1-6]|p|span|label)$/.test(element.getTagNameNode().getText())) return undefined;
+  const segments = readElementTextSegments(element, true);
+  return segments?.some(segment => segment.className !== null) ||
+    (segments?.some(segment => segment.lineBreak) && segments.some(segment => segment.text.trim())) ? segments : undefined;
+}
+
+function replaceStaticTextSegments(element: JsxOpeningElement, source: string, { before, after }: { before: string[]; after: string[] }) {
+  const originals = readEditableTextSegments(element);
+  const extracted = extractStaticTextSegments(element, true);
+  if (!originals || !extracted || before.length !== originals.length || after.length !== originals.length ||
+      originals.some((segment, index) => segment.text !== before[index] || segment.lineBreak && after[index] !== '')) {
+    return { success: false as const, reason: 'The text changed. Select the element again to edit its current wording.' };
+  }
+  const oldValue = before.join('');
+  const newValue = after.join('');
+  if (!newValue.trim() || newValue.length > 2000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(newValue)) {
+    return { success: false as const, reason: 'Enter between 1 and 2,000 characters of text.' };
+  }
+  const edits: Array<{ start: number; end: number; value: string }> = [];
+  let index = -1;
+  let previousPlain = false;
+  for (const segment of extracted.segments) {
+    if (segment.lineBreak) {
+      index++;
+      previousPlain = false;
+      continue;
+    }
+    const plain = !segment.spanElement;
+    const continuation = plain && previousPlain;
+    if (!continuation) index++;
+    previousPlain = plain;
+    if (after[index] === before[index]) continue;
+    if (segment.spanElement) {
+      const span = segment.spanElement.getParent();
+      if (!Node.isJsxElement(span)) return { success: false as const, reason: 'The inline text could not be verified.' };
+      const pieces = span.getJsxChildren().filter(child => Node.isJsxText(child) || Node.isJsxExpression(child) && child.getExpression());
+      const value = `{${JSON.stringify(after[index])}}`;
+      if (!pieces.length) {
+        const position = segment.spanElement.getEnd();
+        edits.push({ start: position, end: position, value });
+      }
+      pieces.forEach((child, pieceIndex) => edits.push({ start: child.getPos(), end: child.getEnd(), value: pieceIndex === 0 ? value : '' }));
+    } else {
+      const text = continuation ? '' : after[index];
+      edits.push({ start: segment.nodePos, end: segment.nodeEnd, value: `${segment.leadingIndent}{${JSON.stringify(text)}}${segment.trailingIndent}` });
+    }
+  }
+  const updatedSource = edits.reverse().reduce((result, edit) => result.slice(0, edit.start) + edit.value + result.slice(edit.end), source);
+  return { success: true as const, oldValue, newValue, updatedSource };
+}
+
+function serializeInlineJsxPiece(text: string, afterNewline: boolean, beforeNewline: boolean): string {
+  if (!text) return '';
+  const needsExpression = /[<>{}&\r\n]| {2}/.test(text)
+    || ((afterNewline || /^\s+$/.test(text)) && /^\s/.test(text))
+    || ((beforeNewline || /^\s+$/.test(text)) && /\s$/.test(text));
+  return needsExpression ? `{${JSON.stringify(text)}}` : text;
+}
+
+/** Style a highlighted range inside static JSX text by creating or updating an inline <span> without nesting. */
+export function updateStaticJsxTextSpan(options: {
+  sourceText?: string;
+  filePath: string;
+  line?: number;
+  column?: number;
+  elementId?: string;
+  start: number;
+  end: number;
+  selectedText?: string;
+  property: EditableStyleProperty;
+  value: string;
+  breakpoint?: string;
+  verifiedResponsiveScope?: boolean;
+  important?: boolean;
+  dryRun?: boolean;
+}) {
+  const { filePath, line, column, elementId, start, end, selectedText, property, value, breakpoint = '', verifiedResponsiveScope = false, important = false, dryRun = false } = options;
+  if (!(INLINE_SPAN_STYLE_PROPERTIES as ReadonlySet<string>).has(property)) {
+    return { success: false as const, reason: 'This property cannot be applied to a partial text selection.' };
+  }
+  validateTailwindUtilityChange(property, value, breakpoint, verifiedResponsiveScope);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+    return { success: false as const, reason: 'Highlight a range of text first.' };
+  }
+
+  const originalSource = options.sourceText ?? readFileSync(filePath, 'utf8');
+  const bom = originalSource.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const parseSource = originalSource.slice(bom.length);
+  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+
+  const ast = openAstSourceFile(filePath, dryRun || options.sourceText !== undefined ? parseSource : undefined, dryRun);
+  try {
+    const { project, sourceFile } = ast;
+    const elements = [
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
+    ].sort((a, b) => a.getStart() - b.getStart());
+    const target = elements.find((element) => {
+      const idAttr = element.getAttribute('id');
+      if (elementId && idAttr && Node.isJsxAttribute(idAttr) && idAttr.getInitializer() && Node.isStringLiteral(idAttr.getInitializer()!) && (idAttr.getInitializer() as StringLiteral).getLiteralValue() === elementId) return true;
+      if (elementId) return false;
+      if (column !== undefined) {
+        const position = sourceFile.getLineAndColumnAtPos(element.getStart());
+        return position.line === line && position.column === column;
+      }
+      return line !== undefined && element.getStartLineNumber() === line;
+    });
+    if (!target || !Node.isJsxOpeningElement(target)) {
+      return { success: false as const, reason: 'Select a text element with a stable source mapping.' };
+    }
+    if (isElementInsideLoop(target)) {
+      return { success: false as const, reason: 'Partial text styling inside repeated items is not supported yet.' };
+    }
+    const extracted = extractStaticTextSegments(target);
+    if (!extracted) {
+      return { success: false as const, reason: 'Highlight inside a static text block to style part of it.' };
+    }
+    if (end > extracted.fullText.length) {
+      return { success: false as const, reason: 'Selection bounds are out of range for the current text.' };
+    }
+    if (selectedText !== undefined && extracted.fullText.slice(start, end) !== selectedText) {
+      return { success: false as const, reason: 'The selected text changed in source. Reselect the phrase cleanly.' };
+    }
+
+    const chosen = extracted.fullText.slice(start, end);
+    if (!chosen.trim()) {
+      return { success: false as const, reason: 'Highlight visible text to style it.' };
+    }
+
+    const edits: { start: number; end: number; value: string }[] = [];
+    const spanInsertions: { index: number; count: number }[] = [];
+    const selectedSegments = extracted.segments.filter(segment => !segment.lineBreak && segment.start < end && segment.end > start);
+    const makeClass = (classes: string) => classes ? ` className="${classes}"` : '';
+    const makeSpan = (classes: string, text: string) =>
+      `<span${makeClass(classes)}>${serializeInlineJsxPiece(text, false, false)}</span>`;
+    let styleChange: Extract<ReturnType<typeof replaceStaticClassToken>, { success: true }> | undefined;
+    let sharedClasses: string[] | undefined;
+    for (const segment of selectedSegments) {
+      const originalClasses = segment.className ?? '';
+      const replaced = replaceStaticClassToken(originalClasses, { property, value, breakpoint, verifiedResponsiveScope, important });
+      if (!replaced.success) return { success: false as const, reason: replaced.reason };
+      styleChange ??= replaced;
+      const tokens = replaced.updated.split(/\s+/).filter(Boolean);
+      sharedClasses = sharedClasses?.filter(token => tokens.includes(token)) ?? tokens;
+      if (segment.spanElement && replaced.updated === segment.className) continue;
+
+      const pieceStart = Math.max(start - segment.start, 0);
+      const pieceEnd = Math.min(end - segment.start, segment.text.length);
+      const prefix = segment.text.slice(0, pieceStart);
+      const selected = segment.text.slice(pieceStart, pieceEnd);
+      const suffix = segment.text.slice(pieceEnd);
+      if (replaced.updated.includes('"') || originalClasses.includes('"')) {
+        return { success: false as const, reason: 'The updated className cannot be represented safely.' };
+      }
+      if (segment.spanElement && !prefix && !suffix) {
+        const literal = segment.spanLiteral;
+        const tagEnd = segment.spanElement.getTagNameNode().getEnd();
+        const quote = literal?.getText()[0];
+        const jsxAttribute = literal && Node.isJsxAttribute(literal.getParent());
+        if (jsxAttribute && quote && replaced.updated.includes(quote)) {
+          return { success: false as const, reason: 'The updated className cannot be represented safely.' };
+        }
+        edits.push(literal ? {
+          start: literal.getStart(), end: literal.getEnd(),
+          value: jsxAttribute ? `${quote}${replaced.updated}${quote}` : JSON.stringify(replaced.updated),
+        } : { start: tagEnd, end: tagEnd, value: makeClass(replaced.updated) });
+      } else if (segment.spanElement) {
+        const parts = [prefix && makeSpan(originalClasses, prefix), makeSpan(replaced.updated, selected), suffix && makeSpan(originalClasses, suffix)].filter(Boolean);
+        edits.push({ start: segment.nodePos, end: segment.nodeEnd, value: parts.join('') });
+        spanInsertions.push({ index: elements.indexOf(segment.spanElement) + 1, count: parts.length - 1 });
+      } else {
+        const before = serializeInlineJsxPiece(prefix, Boolean(segment.leadingIndent), false);
+        const after = serializeInlineJsxPiece(suffix, false, Boolean(segment.trailingIndent));
+        edits.push({ start: segment.nodePos, end: segment.nodeEnd, value: `${segment.leadingIndent}${before}${makeSpan(replaced.updated, selected)}${after}${segment.trailingIndent}` });
+        spanInsertions.push({ index: elements.filter(node => node.getStart() < segment.nodePos).length, count: 1 });
+      }
+    }
+    if (!styleChange) return { success: false as const, reason: 'Highlight visible text to style it.' };
+    const updatedSource = edits.reverse().reduce((source, edit) => source.slice(0, edit.start) + edit.value + source.slice(edit.end), parseSource);
+
+    if (hasParseDiagnostics(updatedSource)) {
+      return { success: false as const, reason: 'Could not update the selected text phrase safely.' };
+    }
+    if (!dryRun && updatedSource !== parseSource) {
+      project.getFileSystem().writeFileSync(sourceFile.getFilePath(), bom + updatedSource);
+    }
+    return {
+      success: true as const,
+      filePath,
+      line: target.getStartLineNumber(),
+      selectedText: chosen,
+      oldSpanClassName: selectedSegments[0].className ?? '',
+      newSpanClassName: selectedSegments.length === 1 ? styleChange.updated : sharedClasses?.join(' ') ?? '',
+      oldToken: styleChange.oldToken,
+      newToken: styleChange.newToken,
+      spanInsertions,
+      updatedSource: dryRun ? bom + updatedSource : undefined,
+      originalSource: dryRun ? originalSource : undefined,
+    };
+  } finally {
+    ast.dispose();
+  }
+}
+
+export type ClassTokenOptions = {
+  sourceText?: string;
+  filePath: string;
+  line?: number;
+  column?: number;
+  elementId?: string;
+  dryRun?: boolean;
+} & ({ operation: 'add' | 'remove'; token: string } | { operation: 'slider-thumb'; values: SliderThumbValues });
+
+const SAFE_RAW_TOKEN_RE = /^(?:!|-)?(?:[a-z0-9-]+:)*(?:!|-)?[a-z0-9/_.\[\](),%#-]+$/i;
+
+export function isStaticRangeInput(element: JsxOpeningElement | JsxSelfClosingElement) {
+  if (element.getTagNameNode().getText() !== 'input') return false;
+  const attributes = element.getAttributes();
+  const type = element.getAttribute('type');
+  const classes = element.getAttribute('className');
+  if (!Node.isJsxAttribute(type) || !Node.isJsxAttribute(classes)) return false;
+  const overrideFrom = Math.min(attributes.indexOf(type), attributes.indexOf(classes)) + 1;
+  if (attributes.slice(overrideFrom).some(attr => attr !== type && attr !== classes
+    && (Node.isJsxSpreadAttribute(attr) || ['type', 'className'].includes(attr.getNameNode().getText())))) return false;
+  const value = type.getInitializer();
+  const literal = Node.isJsxExpression(value) ? value.getExpression() : value;
+  return Node.isStringLiteral(literal) && literal.getLiteralValue().toLowerCase() === 'range';
+}
+
+/** Updates verified Tailwind utility tokens on a static JSX className literal. */
+export function updateStaticClassToken(options: ClassTokenOptions) {
+  const { filePath, line, column, elementId, operation, dryRun = false } = options;
+  const trimmed = options.operation === 'slider-thumb' ? '' : (options.token || '').trim();
+  if (operation !== 'slider-thumb' && (!trimmed || trimmed.length > 128 || /\s/.test(trimmed) || !SAFE_RAW_TOKEN_RE.test(trimmed))) {
+    return { success: false as const, reason: 'Enter a valid single Tailwind utility class without spaces.' };
+  }
+  const originalSource = options.sourceText ?? readFileSync(filePath, 'utf8');
+  const bom = originalSource.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const parseSource = originalSource.slice(bom.length);
+  const inspected = inspectElement({ filePath, line, column, elementId, sourceText: parseSource });
+  if (!inspected.found || !inspected.safeToEdit) {
+    return { success: false as const, reason: inspected.reason || 'This element cannot be edited safely.' };
+  }
+  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+  const ast = openAstSourceFile(filePath, dryRun || options.sourceText !== undefined ? parseSource : undefined, dryRun);
+  try {
+    const { project, sourceFile } = ast;
+    const elements = [
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
+    ];
+    const target = elements.find((element) => {
+      const idAttr = element.getAttribute('id');
+      if (elementId && idAttr && Node.isJsxAttribute(idAttr) && idAttr.getInitializer() && Node.isStringLiteral(idAttr.getInitializer()!) && (idAttr.getInitializer() as StringLiteral).getLiteralValue() === elementId) return true;
+      if (elementId) return false;
+      if (column !== undefined) {
+        const position = sourceFile.getLineAndColumnAtPos(element.getStart());
+        return position.line === line && position.column === column;
+      }
+      return line !== undefined && element.getStartLineNumber() === line;
+    });
+    if (!target) return { success: false as const, reason: 'The selected source element could not be found.' };
+    if (operation === 'slider-thumb' && !isStaticRangeInput(target)) {
+      return { success: false as const, reason: 'Select a native range input with a literal type and className.' };
+    }
+    const classAttr = target.getAttribute('className');
+    if (!classAttr || !Node.isJsxAttribute(classAttr)) {
+      if (operation === 'remove') return { success: true as const, oldClassName: '', newClassName: '', oldToken: '', newToken: '', filePath, line: target.getStartLineNumber() };
+      const tagEnd = target.getTagNameNode().getEnd();
+      const updatedSource = parseSource.slice(0, tagEnd) + ` className="${trimmed}"` + parseSource.slice(tagEnd);
+      if (hasParseDiagnostics(updatedSource)) return { success: false as const, reason: 'Could not add class safely.' };
+      if (!dryRun) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), bom + updatedSource);
+      return { success: true as const, oldClassName: '', newClassName: trimmed, oldToken: '', newToken: trimmed, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? bom + updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+    }
+    const initializer = classAttr.getInitializer();
+    const literal = editableClassLiteral(initializer);
+    if (!literal) return { success: false as const, reason: 'This element uses dynamic styles and cannot be edited safely.' };
+    const original = literal.getLiteralValue();
+    const rawLiteral = literal.getText();
+    if (rawLiteral.slice(1, -1) !== original) return { success: false as const, reason: 'This className contains JavaScript escapes.' };
+    if (options.operation === 'slider-thumb') {
+      if (Node.isCallExpression(literal.getParent())) return { success: false as const, reason: 'The slider thumb needs an unmerged className literal.' };
+      let replacements: Map<string, string>;
+      try { replacements = planSliderThumb(original, options.values); }
+      catch (error) { return { success: false as const, reason: error instanceof Error ? error.message : 'This slider thumb cannot be edited safely.' }; }
+      const updated = original.replace(/\S+/g, token => replacements.get(token) ?? token);
+      const start = literal.getStart();
+      const replacement = serializeClassLiteral(literal, updated);
+      if (!replacement) return { success: false as const, reason: 'The updated className cannot be represented safely.' };
+      const updatedSource = bom + parseSource.slice(0, start) + replacement + parseSource.slice(start + rawLiteral.length);
+      if (!dryRun && updated !== original) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), updatedSource);
+      return { success: true as const, oldClassName: original, newClassName: updated, filePath, line: target.getStartLineNumber(),
+        oldToken: [...replacements.keys()].join(' '), newToken: [...replacements.values()].join(' '),
+        updatedSource: dryRun ? updatedSource : undefined, originalSource: dryRun ? originalSource : undefined };
+    }
+    const tokens = original.split(/\s+/).filter(Boolean);
+    let nextTokens = tokens;
+    if (operation === 'add') {
+      if (tokens.includes(trimmed)) {
+        return { success: true as const, oldClassName: original, newClassName: original, oldToken: trimmed, newToken: trimmed, filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? bom + parseSource : undefined, originalSource: dryRun ? originalSource : undefined };
+      }
+      nextTokens = [...tokens, trimmed];
+    } else {
+      if (!tokens.includes(trimmed)) {
+        return { success: true as const, oldClassName: original, newClassName: original, oldToken: '', newToken: '', filePath, line: target.getStartLineNumber(), updatedSource: dryRun ? bom + parseSource : undefined, originalSource: dryRun ? originalSource : undefined };
+      }
+      nextTokens = tokens.filter((t) => t !== trimmed);
+    }
+    const updated = nextTokens.join(' ');
+    const start = literal.getStart();
+    const updatedSource = parseSource.slice(0, start + 1) + updated + parseSource.slice(start + rawLiteral.length - 1);
+    if (hasParseDiagnostics(updatedSource)) return { success: false as const, reason: 'Updating this class would produce invalid JSX syntax.' };
+    if (!dryRun && updated !== original) project.getFileSystem().writeFileSync(sourceFile.getFilePath(), bom + updatedSource);
+    return {
+      success: true as const,
+      oldClassName: original,
+      newClassName: updated,
+      oldToken: operation === 'remove' ? trimmed : '',
+      newToken: operation === 'add' ? trimmed : '',
+      filePath,
+      line: target.getStartLineNumber(),
+      updatedSource: dryRun ? bom + updatedSource : undefined,
+      originalSource: dryRun ? originalSource : undefined,
+    };
+  } finally {
+    ast.dispose();
+  }
+}
+
+const CONTAINER_INSERT_TAGS = new Set([
+  'section', 'div', 'main', 'header', 'footer', 'nav', 'article', 'aside', 'ul', 'ol', 'form',
+]);
+
+export function insertElement(options: {
+  filePath: string;
+  sourceText?: string;
+  line?: number;
+  column?: number;
+  elementId?: string;
+  tagName?: string;
+  presetId: string;
+  position?: 'inside-end' | 'after';
+  dryRun?: boolean;
+}) {
+  const { filePath, line, column, elementId, presetId, dryRun = false } = options;
+  const preset = INSERTABLE_ELEMENT_PRESETS.find((p) => p.id === presetId);
+  if (!preset) {
+    return { success: false as const, refusedSafely: true, reason: 'Choose a valid asset block to insert.', filePath };
+  }
+  if (options.sourceText !== undefined && !dryRun) throw new Error('Draft source is read-only until Save.');
+  const ast = openAstSourceFile(filePath, options.sourceText, dryRun);
+  try {
+    const { project, sourceFile } = ast;
+    const elements = [
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
+      ...sourceFile.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
+    ];
+    let targetElement: JsxOpeningElement | JsxSelfClosingElement | undefined;
+    if (elementId) {
+      targetElement = elements.find((el) => {
+        const idAttr = el.getAttribute('id');
+        return idAttr && Node.isJsxAttribute(idAttr) && idAttr.getInitializer() && Node.isStringLiteral(idAttr.getInitializer()!) && (idAttr.getInitializer() as StringLiteral).getLiteralValue() === elementId;
+      });
+    }
+    if (!targetElement && line !== undefined) {
+      const matchingLine = elements.filter((el) => el.getStartLineNumber() === line);
+      if (matchingLine.length === 1) {
+        if (!options.tagName || matchingLine[0].getTagNameNode().getText().toLowerCase() === options.tagName.toLowerCase()) {
+          targetElement = matchingLine[0];
+        }
+      } else if (matchingLine.length > 1 && column !== undefined && options.tagName) {
+        targetElement = matchingLine.find((el) => {
+          const pos = sourceFile.getLineAndColumnAtPos(el.getStart());
+          return pos.column === column && el.getTagNameNode().getText().toLowerCase() === options.tagName!.toLowerCase();
+        });
+      }
+    }
+    if (!targetElement) {
+      targetElement = elements.find((el) => CONTAINER_INSERT_TAGS.has(el.getTagNameNode().getText().toLowerCase())) || elements[0];
+    }
+    if (!targetElement) {
+      return { success: false as const, refusedSafely: true, reason: 'Select a container or element to insert into.', filePath };
+    }
+    const targetLine = targetElement.getStartLineNumber();
+    if (isElementInsideLoop(targetElement)) {
+      return { success: false as const, refusedSafely: true, reason: 'Cannot insert relative to a generated list item.', filePath, line: targetLine };
+    }
+    if (isComponentUsedMultipleTimes(targetElement, project)) {
+      return { success: false as const, refusedSafely: true, reason: "can't edit this safely: component used in several places", filePath, line: targetLine };
+    }
+
+    const fullTargetNode = Node.isJsxOpeningElement(targetElement) ? targetElement.getParent() : targetElement;
+    if (!fullTargetNode) {
+      return { success: false as const, refusedSafely: true, reason: 'Could not resolve JSX node for insertion.', filePath };
+    }
+    const originalSource = sourceFile.getFullText();
+    const isCRLF = originalSource.includes('\r\n');
+    const newline = isCRLF ? '\r\n' : '\n';
+
+    const targetTagLower = targetElement.getTagNameNode().getText().toLowerCase();
+    const canInsertInside =
+      options.position !== 'after' &&
+      Node.isJsxElement(fullTargetNode) &&
+      CONTAINER_INSERT_TAGS.has(targetTagLower);
+
+    const buildJsxSnippet = (indent: string): string => {
+      if (preset.selfClosing) {
+        return `<${preset.tag} className="${preset.classes}" />`;
+      }
+      const buttonType = preset.tag === 'button' ? ' type="button"' : '';
+      if (preset.children?.length) {
+        const innerLines = preset.children.map((ch) => `${indent}  <${ch.tag} className="${ch.classes}">${ch.text}</${ch.tag}>`);
+        return `<${preset.tag}${buttonType} className="${preset.classes}">${newline}${innerLines.join(newline)}${newline}${indent}</${preset.tag}>`;
+      }
+      return `<${preset.tag}${buttonType} className="${preset.classes}">${preset.text || ''}</${preset.tag}>`;
+    };
+
+    let updatedSource = '';
+    let insertStartOffset = 0;
+
+    if (canInsertInside && Node.isJsxElement(fullTargetNode)) {
+      const closing = fullTargetNode.getClosingElement();
+      const beforeClose = originalSource.slice(0, closing.getStart());
+      const lastNl = Math.max(beforeClose.lastIndexOf('\n'), beforeClose.lastIndexOf('\r'));
+      const parentIndent = lastNl !== -1 ? (beforeClose.slice(lastNl + 1).match(/^[ \t]*/)?.[0] ?? '') : '';
+      const childIndent = parentIndent + '  ';
+      const snippet = buildJsxSnippet(childIndent);
+      const needsLeadingNewline = beforeClose.slice(lastNl + 1).trim().length > 0;
+      const insertedBlock = (needsLeadingNewline ? newline : '') + childIndent + snippet + newline + parentIndent;
+      const replaceStart = needsLeadingNewline ? closing.getStart() : lastNl + 1;
+      insertStartOffset = replaceStart + (needsLeadingNewline ? newline.length : 0) + childIndent.length;
+      updatedSource = originalSource.slice(0, replaceStart) + insertedBlock + originalSource.slice(closing.getStart());
+    } else {
+      const parentContainer = fullTargetNode.getParent();
+      if (!parentContainer || (!Node.isJsxElement(parentContainer) && !Node.isJsxFragment(parentContainer))) {
+        return { success: false as const, refusedSafely: true, reason: 'This element is at the component root; select a container inside it to insert.', filePath };
+      }
+      const beforeStart = originalSource.slice(0, fullTargetNode.getStart());
+      const lastNl = Math.max(beforeStart.lastIndexOf('\n'), beforeStart.lastIndexOf('\r'));
+      const indent = lastNl !== -1 ? (beforeStart.slice(lastNl + 1).match(/^[ \t]*/)?.[0] ?? '') : '';
+      const snippet = buildJsxSnippet(indent);
+      const nodeEnd = fullTargetNode.getEnd();
+      insertStartOffset = nodeEnd + newline.length + indent.length;
+      updatedSource = originalSource.slice(0, nodeEnd) + newline + indent + snippet + originalSource.slice(nodeEnd);
+    }
+
+    if (hasParseDiagnostics(updatedSource)) {
+      return { success: false as const, refusedSafely: true, reason: 'Inserting this block would produce invalid JSX syntax.', filePath };
+    }
+
+    const checkFile = project.createSourceFile(`/__sn_ins_check_${++sharedInMemoryAstSeq}.tsx`, updatedSource);
+    let insertedLine = targetLine;
+    let insertedColumn = 1;
+    try {
+      const pos = checkFile.getLineAndColumnAtPos(insertStartOffset);
+      insertedLine = pos.line;
+      insertedColumn = pos.column;
+    } finally {
+      try { project.removeSourceFile(checkFile); } catch {}
+    }
+
+    if (!dryRun) {
+      const fsFile = sourceFile;
+      fsFile.replaceWithText(updatedSource);
+      fsFile.saveSync();
+    }
+
+    return {
+      success: true as const,
+      refusedSafely: false,
+      filePath,
+      line: targetLine,
+      insertedLine,
+      insertedColumn,
+      insertedTag: preset.tag,
+      presetName: preset.name,
+      updatedSource: dryRun ? updatedSource : undefined,
+      originalSource: dryRun ? originalSource : undefined,
+    };
+  } finally {
+    ast.dispose();
+  }
 }
 
 export function inspectElement(options: InspectOptions): InspectResult { return perfSync('inspect', () => inspectElementUnmeasured(options)); }

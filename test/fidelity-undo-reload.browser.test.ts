@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page, type Response } from 'playwright';
 import { startFidelityServer } from './helpers/fidelity-server';
@@ -18,7 +18,10 @@ async function ready(page: Page, timeout = 45_000) {
 const production = process.argv.includes('--production');
 const smoke = production || process.argv.includes('--smoke');
 const commands = smoke ? ['select', 'edit', 'save', 'reload', 'undo'] as const : prefix;
-const workspace = await startFidelityServer(production);
+const workspace = await startFidelityServer(production, root => {
+  writeFileSync(join(root, 'fixtures/1-plain-static.tsx'),
+    'export default function Page() { return <main className="p-8"><h1 id="target" className="text-2xl font-bold">A heading</h1></main>; }\n');
+});
 let browser: Browser | undefined;
 try {
   browser = await chromium.launch();
@@ -28,6 +31,14 @@ try {
     for (let trial = 1; trial <= 3; trial++) {
       const context: BrowserContext = await browser.newContext({ viewport: { width: 1600, height: 1000 }, serviceWorkers: 'block' });
       await context.route('**/*', route => new URL(route.request().url()).origin === workspace.url ? route.continue() : route.abort());
+      let missedInitialBridge = false;
+      if (view === 'full' && trial === 1) {
+        await context.route('**/studio/preview/fixture-1?**', route => {
+          if (missedInitialBridge) return route.fallback();
+          missedInitialBridge = true;
+          return route.fulfill({ contentType: 'text/html', body: '<main>Preview loaded without its client script</main>' });
+        });
+      }
       try {
         await context.addInitScript(() => window.addEventListener('message', event => { if (event.data?.type === 'edit-result' && event.data.success === false) console.warn('Bridge refused:', event.data.reason); }));
         const page: Page = await context.newPage();
@@ -41,12 +52,17 @@ try {
         const frame = page.frameLocator('iframe[title="Actual project"]');
         const heading = frame.locator('#target');
         const fontSize = page.getByRole('toolbar', { name: 'Selection formatting' }).getByRole('combobox', { name: 'Font size' });
+        const selectHeading = async () => { if (!await fontSize.isVisible()) await heading.click(); };
         const load = async () => {
           await page.reload({ waitUntil: 'domcontentloaded' });
           await ready(page);
         };
         await page.goto(`${workspace.url}/editor?view=${view}`, { waitUntil: 'domcontentloaded' });
         await ready(page);
+        if (view === 'full' && trial === 1) {
+          assert.equal(missedInitialBridge, true);
+          assert.ok((await page.getByTitle('Actual project', { exact: true }).getAttribute('src'))?.includes('__slightnudge_refresh='));
+        }
         if (!production) {
           // Keep the final 10-second assertion about reload recovery, not
           // compilation of a route this disposable server has never seen.
@@ -59,10 +75,10 @@ try {
           const before = readFileSync(fixture);
           try {
             switch (command) {
-              case 'select': await heading.click(); break;
-              case 'hover': await heading.hover(); break;
+              case 'select': await selectHeading(); break;
+              case 'hover': await heading.hover({ position: { x: 2, y: 2 } }); break;
               case 'edit': {
-                await heading.click();
+                await selectHeading();
                 const response: Promise<Response> = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/preview') && result.request().method() === 'POST' && result.request().postDataJSON()?.property === 'fontSize', { timeout: 90_000 });
                 await fontSize.selectOption('text-4xl');
                 const proposed: Response = await response;
@@ -74,12 +90,13 @@ try {
               }
               case 'save': {
                 await button('Save changes').click();
-                await page.getByLabel('Draft status', { exact: true }).filter({ hasText: /^Saved$/ }).waitFor();
+                await page.getByLabel('Editor notice').filter({ hasText: /^Changes saved$/ }).waitFor({ timeout: 90000 });
                 saved = true;
                 break;
               }
               case 'undo':
-                await button('Undo').click();
+                if (saved) await page.keyboard.press('Control+z');
+                else await button('Undo').click();
                 await frame.locator('#target.text-2xl').waitFor();
                 saved = false;
                 break;

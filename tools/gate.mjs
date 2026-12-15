@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import {spawn, execFileSync} from 'node:child_process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createRequire,syncBuiltinESMExports} from 'node:module';
@@ -89,6 +90,16 @@ async function main() {
   Object.assign(env,{GATE_EDITOR_URL:`http://127.0.0.1:${editorPort}`,GATE_CONTROL_PORT:String(controlPort),GATE_OVERFIT_PORT:String(overfitPort)});
   const selectionFile = (surface,suite) => path.join(workspace,'docs','editor-load-and-toolbar','selection',`round-1-${surface}-${suite}.json`);
   const browser = (name,flag,historical,mode='REAL') => ({name,args:['--import','tsx','test/review-consent.browser.v3.ts',flag],historical,mode,harness:'HARNESS-V3'});
+  const keymailProject = path.resolve(project, process.env.SLIGHTNUDGE_KEYMAIL_PROJECT || '.slightnudge/repositories/abhishekreal7-keymail');
+  const keymailBrowser = (name, file) => ({
+    name,
+    args: ['--import', 'tsx', '--test', file],
+    mode: 'REAL',
+    harness: 'PLAYWRIGHT',
+    standalone: true,
+    budgetMs: 420000,
+    extra: { SLIGHTNUDGE_KEYMAIL_PROJECT: keymailProject, TEMP: os.tmpdir(), TMP: os.tmpdir() },
+  });
   const plan = [
     ...['full','fit'].flatMap(surface => ['regression','overfit'].map(suite => ({name:`selection-${surface}-${suite}`,surface,suite,mode:'REAL',harness:'HARNESS-V3',args:['--import','tsx',`test/m0-${suite}.reliability.v3.test.ts`],historical:'docs/editor-load-and-toolbar/selection/round-1-raw.log'}))),
     ...['local','imported'].flatMap(kind=>[false,true].map(window=>({name:`shared-${kind}-${window?'window':'studio'}`,mode:'REAL',harness:'HARNESS-V3',extra:{GATE_SHARED_KIND:kind,GATE_SHARED_VIEW:String(window)},args:['--import','tsx','test/shared-instance-security.v2.browser.v3.ts','--shared-instances'],historical:'docs/security-hardening/shared-workflows.log'}))),
@@ -108,9 +119,16 @@ async function main() {
     browser('text-editing','--inline-text','docs/component-text-final.log'),
     browser('history','--imported-canvas','docs/change-history-release.log'),
     browser('recovery','--reload-recovery','docs/recovery-release-gates.log','REAL + MOCKED failure injection'),
+    keymailBrowser('keymail-editor', 'test/keymail-editor-smoke.browser.test.ts'),
+    keymailBrowser('keymail-list-data', 'test/keymail-list-data.browser.test.ts'),
   ];
-  for (const item of plan) item.historicalEvidenceExists = fs.existsSync(path.join(project,item.historical));
-  const selected = failedNames?plan.filter(item=>failedNames.includes(item.name)):requested ? plan.filter(item=>item.name===requested||requested==='selection'&&item.surface||requested==='shared'&&item.name.startsWith('shared-')) : plan;
+  for (const item of plan) item.historicalEvidenceExists = Boolean(item.historical && fs.existsSync(path.join(project,item.historical)));
+  const selected = failedNames ? plan.filter(item => failedNames.includes(item.name)) : requested ? plan.filter(item =>
+    item.name === requested ||
+    requested === 'selection' && item.surface ||
+    requested === 'shared' && item.name.startsWith('shared-') ||
+    requested === 'keymail' && item.name.startsWith('keymail-')
+  ) : plan;
   if (!selected.length) throw Error('Unknown workflow '+requested);
   json('plan.json',{head,productRef:ref,testRef:head,workspace,requested:selected.map(item=>item.name),plan});
   fs.writeFileSync(path.join(evidence,'git-status-before.txt'),git(['status','--short'])+'\n');
@@ -250,7 +268,7 @@ async function main() {
         sharedDeadline=performance.now()+480000;
       }
       if((item.name.startsWith('shared-')||['icon-replacement','history'].includes(item.name))&&sharedSetupError){rows.push({workflow:item.name,harness:'HARNESS-V3',api:'REAL',result:'HARNESS-ERROR',seconds:0,error:sharedSetupError});continue;}
-      const budget=item.name.startsWith('shared-')?Math.max(1,Math.min(120000,sharedDeadline-performance.now())):300000;
+      const budget=item.name.startsWith('shared-')?Math.max(1,Math.min(120000,sharedDeadline-performance.now())):item.budgetMs??300000;
       const args=item.name.startsWith('shared-')?['--import','tsx','test/program-gate-shared-runner.v3.ts']:item.name==='icon-replacement'?['--import','tsx','test/gate-icon-runner.v3.ts']:item.name==='history'?['--import','tsx','test/gate-history-runner.v3.ts']:item.args;
       const result=await command(item.name,args,item.surface?{SELECTION_ROUND:'1',SELECTION_SURFACE:item.surface,RELIABILITY_GEOMETRY:item.surface==='fit'?'1':'0'}:item.name.startsWith('shared-')||['icon-replacement','history'].includes(item.name)?{...sharedEnv,GATE_PREPARED_PROJECT:'1',...item.extra}:item.extra||{},budget);
       warmConsumers.delete(item.name);
@@ -264,7 +282,7 @@ async function main() {
         passed=passed&&data?.cases.length===30&&(item.surface!=='fit'||data.geometry?.length===30&&data.geometry.every(row=>row.offset))&&!data.events.some(event=>event.kind==='pageerror')&&!selections.some(row=>['WRONG TARGET','MISSING-TARGET'].includes(row.verdict)||row.assertions.pointerSource.status==='FAIL'||row.assertions.expectedSource.status==='FAIL'||row.expectedResultMatch===false);
         if((data?.cases.length===0&&data?.events.some(event=>event.kind==='pageerror'))||data?.cases.some(row=>row.verdict==='WRONG TARGET'))fatal=true;
       }
-      if(!item.surface&&!/PASS: \d+ review-consent browser cases/.test(result.output))passed=false;
+      if(!item.surface&&!item.standalone&&!/PASS: \d+ review-consent browser cases/.test(result.output))passed=false;
       const api=/mocked API|MOCKED/.test(result.output)||item.mode.includes('MOCKED')?'MOCKED':'REAL';
       const invalid=checkServerManifests(item.surface||item.name.startsWith('shared-')||['icon-replacement','history'].includes(item.name)?[...servers].map(child=>child.gatePort):[]);
       const workflowServerLogs=path.join(evidence,item.name+'-servers');

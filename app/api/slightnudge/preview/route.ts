@@ -1,26 +1,30 @@
-import { resizeRangeScopes } from '@/lib/editor/geometry/resize-plan';
+import { resizeRangeScopes, sizePrefixes } from '@/lib/editor/geometry/resize-plan';
 import { withPerfRequest } from '@/lib/slightnudge/perf-stages';
 import { inspectActionSource, updateActionSource } from '@/lib/slightnudge/link-source';
-import { inspectComponentProps, updateComponentProp } from '@/lib/slightnudge/component-props';
+import { inspectComponentProps, inspectVariantProps, updateComponentProp, updateVariantProp } from '@/lib/slightnudge/component-props';
 import { inspectCrossFileComponent, updateCrossFileComponent, crossFilePropValue } from '@/lib/slightnudge/component-ownership';
 import { inspectInstanceComponent, instanceDraftValues, updateInstanceComponent } from '@/lib/slightnudge/instance-ownership';
-import { readDraftSource } from '@/lib/slightnudge/edit-history';
-import { inspectIconSource, updateIconSource, replaceLucideSource } from '@/lib/slightnudge/icon-source';
+import { verifySingleUseDefinition } from '@/lib/slightnudge/component-ownership';
+import { inspectIconSource, updateIconSource, replaceLucideSource, updateMaterialSymbolSource } from '@/lib/slightnudge/icon-source';
 import { openIconLibrary, replacementIcons } from '@/lib/slightnudge/icon-library';
 import { updateAdvancedImage } from '@/lib/slightnudge/image-source-advanced';
 import { readFileSync } from 'node:fs';
 import { NextResponse } from 'next/server';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { nudgeElement, reorderElement, duplicateElement, deleteElement, wrapElement, updateStaticImageSource, updateStaticJsxText, updateStaticTailwindClass, type EditableStyleProperty } from '@/lib/slightnudge/ast-nudger';
-import { createPendingSourceEdit, discardPendingSourceEdit } from '@/lib/slightnudge/edit-history';
-import { resolveRepositoryRoot, resolveRepositorySourcePath, resolveWorkspaceSourcePath } from '@/lib/slightnudge/repository-store';
+import { nudgeElement, reorderElement, duplicateElement, deleteElement, wrapElement, insertElement, INSERTABLE_ELEMENT_PRESETS, updateStaticImageSource, updateStaticJsxText, updateStaticJsxTextSpan, updateStaticTailwindClass, updateStaticClassToken, updateStaticInlineStyle, inspectElement, type EditableStyleProperty } from '@/lib/slightnudge/ast-nudger';
+import { resolveCandidateStylesheets, updateStylesheetDeclaration } from '@/lib/slightnudge/css-stylesheet-edit';
+import { INLINE_LAYOUT_PROPERTIES, INLINE_SPAN_STYLE_PROPERTIES } from '@/lib/slightnudge/source-canvas-contract';
+import { createPendingSourceEdit, discardPendingSourceEdit, PendingSourceEditMissingError, readDraftSource } from '@/lib/slightnudge/edit-history';
+import { resolveCloneRoot, resolveRepositoryRoot, resolveRepositorySourcePath, resolveWorkspaceSourcePath } from '@/lib/slightnudge/repository-store';
 import { corsHeaders, handleCorsPreflight } from '@/lib/slightnudge/cors';
 import { validateMutatingRequest } from '@/lib/slightnudge/auth';
 import { validTranslation } from '@/lib/slightnudge/translation';
 import { moveIntoContainer } from '@/lib/slightnudge/container-move';
-import { prepareDraftTarget } from '@/lib/slightnudge/source-draft';
-import { findProjectRoot, verifyTailwindClass, getProjectResponsiveScopes } from '@/lib/slightnudge/tailwind-verifier';
+import { assertSourceRevision, prepareDraftTarget } from '@/lib/slightnudge/source-draft';
+import { findInstalledPackage, findProjectRoot, verifyTailwindClass, getProjectResponsiveScopes, withTailwindVerification } from '@/lib/slightnudge/tailwind-verifier';
+import { updateListData } from '@/lib/slightnudge/list-data';
+import { inspectTemplateComponentProps, isTemplateSourceFile, updateTemplateComponentProp } from '@/lib/slightnudge/template-source';
 
 const allowedProperties = new Set<EditableStyleProperty>([
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'columnGap', 'rowGap', 'gridTemplateRows', 'gridRow', 'gridColumn', 'aspectRatio',
@@ -29,12 +33,38 @@ const allowedProperties = new Set<EditableStyleProperty>([
   'textColor', 'alignment', 'backgroundColor', 'padding', 'display', 'width', 'maxWidth',
   'gap', 'borderRadius', 'roundedTl', 'roundedTr', 'roundedBr', 'roundedBl', 'justifyContent', 'alignItems', 'flexDirection',
   'borderWidth', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'borderColor', 'ringWidth', 'ringColor',
-  'opacity', 'blur', 'backdropBlur', 'position', 'zIndex', 'top', 'right', 'bottom', 'left', 'inset', 'cursor', 'whitespace', 'lineClamp', 'scale', 'rotate',
+  'opacity', 'blur', 'backdropBlur', 'position', 'zIndex', 'top', 'right', 'bottom', 'left', 'inset', 'cursor', 'whitespace', 'overflowWrap', 'lineClamp', 'scale', 'rotate',
   'fontStyle', 'textDecoration',
   'gridTemplateColumns', 'flexWrap', 'objectFit', 'objectPosition',
   'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction'
 ]);
 const allowedDirections = new Set(['right', 'left', 'up', 'down']);
+
+type LayoutProperty = keyof typeof INLINE_LAYOUT_PROPERTIES;
+
+function inlineResizeChanges(body: { resizeAxis: 'width' | 'height'; property: unknown; value: unknown; changes?: unknown; resizePair?: unknown }) {
+  const widthProperties = ['width', 'maxWidth', 'flexBasis'];
+  const heightProperties = ['height', 'minHeight'];
+  const edits: Array<{ property: LayoutProperty; value: string }> = [];
+  const source = [...(Array.isArray(body.changes) ? body.changes : [{ property: body.property, value: body.value }]), ...(body.resizePair ? [body.resizePair] : [])];
+  if (source.length > 4 || !source.some(change => change?.property === body.property && change?.value === body.value) ||
+    !(body.resizeAxis === 'width' ? widthProperties : heightProperties).includes(String(body.property))) return;
+  const seen = new Set<string>();
+  for (const change of source) {
+    const { property, value } = change ?? {};
+    if (typeof property !== 'string' || typeof value !== 'string' || seen.has(property)) return;
+    seen.add(property);
+    if (property === 'marginInline' && value === 'mx-auto' && widthProperties.includes(String(body.property))) edits.push({ property, value: 'auto' });
+    else if (property === 'alignSelf' && value === 'self-start' && source.some(edit => heightProperties.includes(edit?.property))) edits.push({ property, value: 'flex-start' });
+    else if (widthProperties.includes(property) || heightProperties.includes(property)) {
+      const prefix = sizePrefixes[property as keyof typeof sizePrefixes];
+      const size = new RegExp(`^${prefix}-\\[([0-9]{1,4})px\\]$`).exec(value)?.[1];
+      if (!size || Number(size) > (widthProperties.includes(property) ? 2048 : 4096) || (Number(size) === 0 && property !== 'minHeight')) return;
+      edits.push({ property: property as LayoutProperty, value: `${Number(size)}px` });
+    } else return;
+  }
+  return edits;
+}
 
 export async function OPTIONS(request: Request) {
   return handleCorsPreflight(request) || new NextResponse(null, { status: 204 });
@@ -61,22 +91,96 @@ async function measuredPost(request: Request) {
       elementId: typeof body.elementId === 'string' ? body.elementId : undefined,
       tagName: typeof body.tagName === 'string' ? body.tagName : undefined,
       className: typeof body.className === 'string' ? body.className : undefined,
+      sourceRevision: typeof body.sourceRevision === 'string' ? body.sourceRevision : undefined,
       dryRun: true,
     };
     const drafting = body.draft === true;
-    if (body.instance && body.kind !== 'component') throw Error('Use This instance props for this component. Shared definition styles affect every use.');
-    if (drafting && (!['component', 'style', 'text', 'image', 'action', 'icon', 'move', 'nudge', 'reorder', 'reparent'].includes(body.kind) || repositoryId && !['component', 'style', 'text', 'image', 'action', 'icon', 'move', 'reorder', 'reparent'].includes(body.kind))) return NextResponse.json({ error: 'This operation is not available in continuous drafts yet.' }, { status: 422 });
-    const scope = { repositoryId, root: repositoryId ? await resolveRepositoryRoot(repositoryId) : process.cwd(), component: body.kind === 'component', image: body.kind === 'image', action: body.kind === 'action', icon: body.kind === 'icon', structural: ['reorder', 'reparent'].includes(body.kind), text: body.kind === 'text' };
+    const textSegments = body.kind === 'text' ? body.textSegments : undefined;
+    if (textSegments !== undefined && (!drafting || !textSegments ||
+      !Array.isArray(textSegments.before) || !Array.isArray(textSegments.after) ||
+      !textSegments.before.every((text: unknown) => typeof text === 'string') ||
+      !textSegments.after.every((text: unknown) => typeof text === 'string'))) {
+      return NextResponse.json({ error: 'Enter the text for each part of the selection.' }, { status: 422 });
+    }
+    const listData = body.kind === 'list-data';
+    const directDefinition = drafting && repositoryId && sourcePath && body.directDefinition === true && typeof body.instance === 'string'
+      && Number.isSafeInteger(target.line) && Number.isSafeInteger(target.column) && body.kind !== 'component';
+    if (listData && (!directDefinition || !Number.isSafeInteger(body.itemIndex) || body.itemIndex < 0 || ![0, 1].includes(body.itemVariant)
+      || typeof body.value !== 'string' || typeof body.expectedText !== 'string' || typeof target.tagName !== 'string')) {
+      return NextResponse.json({ error: 'Select an exact, editable item value in the current preview.' }, { status: 422 });
+    }
+    if (body.instance && body.kind !== 'component' && !directDefinition) throw Error('Use This instance props for this component. Shared definition styles affect every use.');
+    if (drafting && !['component', 'variant-prop', 'style', 'inline-style', 'stylesheet-style', 'class-token', 'text', 'text-span', 'list-data', 'image', 'action', 'icon', 'move', 'nudge', 'reorder', 'reparent'].includes(body.kind)) return NextResponse.json({ error: 'This operation is not available in continuous drafts yet.' }, { status: 422 });
+    const root = repositoryId ? await resolveRepositoryRoot(repositoryId) : process.cwd();
+    const moving = body.kind === 'move';
+    const resizing = body.kind === 'style' && (body.resizeAxis === 'width' || body.resizeAxis === 'height');
+    const inlineLayout = drafting && repositoryId && (moving || resizing) &&
+      !findInstalledPackage('tailwindcss', root, await resolveCloneRoot(repositoryId));
+    const scope = { repositoryId, root, component: body.kind === 'component' || body.kind === 'variant-prop', image: body.kind === 'image', action: body.kind === 'action', icon: body.kind === 'icon', structural: ['reorder', 'reparent'].includes(body.kind), text: body.kind === 'text', textSpan: body.kind === 'text-span' || textSegments !== undefined, inlineStyle: body.kind === 'inline-style' || Boolean(inlineLayout), listData };
     const parentId = typeof body.parentPreviewId === 'string' ? body.parentPreviewId : undefined;
-    const draft = drafting ? prepareDraftTarget(target, parentId, scope) : undefined;
+    let directGuard: ReturnType<typeof verifySingleUseDefinition> | undefined;
+    if (directDefinition) {
+      target.elementId = undefined;
+      try {
+        directGuard = verifySingleUseDefinition({
+          root: scope.root, filePath: sourcePath!, line: target.line!, column: target.column!,
+          trace: body.instance, revision: target.sourceRevision, listData
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'The component owner could not be verified.';
+        const stale = /source changed|component caller has changed/i.test(message);
+        return NextResponse.json({ error: message, code: stale ? 'SOURCE_CHANGED' : 'COMPONENT_OWNERSHIP_UNVERIFIED' },
+          { status: stale ? 409 : 422, headers: corsHeaders(request) });
+      }
+    }
+    const draft = drafting && body.kind !== 'stylesheet-style' ? prepareDraftTarget(target, parentId, { ...scope, directGuard }) : undefined;
     if (draft) target = draft.target;
+    if ((!drafting || body.kind === 'stylesheet-style') && target.sourceRevision !== undefined) {
+      target.sourceText = readFileSync(filePath, 'utf8');
+      assertSourceRevision(target.sourceText, target.sourceRevision);
+    }
     const createPreview = draft ? draft.create : createPendingSourceEdit;
+
+    if (inlineLayout) {
+      if (body.breakpoint || moving && !validTranslation({ x: body.x, y: body.y })) {
+        return NextResponse.json({ error: 'Choose a supported position or size in All sizes.' }, { status: 400 });
+      }
+      const edits = moving
+        ? [{ property: 'translate' as const, value: body.x || body.y ? `${body.x}px ${body.y}px` : '' }]
+        : inlineResizeChanges(body);
+      if (!edits?.length) return NextResponse.json({ error: 'Choose a verified resize value.' }, { status: 400 });
+      const before = target.sourceText ?? readFileSync(filePath, 'utf8');
+      let after = before;
+      const layoutDeclarations: Record<string, string> = {};
+      for (const edit of edits) {
+        const result = updateStaticInlineStyle({ ...target, sourceText: after, ...edit });
+        if (!result.success || result.updatedSource === undefined) {
+          return NextResponse.json({ error: result.reason || 'This layout change cannot be written safely.' }, { status: 422 });
+        }
+        after = result.updatedSource;
+        layoutDeclarations[INLINE_LAYOUT_PROPERTIES[edit.property]] = result.newValue;
+      }
+      const summary = moving ? `Move to X ${body.x}px, Y ${body.y}px` : `Resize ${target.tagName || 'element'}`;
+      const preview = await createPreview({ filePath, before, after, summary, oldValue: '', newValue: edits[0].value,
+        line: target.line!, column: target.column, elementId: target.elementId, tagName: target.tagName,
+        previewType: 'reorder', repositoryId, sourcePath });
+      return NextResponse.json({ ...preview, layoutDeclarations, success: true });
+    }
+
+    if (listData && draft) {
+      const result = updateListData({
+        filePath, source: target.sourceText!, line: target.line!, column: target.column!, tagName: target.tagName,
+        itemIndex: body.itemIndex, itemVariant: body.itemVariant, value: body.value, expectedText: body.expectedText
+      });
+      const preview = await draft.create({ ...result, filePath, summary: 'Edit list item data', previewType: 'textContent', repositoryId, sourcePath });
+      return NextResponse.json({ ...preview, success: true });
+    }
 
     if (body.kind === 'reparent') {
       if (!draft) return NextResponse.json({ error: 'Open the editing window to move elements between containers.' }, { status: 422 });
       const destination = body.destination;
       if (!destination || destination.path !== (sourcePath || body.filePath) || !Number.isInteger(destination.line) || !Number.isInteger(destination.column) || destination.line < 1 || destination.column < 1) return NextResponse.json({ error: 'Choose a destination in the same source file.' }, { status: 422 });
-      const destinationPlan = prepareDraftTarget({ filePath, line: destination.line, column: destination.column, tagName: destination.tagName, elementId: destination.elementId }, parentId, scope);
+      const destinationPlan = prepareDraftTarget({ filePath, line: destination.line, column: destination.column, tagName: destination.tagName, elementId: destination.elementId, sourceRevision: destination.revision }, parentId, scope);
       const result = moveIntoContainer({ ...draft.target, sourceText: draft.target.sourceText!, destination: destinationPlan.target, targetIndex: body.targetIndex });
       const preview = await draft.create({ filePath, before: result.before, after: result.after, summary: 'Move into container', oldValue: '', newValue: '', previewType: 'reorder', repositoryId, sourcePath }, false, result.sourceOrder);
       return NextResponse.json({ ...preview, success: true });
@@ -193,6 +297,59 @@ async function measuredPost(request: Request) {
       return NextResponse.json(preview.changed ? { ...preview, success: true } : { success: true, changed: false, message: 'Element wrapped in container.' });
     }
 
+    if (body.kind === 'insert') {
+      const presetId = typeof body.presetId === 'string' ? body.presetId : '';
+      const preset = INSERTABLE_ELEMENT_PRESETS.find((item) => item.id === presetId);
+      if (!preset) {
+        return NextResponse.json({ error: 'Choose a valid block from Assets to insert.' }, { status: 400 });
+      }
+      const tokensToVerify = [
+        ...preset.classes.split(/\s+/),
+        ...(preset.children || []).flatMap((ch) => ch.classes.split(/\s+/)),
+      ].filter(Boolean);
+      const projectRoot = findProjectRoot(filePath);
+      for (const tok of new Set(tokensToVerify)) {
+        const compiled = await verifyTailwindClass(tok, projectRoot);
+        if (!compiled.verified) {
+          return NextResponse.json({ error: compiled.error || `Cannot render class '${tok}' in this project.` }, { status: 422 });
+        }
+      }
+      const result = insertElement({
+        ...target,
+        tagName: target.tagName,
+        presetId,
+        position: body.position === 'after' ? 'after' : 'inside-end',
+      });
+      if (!result.success || !result.updatedSource || !result.originalSource) {
+        return NextResponse.json({ error: result.reason || 'This block cannot be inserted here safely.' }, { status: 422 });
+      }
+      const insertPreview = {
+        filePath,
+        before: result.originalSource,
+        after: result.updatedSource,
+        summary: `insert ${preset.name.toLowerCase()} <${preset.tag}>`,
+        oldValue: '',
+        newValue: `<${preset.tag}>`,
+        line: result.insertedLine,
+        previewType: 'reorder' as const,
+        repositoryId,
+        sourcePath,
+      };
+      const preview = draft ? await draft.create(insertPreview, false) : createPendingSourceEdit(insertPreview);
+      return NextResponse.json(
+        preview.changed
+          ? {
+            ...preview,
+            insertedLine: result.insertedLine,
+            insertedColumn: result.insertedColumn,
+            insertedTag: result.insertedTag,
+            presetName: result.presetName,
+            success: true,
+          }
+          : { success: true, changed: false, message: 'Nothing changed.' }
+      );
+    }
+
     if (body.kind === 'nudge' || body.kind === 'move') {
       const moving = body.kind === 'move';
       if (moving && (!validTranslation({ x: body.x, y: body.y }) || Boolean(body.breakpoint))) return NextResponse.json({ error: 'Choose a supported position and the Default scope.' }, { status: 400 });
@@ -289,21 +446,63 @@ async function measuredPost(request: Request) {
       return NextResponse.json({ ...await createPreview({ filePath, ...result, summary: `Change ${body.property} prop`, previewType: 'reorder', repositoryId, sourcePath }), success: true });
     }
 
+    if (body.kind === 'variant-prop') {
+      if (!draft) return NextResponse.json({ error: 'Open the shared editor to edit component variants.' }, { status: 422 });
+      const sourceText = target.sourceText || readFileSync(filePath, 'utf8');
+      if (isTemplateSourceFile(filePath)) {
+        if (body.operation === 'inspect') {
+          return NextResponse.json({ success: true, ...inspectTemplateComponentProps({ sourceText, filePath, line: target.line!, column: target.column! }) });
+        }
+        if (typeof body.property !== 'string' || typeof body.value !== 'string') {
+          return NextResponse.json({ error: 'Choose a variant property and value.' }, { status: 400 });
+        }
+        const tplResult = updateTemplateComponentProp({ filePath, sourceText, line: target.line!, column: target.column!, property: body.property, value: body.value });
+        if (!tplResult.success || !tplResult.updatedSource || !tplResult.originalSource) {
+          return NextResponse.json({ error: tplResult.reason || 'This template prop cannot be updated safely.' }, { status: 422 });
+        }
+        const preview = await createPreview({
+          filePath,
+          before: tplResult.originalSource,
+          after: tplResult.updatedSource,
+          oldValue: tplResult.oldValue,
+          newValue: tplResult.newValue,
+          line: tplResult.line,
+          summary: `Set ${body.property}="${body.value}"`,
+          previewType: 'reorder',
+          repositoryId,
+          sourcePath,
+        });
+        return NextResponse.json(preview.changed ? { ...preview, success: true } : { success: true, changed: false, message: 'That prop value is already applied.' });
+      }
+      const source = { sourceText, line: target.line!, column: target.column! };
+      if (body.operation === 'inspect') {
+        return NextResponse.json({ success: true, ...inspectVariantProps(source) });
+      }
+      if (typeof body.property !== 'string' || typeof body.value !== 'string') {
+        return NextResponse.json({ error: 'Choose a variant property and value.' }, { status: 400 });
+      }
+      const result = updateVariantProp({ ...source, property: body.property, value: body.value });
+      return NextResponse.json({ ...await createPreview({ filePath, ...result, summary: `Set ${body.property}="${body.value}"`, previewType: 'reorder', repositoryId, sourcePath }), success: true });
+    }
+
     if (body.kind === 'icon') {
       if (!draft) return NextResponse.json({ error: 'Open the shared editor to edit icons.' }, { status: 422 });
       const source = { sourceText: target.sourceText || readFileSync(filePath, 'utf8'), line: target.line!, column: target.column! };
       if (body.operation === 'inspect') {
         const icon = inspectIconSource(source);
         let choices: ReturnType<ReturnType<typeof openIconLibrary>['choices']> = [];
-        if (icon.replacement.editable) try { const library = openIconLibrary(scope.root); library.shape(icon.replacement.name); choices = library.choices(); } catch { icon.replacement.editable = false; icon.replacement.reason = 'This project’s Lucide version has no supported static shape catalogue.'; }
+        if (icon.provider === 'lucide' && icon.replacement.editable) try { const library = openIconLibrary(scope.root); library.shape(icon.replacement.name); choices = library.choices(); } catch { icon.replacement.editable = false; icon.replacement.reason = 'This project’s Lucide version has no supported static shape catalogue.'; }
         return NextResponse.json({ success: true, icon: { ...icon, choices } });
       }
       if (!['size', 'strokeWidth', 'color', 'icon'].includes(body.property) || typeof body.value !== 'string' || body.breakpoint !== undefined && body.breakpoint !== '') return NextResponse.json({ error: 'Edit icon properties in All sizes and Default state.' }, { status: 422 });
-      if (body.property === 'icon') {
+      const iconInfo = inspectIconSource(source);
+      if (body.property === 'icon' && iconInfo.provider === 'lucide') {
         if (!(replacementIcons as readonly string[]).includes(body.value)) throw new Error('Choose an icon from this project’s supported catalogue.');
-        const library = openIconLibrary(scope.root); library.shape(body.value); library.shape(inspectIconSource(source).replacement.name);
+        const library = openIconLibrary(scope.root); library.shape(body.value); library.shape(iconInfo.replacement.name);
       }
-      const result = body.property === 'icon' ? replaceLucideSource({ ...source, name: body.value }) : updateIconSource({ ...source, property: body.property, value: body.value });
+      const result = body.property === 'icon'
+        ? (iconInfo.provider === 'material-symbols' ? updateMaterialSymbolSource({ ...source, name: body.value }) : replaceLucideSource({ ...source, name: body.value }))
+        : updateIconSource({ ...source, property: body.property, value: body.value });
       return NextResponse.json({ ...await createPreview({ filePath, ...result, summary: `Change icon ${body.property}`, previewType: 'reorder', repositoryId, sourcePath }), success: true });
     }
 
@@ -331,23 +530,176 @@ async function measuredPost(request: Request) {
       return NextResponse.json({ ...preview, success: true });
     }
 
+    if (body.kind === 'stylesheet-style') {
+      if (typeof body.property !== 'string' || typeof body.value !== 'string') {
+        return NextResponse.json({ error: 'Choose a valid CSS property and value.' }, { status: 400 });
+      }
+      const sourceText = target.sourceText ?? readFileSync(filePath, 'utf8');
+      const inspected = inspectElement({ ...target, sourceText });
+      const candidates = typeof body.stylesheetPath === 'string' && body.stylesheetPath.trim()
+        ? [path.resolve(scope.root, body.stylesheetPath.trim()), path.resolve(path.dirname(filePath), body.stylesheetPath.trim())]
+        : inspected.cssModuleFile
+          ? [path.resolve(path.dirname(filePath), inspected.cssModuleFile), path.resolve(scope.root, inspected.cssModuleFile)]
+          : resolveCandidateStylesheets(scope.root, filePath, sourceText);
+      const uniqueCandidates = [...new Set(candidates)];
+      if (!uniqueCandidates.length) {
+        return NextResponse.json({ error: 'No local CSS or CSS Module stylesheet was found for this component.' }, { status: 422 });
+      }
+      const selector = typeof body.selector === 'string' && body.selector.trim()
+        ? body.selector.trim()
+        : inspected.cssModuleClass
+          ? `.${inspected.cssModuleClass.replace(/^[^.]+\./, '')}`
+          : inspected.className?.trim().split(/\s+/).length === 1
+            ? `.${inspected.className.trim()}`
+            : target.elementId
+              ? `#${target.elementId}`
+              : '';
+      if (!selector) {
+        return NextResponse.json({ error: 'This element needs a single CSS class or ID selector for direct stylesheet editing.' }, { status: 422 });
+      }
+      let lastError = 'No matching stylesheet rule could be updated safely.';
+      for (const stylesheetPath of uniqueCandidates) {
+        let parentCss: { before: string; after: string } | undefined;
+        if (drafting && parentId) {
+          try {
+            parentCss = readDraftSource(parentId, stylesheetPath, repositoryId);
+          } catch (error) {
+            if (error instanceof PendingSourceEditMissingError) throw error;
+            /* Fresh stylesheet or parent belongs to another file. */
+          }
+        }
+        const res = updateStylesheetDeclaration({
+          projectRoot: scope.root,
+          stylesheetPath,
+          selector,
+          property: body.property,
+          value: body.value,
+          sourceText: parentCss?.after,
+        });
+        if (!res.success) {
+          lastError = res.reason;
+          continue;
+        }
+        if (res.changed === false && !parentCss) {
+          return NextResponse.json({ success: true, changed: false, message: 'That CSS declaration is already applied.' });
+        }
+        const targetLocatorPath = sourcePath || res.relativePath;
+        const safeCssVal = res.newValue.replace(/[{}]/g, '');
+        const elementPreviewCss = target.line && target.column && targetLocatorPath && safeCssVal
+          ? `[data-source-file="${targetLocatorPath.replace(/"/g, '\\"')}"][data-source-line="${target.line}"][data-source-column="${target.column}"] { ${res.cssProperty}: ${safeCssVal}; }`
+          : res.previewCss;
+        if (drafting && parentCss && parentCss.before === res.after) {
+          return NextResponse.json({
+            success: true,
+            draftClean: true,
+            changed: true,
+            filePath: res.filePath,
+            ownerPath: res.relativePath,
+            targetSourcePath: res.relativePath,
+            selector: res.selector,
+            cssProperty: res.cssProperty,
+            cssValue: res.newValue,
+            previewCss: elementPreviewCss,
+            renderPatches: [],
+          });
+        }
+        const cssPreview = await createPendingSourceEdit({
+          filePath: res.filePath,
+          draft: drafting,
+          before: parentCss?.before ?? res.before,
+          after: res.after,
+          summary: `${res.relativePath} ${res.selector} ${res.cssProperty}: ${res.newValue || 'removed'}`,
+          oldValue: res.oldValue,
+          newValue: res.newValue,
+          line: target.line,
+          column: target.column,
+          elementId: target.elementId,
+          tagName: target.tagName,
+          previewType: 'reorder',
+          repositoryId,
+          sourcePath: repositoryId ? res.relativePath : undefined,
+        });
+        const renderPatches = drafting && target.line && target.column ? [{
+          before: { path: targetLocatorPath, line: target.line, column: target.column, elementId: target.elementId },
+          after: { path: targetLocatorPath, line: target.line, column: target.column, elementId: target.elementId },
+          css: elementPreviewCss,
+        }] : undefined;
+        return NextResponse.json(cssPreview.changed
+          ? {
+            ...cssPreview,
+            ownerPath: res.relativePath,
+            selector: res.selector,
+            cssProperty: res.cssProperty,
+            cssValue: res.newValue,
+            previewCss: elementPreviewCss,
+            targetSourcePath: res.relativePath,
+            ...(renderPatches ? { renderPatches } : {}),
+            success: true,
+          }
+          : { success: true, changed: false, message: 'That CSS declaration is already applied.' });
+      }
+      return NextResponse.json({ error: lastError }, { status: 422 });
+    }
+
+    if (body.kind === 'inline-style') {
+      if (typeof body.property !== 'string' || !allowedProperties.has(body.property as EditableStyleProperty)) {
+        return NextResponse.json({ error: 'That inline style property is not supported.' }, { status: 400 });
+      }
+      if (typeof body.value !== 'string') return NextResponse.json({ error: 'Choose a valid CSS value.' }, { status: 400 });
+      const result = updateStaticInlineStyle({
+        ...target,
+        sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'),
+        property: body.property,
+        value: body.value,
+      });
+      if (!result.success || !result.updatedSource || !result.originalSource) {
+        return NextResponse.json({ error: result.reason || 'This inline style cannot be edited safely.' }, { status: 422 });
+      }
+      const preview = await createPreview({
+        filePath,
+        before: result.originalSource,
+        after: result.updatedSource,
+        summary: `Inline style ${result.cssProperty}: ${result.newValue || 'removed'}`,
+        oldValue: result.oldValue,
+        newValue: result.newValue,
+        line: result.line,
+        column: target.column,
+        elementId: target.elementId,
+        tagName: target.tagName,
+        previewType: 'reorder',
+        repositoryId,
+        sourcePath,
+      });
+      return NextResponse.json(preview.changed ? { ...preview, cssProperty: result.cssProperty, cssValue: result.newValue, success: true } : { success: true, changed: false, message: 'That inline style is already applied.' });
+    }
+
     if (body.kind === 'style') {
       if (typeof body.property !== 'string' || !allowedProperties.has(body.property)) return NextResponse.json({ error: 'That style property is not supported.' }, { status: 400 });
       if (typeof body.value !== 'string') return NextResponse.json({ error: 'Choose a valid style value.' }, { status: 400 });
       const breakpoint = typeof body.breakpoint === 'string' ? body.breakpoint : '';
-      const interaction = ['', 'hover', 'focus', 'focus-visible', 'active', 'dark'].includes(breakpoint);
-      const responsiveScopes = interaction ? undefined : await getProjectResponsiveScopes(findProjectRoot(filePath));
+      if (['hover', 'focus', 'focus-visible', 'active', 'dark'].includes(breakpoint)) {
+        return NextResponse.json({ error: 'This state cannot be verified on the live canvas. Edit the state utility in source.' }, { status: 422 });
+      }
+      const projectDir = findProjectRoot(filePath);
+      const responsiveScopes = breakpoint ? await getProjectResponsiveScopes(projectDir) : undefined;
       const responsiveScope = [...(responsiveScopes || []), ...resizeRangeScopes(responsiveScopes || [])].find(scope => scope.name === breakpoint);
-      if (body.breakpoint !== undefined && typeof body.breakpoint !== 'string' || !interaction && !responsiveScope) return NextResponse.json({ error: 'Choose a breakpoint supported by this project.', responsiveScopes }, { status: 400 });
-      const result = updateStaticTailwindClass({ ...target, sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'), property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true });
+      if (body.breakpoint !== undefined && typeof body.breakpoint !== 'string' || breakpoint && !responsiveScope) return NextResponse.json({ error: 'Choose a breakpoint supported by this project.', responsiveScopes }, { status: 400 });
+      const styleTarget = { ...target, sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'), property: body.property as EditableStyleProperty, value: body.value, breakpoint, verifiedResponsiveScope: Boolean(responsiveScope), important: body.important === true, skipInspect: Boolean(draft) };
+      const preferDarkFill = draft && body.preferDarkFill === true && !breakpoint && body.property === 'backgroundColor'
+        && (!body.changes || Array.isArray(body.changes) && body.changes.length <= 1) && body.resizePair === undefined;
+      const darkFill = preferDarkFill ? updateStaticTailwindClass({ ...styleTarget, breakpoint: 'dark' }) : undefined;
+      const darkCss = darkFill?.success && darkFill.oldToken ? await verifyTailwindClass(darkFill.newToken, projectDir) : undefined;
+      const darkMedia = darkCss?.verified && /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/.test(darkCss.css || '')
+        ? '(prefers-color-scheme: dark)' : undefined;
+      const result = darkMedia && darkFill?.success ? darkFill : updateStaticTailwindClass(styleTarget);
       if (!result.success || !result.updatedSource || !result.originalSource) return NextResponse.json({ error: result.reason || 'This change cannot be previewed safely.' }, { status: 422 });
       const pair = body.resizePair;
       let updatedSource = result.updatedSource;
       let newClassName = result.newClassName;
-      const addedTokens = [result.newToken];
+      const utilities = [{ property: body.property, utility: result.newToken }];
       const removedTokens = result.oldToken ? result.oldToken.split(/\s+/) : [];
       const extraChanges: Array<{ property: string; value: string }> = Array.isArray(body.changes)
-        ? body.changes.slice(1, 8)
+        ? body.changes.slice(1, 24)
         : [];
       for (const extra of extraChanges) {
         if (!extra || typeof extra.property !== 'string' || !allowedProperties.has(extra.property as EditableStyleProperty) || typeof extra.value !== 'string') {
@@ -363,7 +715,7 @@ async function measuredPost(request: Request) {
         updatedSource = chained.updatedSource;
         newClassName = chained.newClassName;
         if (chained.oldToken) removedTokens.push(...chained.oldToken.split(/\s+/));
-        if (chained.newToken) addedTokens.push(chained.newToken);
+        if (chained.newToken) utilities.push({ property: extra.property, utility: chained.newToken });
       }
       if (pair !== undefined) {
         const sizePair = ['width', 'maxWidth', 'flexBasis'].includes(body.property) && ['height', 'minHeight'].includes(pair?.property);
@@ -377,8 +729,9 @@ async function measuredPost(request: Request) {
         updatedSource = second.updatedSource;
         newClassName = second.newClassName;
         if (second.oldToken) removedTokens.push(second.oldToken);
-        addedTokens.push(second.newToken);
+        utilities.push({ property: pair.property, utility: second.newToken });
       }
+      const addedTokens = utilities.map(item => item.utility);
       const labels: Record<string, string> = { backgroundImage: 'gradient', boxShadow: 'shadow', minWidth: 'minimum width', minHeight: 'minimum height', flexGrow: 'flex growth', flexShrink: 'flex shrinking', alignSelf: 'self alignment' };
       const primarySummary = typeof body.summaryLabel === 'string' && body.summaryLabel.trim()
         ? body.summaryLabel.trim().slice(0, 60)
@@ -388,7 +741,7 @@ async function measuredPost(request: Request) {
       const summary = pair ? `${primarySummary} & ${addedTokens[1] || pair.value}` : primarySummary;
       let css = '';
       for (const candidate of addedTokens) {
-        const compiled = await verifyTailwindClass(candidate, findProjectRoot(filePath));
+        const compiled = await verifyTailwindClass(candidate, projectDir);
         if (!compiled.verified) return NextResponse.json({ error: compiled.error || 'The project cannot render this utility.' }, { status: 422 });
         css += (compiled.layer ? '@layer ' + compiled.layer + ' {\n' + compiled.css + '\n}' : compiled.css || '') + '\n';
       }
@@ -411,12 +764,69 @@ async function measuredPost(request: Request) {
         repositoryId,
         sourcePath,
       });
-      return NextResponse.json(preview.changed ? { ...preview, css, responsiveMedia: responsiveScope?.media, responsiveScopes, oldClassName: result.oldClassName, newClassName, success: true } : { success: true, changed: false, responsiveScopes, message: 'That style is already applied.' });
+      const verification = { css, utilities, responsiveMedia: darkMedia || responsiveScope?.media, responsiveScopes };
+      return NextResponse.json(preview.changed
+        ? { ...preview, ...verification, oldClassName: result.oldClassName, newClassName, success: true }
+        : { success: true, changed: false, ...verification });
+    }
+
+    if (body.kind === 'class-token') {
+      const thumb = body.operation === 'slider-thumb';
+      const op = body.operation === 'remove' ? 'remove' : body.operation === 'add' ? 'add' : null;
+      const token = typeof body.token === 'string' ? body.token.trim() : '';
+      if (thumb && (!draft || body.breakpoint || (body.thumbColor === undefined && body.thumbSize === undefined)
+        || (body.thumbColor !== undefined && typeof body.thumbColor !== 'string') || (body.thumbSize !== undefined && typeof body.thumbSize !== 'string'))) {
+        return NextResponse.json({ error: 'Choose a slider thumb color or size in the default canvas.' }, { status: 400 });
+      }
+      if (!thumb && (!op || !token)) {
+        return NextResponse.json({ error: 'Provide a valid class operation and Tailwind utility class.' }, { status: 400 });
+      }
+      const result = updateStaticClassToken({
+        ...target,
+        sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'),
+        ...(thumb ? { operation: 'slider-thumb', values: { color: body.thumbColor, size: body.thumbSize } } as const : { operation: op!, token }),
+      });
+      if (!result.success || !result.updatedSource || !result.originalSource) {
+        return NextResponse.json({ error: result.reason || 'This class could not be updated safely.' }, { status: 422 });
+      }
+      if (result.oldClassName === result.newClassName) {
+        return NextResponse.json({ success: true, changed: false, message: op === 'add' ? `'${token}' is already applied.` : `'${token}' was not found.` });
+      }
+      const addedTokens = (result.newToken || '').split(/\s+/).filter(Boolean);
+      const removedTokens = (result.oldToken || '').split(/\s+/).filter(Boolean);
+      let css = '';
+      const projectRoot = findProjectRoot(filePath);
+      for (const utility of addedTokens) {
+        const compiled = await verifyTailwindClass(utility, projectRoot);
+        if (!compiled.verified) return NextResponse.json({ error: compiled.error || `'${utility}' is not a valid Tailwind utility in this project.` }, { status: 422 });
+        css += (compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css || ''}\n}` : compiled.css || '') + '\n';
+      }
+      const summary = thumb ? 'Edit slider thumb' : op === 'add' ? `+ class ${token}` : `− class ${token}`;
+      const preview = await createPreview({
+        filePath,
+        before: result.originalSource,
+        after: result.updatedSource,
+        summary,
+        oldValue: result.oldToken || '',
+        newValue: result.newToken || '',
+        line: result.line,
+        column: target.column,
+        elementId: target.elementId,
+        tagName: target.tagName,
+        oldClassName: result.oldClassName,
+        newClassName: result.newClassName,
+        removedTokens,
+        addedTokens,
+        previewType: 'className',
+        repositoryId,
+        sourcePath,
+      });
+      return NextResponse.json(preview.changed ? { ...preview, css, oldClassName: result.oldClassName, newClassName: result.newClassName, success: true } : { success: true, changed: false, message: 'No changes needed.' });
     }
 
     if (body.kind === 'text') {
       if (typeof body.value !== 'string') return NextResponse.json({ error: 'Enter the text you want to preview.' }, { status: 400 });
-      const result = updateStaticJsxText({ ...target, value: body.value });
+      const result = updateStaticJsxText({ ...target, value: body.value, segments: textSegments });
       if (!result.success || !result.updatedSource || !result.originalSource) return NextResponse.json({ error: result.reason || 'This text cannot be edited safely.' }, { status: 422 });
       const oldSnippet = result.oldValue.length > 18 ? `${result.oldValue.slice(0, 16)}…` : result.oldValue;
       const newSnippet = result.newValue.length > 18 ? `${result.newValue.slice(0, 16)}…` : result.newValue;
@@ -439,8 +849,89 @@ async function measuredPost(request: Request) {
       return NextResponse.json(preview.changed ? { ...preview, success: true } : { success: true, changed: false, message: 'That text is already applied.' });
     }
 
+    if (body.kind === 'text-span') {
+      if (typeof body.property !== 'string' || !allowedProperties.has(body.property as EditableStyleProperty) || !(INLINE_SPAN_STYLE_PROPERTIES as ReadonlySet<string>).has(body.property)) {
+        return NextResponse.json({ error: 'This property cannot be applied to a partial text selection.' }, { status: 422 });
+      }
+      if (typeof body.value !== 'string') return NextResponse.json({ error: 'Choose a valid style value.' }, { status: 400 });
+      if (!Number.isInteger(body.start) || !Number.isInteger(body.end) || body.start < 0 || body.end <= body.start) {
+        return NextResponse.json({ error: 'Highlight a range of text first.' }, { status: 400 });
+      }
+      if (body.selectedText !== undefined && typeof body.selectedText !== 'string') {
+        return NextResponse.json({ error: 'Invalid highlighted text payload.' }, { status: 400 });
+      }
+      const breakpoint = typeof body.breakpoint === 'string' ? body.breakpoint : '';
+      if (['hover', 'focus', 'focus-visible', 'active', 'dark'].includes(breakpoint)) {
+        return NextResponse.json({ error: 'This state cannot be verified on the live canvas. Edit the state utility in source.' }, { status: 422 });
+      }
+      const responsiveScopes = breakpoint ? await getProjectResponsiveScopes(findProjectRoot(filePath)) : undefined;
+      const responsiveScope = [...(responsiveScopes || []), ...resizeRangeScopes(responsiveScopes || [])].find(item => item.name === breakpoint);
+      if (body.breakpoint !== undefined && typeof body.breakpoint !== 'string' || breakpoint && !responsiveScope) {
+        return NextResponse.json({ error: 'Choose a breakpoint supported by this project.', responsiveScopes }, { status: 400 });
+      }
+      const result = updateStaticJsxTextSpan({
+        ...target,
+        sourceText: target.sourceText ?? readFileSync(filePath, 'utf8'),
+        start: body.start,
+        end: body.end,
+        selectedText: body.selectedText,
+        property: body.property as EditableStyleProperty,
+        value: body.value,
+        breakpoint,
+        verifiedResponsiveScope: Boolean(responsiveScope),
+        important: body.important === true,
+      });
+      if (!result.success || !result.updatedSource || !result.originalSource) {
+        return NextResponse.json({ error: result.reason || 'This text selection cannot be styled safely.' }, { status: 422 });
+      }
+      const compiled = await verifyTailwindClass(result.newToken, findProjectRoot(filePath));
+      if (!compiled.verified) {
+        return NextResponse.json({ error: compiled.error || 'The project cannot render this utility.' }, { status: 422 });
+      }
+      const css = (compiled.layer ? `@layer ${compiled.layer} {\n${compiled.css || ''}\n}` : compiled.css || '') + '\n';
+      const snippet = result.selectedText.length > 18 ? `${result.selectedText.slice(0, 16)}…` : result.selectedText;
+      const summary = `Style "${snippet}" (${result.newToken})`;
+      const previewPayload = {
+        filePath,
+        before: result.originalSource,
+        after: result.updatedSource,
+        summary,
+        oldValue: result.oldToken || result.oldSpanClassName || '',
+        newValue: result.newToken,
+        line: result.line,
+        column: target.column,
+        elementId: target.elementId,
+        tagName: target.tagName,
+        addedTokens: [result.newToken],
+        previewType: 'textContent' as const,
+        repositoryId,
+        sourcePath,
+      };
+      const preview = draft
+        ? await draft.create(previewPayload, false, undefined, { spanInsertions: result.spanInsertions })
+        : await createPendingSourceEdit(previewPayload);
+      const verification = {
+        css,
+        utilities: [{ property: body.property, utility: result.newToken }],
+        responsiveMedia: responsiveScope?.media,
+        responsiveScopes,
+      };
+      return NextResponse.json(preview.changed
+        ? {
+          ...preview,
+          ...verification,
+          spanClassName: result.newSpanClassName,
+          oldSpanClassName: result.oldSpanClassName,
+          selectedText: result.selectedText,
+          success: true,
+        }
+        : { success: true, changed: false, ...verification });
+    }
+
     if (body.kind === 'image-source') {
-      if (typeof body.value !== 'string') return NextResponse.json({ error: 'Choose an image from the imported library.' }, { status: 400 });
+      if (typeof body.value !== 'string' || !/^\/slightnudge-assets\/[a-f0-9-]{36}\.(?:png|jpe?g|webp|gif)$/i.test(body.value)) {
+        return NextResponse.json({ error: 'Choose an image from the imported library.' }, { status: 400 });
+      }
       const root = repositoryId ? await resolveRepositoryRoot(repositoryId) : process.cwd();
       const imageName = body.value.split('/').at(-1) || '';
       const assetDirectory = path.join(root, 'public', 'slightnudge-assets');
@@ -474,10 +965,11 @@ async function measuredPost(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not prepare this preview.';
     const isSourceChanged = message.includes('source changed outside') || message.includes('source changed while');
+    const missingPreview = error instanceof PendingSourceEditMissingError;
     return NextResponse.json({
       error: message,
-      code: isSourceChanged ? 'SOURCE_CHANGED' : undefined,
-    }, { status: 400, headers: corsHeaders(request) });
+      code: missingPreview ? 'PREVIEW_EXPIRED' : isSourceChanged ? 'SOURCE_CHANGED' : undefined,
+    }, { status: missingPreview ? 409 : 400, headers: corsHeaders(request) });
   }
 }
 
@@ -496,4 +988,10 @@ export async function DELETE(request: Request) {
 }
 
 
-export const POST = withPerfRequest(measuredPost);
+export const POST = withPerfRequest(async (request: Request) => {
+  const response = await withTailwindVerification(() => measuredPost(request));
+  for (const [key, value] of Object.entries(corsHeaders(request))) {
+    if (!response.headers.has(key)) response.headers.set(key, value);
+  }
+  return response;
+});

@@ -14,6 +14,8 @@ try {
   await frame.locator('svg').click();
   await page.waitForFunction(() => (window as any).messages.some((message: any) => message.type === 'source-selection'));
   assert.equal(await page.evaluate(() => (window as any).messages.filter((m: any) => m.type === 'source-selection').at(-1).selection.tagName), 'svg', 'An icon inside a labeled button must be selectable');
+  await frame.getByRole('button', { name: 'Go' }).click({ position: { x: 5, y: 10 } });
+  await page.waitForFunction(() => (window as any).messages.filter((item: any) => item.type === 'source-selection').at(-1)?.selection.tagName === 'button');
   assert.equal((await command('restore', [patch])).success, true);
   assert.equal(await frame.locator('svg').evaluate(el => getComputedStyle(el).width), '40px');
   assert.equal(await frame.locator('path').getAttribute('d'), 'M1 12h20');

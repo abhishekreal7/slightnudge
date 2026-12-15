@@ -4,18 +4,26 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import styles from './canvas-stage.module.css';
 import { computeZoomAnchorScroll, resolveScrollForZoomAnchor } from './direct-manipulation-engine';
 
-export type CanvasZoom = 'fit' | number;
-export function CanvasStage({ width, zoom, reset, pan, disabled, onZoom, children }: { width: number; zoom: CanvasZoom; reset: number; pan: boolean; disabled: boolean; onZoom(value: CanvasZoom): void; children: ReactNode }) {
+export type CanvasZoom = 'fit' | 'fit-page' | number;
+const fitPadding = 48;
+
+export function CanvasStage({ width, zoom, reset, pan, disabled, onZoom, onRenderedScale, onViewportHeight, children }: { width: number; zoom: CanvasZoom; reset: number; pan: boolean; disabled: boolean; onZoom(value: CanvasZoom): void; onRenderedScale?(scale: number): void; onViewportHeight?(height: number): void; children: ReactNode }) {
   const viewport = useRef<HTMLDivElement>(null), page = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ width: 800, height: 700, pageHeight: 720 });
   const gesture = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null);
   const dragged = useRef(false);
   const [space, setSpace] = useState(false);
   const anchor = useRef<{ x: number; y: number; worldX: number; worldY: number } | null>(null);
-  const scale = zoom === 'fit' ? Math.max(.02, Math.min(1, (bounds.width - 96) / width, (bounds.height - 96) / bounds.pageHeight)) : zoom;
+  const previousLayout = useRef<{ left: number; top: number; scale: number; zoom: CanvasZoom; width: number; reset: number; viewWidth: number; viewHeight: number } | null>(null);
+  const horizontalGutter = bounds.width < 760 ? 24 : 96;
+  const widthScale = (bounds.width - horizontalGutter) / width;
+  const scale = typeof zoom === 'number' ? zoom : Math.max(.02, Math.min(1, widthScale,
+    zoom === 'fit-page' ? (bounds.height - 2 * fitPadding) / bounds.pageHeight : 1));
   const sceneWidth = Math.max(bounds.width * 3, width * scale + bounds.width * 2), sceneHeight = Math.max(bounds.height * 3, bounds.pageHeight * scale + bounds.height * 2);
   const left = (sceneWidth - width * scale) / 2, top = (sceneHeight - bounds.pageHeight * scale) / 2;
   const latest = useRef({ scale, left, top, disabled, onZoom }); latest.current = { scale, left, top, disabled, onZoom };
+  useLayoutEffect(() => { onRenderedScale?.(scale); }, [scale, onRenderedScale]);
+  useLayoutEffect(() => { onViewportHeight?.(bounds.height); }, [bounds.height, onViewportHeight]);
   useLayoutEffect(() => {
     const host = viewport.current, content = page.current; if (!host || !content) return;
     const measure = () => setBounds(previous => {
@@ -26,15 +34,26 @@ export function CanvasStage({ width, zoom, reset, pan, disabled, onZoom, childre
   }, [width]);
   useLayoutEffect(() => {
     const host = viewport.current; if (!host) return;
-    if (zoom === 'fit') { host.scrollLeft = (sceneWidth - host.clientWidth) / 2; host.scrollTop = (sceneHeight - host.clientHeight) / 2; }
-    else if (anchor.current) {
-      const scroll = resolveScrollForZoomAnchor(anchor.current, left, top, scale);
+    const viewWidth = host.clientWidth, viewHeight = host.clientHeight;
+    const previous = previousLayout.current;
+    if (zoom === 'fit-page' || !previous || previous.width !== width || previous.reset !== reset || zoom === 'fit' && previous.zoom !== zoom) {
+      host.scrollLeft = (sceneWidth - viewWidth) / 2;
+      host.scrollTop = zoom === 'fit' ? top - fitPadding : (sceneHeight - viewHeight) / 2;
+    } else {
+      const pinnedPoint = anchor.current ?? {
+        x: viewWidth / 2,
+        y: viewHeight / 2,
+        worldX: (host.scrollLeft + previous.viewWidth / 2 - previous.left) / previous.scale,
+        worldY: (host.scrollTop + previous.viewHeight / 2 - previous.top) / previous.scale,
+      };
+      const scroll = resolveScrollForZoomAnchor(pinnedPoint, left, top, scale);
       host.scrollLeft = scroll.scrollLeft;
       host.scrollTop = scroll.scrollTop;
     }
+    previousLayout.current = { left, top, scale, zoom, width, reset, viewWidth, viewHeight };
     anchor.current = null;
     window.dispatchEvent(new Event('resize'));
-  }, [scale, left, top, sceneWidth, sceneHeight, zoom, reset]);
+  }, [scale, left, top, sceneWidth, sceneHeight, zoom, reset, width]);
   useEffect(() => {
     const host = viewport.current; if (!host) return;
     const wheel = (event: WheelEvent | CustomEvent) => {
@@ -80,7 +99,7 @@ export function CanvasStage({ width, zoom, reset, pan, disabled, onZoom, childre
     onPointerMove={event => { const g = gesture.current; if (g?.pointer !== event.pointerId) return; if (Math.hypot(event.clientX-g.x,event.clientY-g.y)>3) dragged.current = true; event.currentTarget.scrollLeft = g.left - event.clientX + g.x; event.currentTarget.scrollTop = g.top - event.clientY + g.y; }}
     onPointerUp={event => { if (!gesture.current) return; gesture.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => { gesture.current = null; }} onLostPointerCapture={() => { gesture.current = null; }}>
     <div data-canvas-scene className={styles.scene} style={{ width: sceneWidth, height: sceneHeight }}>
-      <div ref={page} className={styles.page} style={{ width, left, top, transform: `scale(${scale})`, '--canvas-zoom': scale } as CSSProperties}>{children}</div>
+      <div ref={page} className={styles.page} style={{ width, left, top, transform: scale === 1 ? undefined : `scale(${scale})`, '--canvas-zoom': scale } as CSSProperties}>{children}</div>
     </div>
   </div>;
 }

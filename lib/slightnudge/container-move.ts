@@ -1,5 +1,5 @@
 import { Node, Project, SyntaxKind } from 'ts-morph';
-import { isElementInsideLoop } from './ast-nudger';
+import { canShiftJsxState, carriesJsxState, isElementInsideLoop } from './ast-nudger';
 
 export interface MoveTarget { line?: number; column?: number; elementId?: string; tagName?: string }
 export function moveIntoContainer(options: MoveTarget & { filePath: string; sourceText: string; destination: MoveTarget; targetIndex?: number }) {
@@ -37,6 +37,11 @@ export function moveIntoContainer(options: MoveTarget & { filePath: string; sour
   if (children.some(child => /^[A-Z]/.test((Node.isJsxElement(child) ? child.getOpeningElement() : child).getTagNameNode().getText()))) throw new Error('Choose a container with direct page elements, rather than component instances.');
   const index = options.targetIndex ?? children.length;
   if (!Number.isInteger(index) || index < 0 || index > children.length) throw new Error('Choose a valid insertion position.');
+  if (carriesJsxState(full)) throw new Error('Moving this element to a different container would reset its input or component state. Move it in source.');
+  const oldSiblings = parent.getJsxChildren().filter(child => Node.isJsxElement(child) || Node.isJsxSelfClosingElement(child));
+  if (!canShiftJsxState(oldSiblings, oldSiblings.slice(oldSiblings.indexOf(full) + 1)) || !canShiftJsxState(children, children.slice(index))) {
+    throw new Error('This move could shift a sibling’s input or component state. Give the affected siblings unique React keys in source first.');
+  }
   const empty = Node.isJsxSelfClosingElement(target);
   const insertion = empty ? target.getEnd() - 2 : index < children.length ? children[index].getStart() : target.getClosingElement().getStart();
   const start = full.getStart(), end = full.getEnd(), text = full.getText() + '\n';

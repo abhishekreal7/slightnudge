@@ -5,10 +5,15 @@ import { createHash } from 'node:crypto';
 import { builtinModules } from 'node:module';
 import { Node, Project, SyntaxKind, ts, type SourceFile, type JsxOpeningElement, type JsxSelfClosingElement } from 'ts-morph';
 import { componentTextProvider } from './component-props';
-import { isComponentUsedMultipleTimes, isElementInsideLoop } from './ast-nudger';
+import { editableClassLiteral, isComponentUsedMultipleTimes, isElementInsideLoop, renderedSourceTag } from './ast-nudger';
 import { renderJsxAttribute } from './jsx-text';
+import { listDataBinding } from './list-data';
 import type { CanvasRenderPatch } from './source-canvas-contract';
 import { instancePatches, validateInstanceDependency } from './instance-ownership';
+import { isNextPageSource, parseInstanceTrace, type InstanceCall } from './instance-trace';
+import { isViteReactTailwindRoot } from './vite-source-project';
+import { isViteRootRender, isViteStaticComponentRender, isViteStaticListRender } from './vite-source-ownership';
+import type { DirectLayoutTarget } from './source-inspection-cache';
 
 import {
   type ComponentOwner,
@@ -38,15 +43,29 @@ function textAttribute(node: Element, property: string) {
 }
 
 function locate(file:SourceFile,line:number,column:number){return openings(file).find(node=>{const pos=file.getLineAndColumnAtPos(node.getStart());return pos.line===line&&pos.column===column;});}
-function trace(g:ReturnType<typeof graph>,definition:string,line:number,column:number) {
-  const source=g.files.get(key(path.resolve(g.root,definition))); if(!source) throw new Error('The component definition is not a project source file.');
-  const file=symbols(source);
-  const node=locate(file,line,column), provider=node&&componentTextProvider(node); if(!node||!provider) throw new Error('This component has no directly owned text prop.');
-  const names=[...file.getExportedDeclarations()].filter(([,declarations])=>declarations.includes(provider.declaration)).map(([name])=>name);
-  if(names.length!==1) throw new Error('The component export is missing or ambiguous.');
+
+// The graph rereads source on every verification. Reuse syntax facts for the
+// same parsed file, and resolve module paths against the current project.
+const moduleLoadCache = new WeakMap<ts.SourceFile, (string | undefined)[]>();
+function moduleLoads(file: SourceFile) {
+  const cached = moduleLoadCache.get(file.compilerNode);
+  if (cached) return cached;
+  const loads: (string | undefined)[] = [];
+  for (const call of file.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+    const expression = call.getExpression();
+    if (expression.getKind() !== SyntaxKind.ImportKeyword && (!Node.isIdentifier(expression) || expression.getText() !== 'require')) continue;
+    const argument = call.getArguments()[0];
+    loads.push(Node.isStringLiteral(argument) ? argument.getLiteralValue() : undefined);
+  }
+  moduleLoadCache.set(file.compilerNode, loads);
+  return loads;
+}
+
+function componentCallers(g: ReturnType<typeof graph>, file: SourceFile, declaration: Node, ownName: Node | undefined) {
+  const names=[...file.getExportedDeclarations()].filter(([,declarations])=>declarations.some(value => value === declaration)).map(([name])=>name);
+  if(names.length>1) throw new Error('The component export is ambiguous.');
   const callers:{file:SourceFile;node:Element}[]=[];
   // Same-file calls also count; an exported component cannot hide a local usage.
-  const ownName=Node.isFunctionDeclaration(provider.declaration)?provider.declaration.getNameNode():provider.declaration.getNameNode();
   if(!ownName||!Node.isIdentifier(ownName)) throw new Error('The component binding is unsupported.');
   for(const reference of ownName.findReferencesAsNodes()){
     if(reference.getSourceFile()!==file) continue;
@@ -57,8 +76,9 @@ function trace(g:ReturnType<typeof graph>,definition:string,line:number,column:n
   for(const source of g.files.values()){
     let other=source;
     for(const declaration of other.getExportDeclarations()) if(declaration.getModuleSpecifierValue()&&g.resolve(declaration.getModuleSpecifierValue()!,other.getFilePath())===key(file.getFilePath())) throw new Error('This component module is re-exported. Its callers are not yet supported.');
-    for(const call of other.getDescendantsOfKind(SyntaxKind.CallExpression)){
-      const value=call.getArguments()[0]; if(['import','require'].includes(call.getExpression().getText())){if(!value||!Node.isStringLiteral(value))throw new Error('This project has dynamic module paths. Cross-file callers cannot be proved.');if(g.resolve(value.getLiteralValue(),other.getFilePath())===key(file.getFilePath()))throw new Error('This component module is loaded dynamically. Edit its provider in source.');}
+    for (const specifier of moduleLoads(source)) {
+      if (specifier === undefined) throw new Error('This project has dynamic module paths. Cross-file callers cannot be proved.');
+      if (g.resolve(specifier, source.getFilePath()) === key(file.getFilePath())) throw new Error('This component module is loaded dynamically. Edit its provider in source.');
     }
     for(const originalImport of source.getImportDeclarations()){
       const importedModule=g.resolve(originalImport.getModuleSpecifierValue(),source.getFilePath());
@@ -79,11 +99,144 @@ function trace(g:ReturnType<typeof graph>,definition:string,line:number,column:n
       }
     }
   }
-  const unique=[...new Map(callers.map(call=>[call.file.getFilePath()+':'+call.node.getStart(),call])).values()];
+  return [...new Map(callers.map(call=>[call.file.getFilePath()+':'+call.node.getStart(),call])).values()];
+}
+
+function trace(g:ReturnType<typeof graph>,definition:string,line:number,column:number) {
+  const source=g.files.get(key(path.resolve(g.root,definition))); if(!source) throw new Error('The component definition is not a project source file.');
+  const file=symbols(source);
+  const node=locate(file,line,column), provider=node&&componentTextProvider(node); if(!node||!provider) throw new Error('This component has no directly owned text prop.');
+  const unique=componentCallers(g,file,provider.declaration,provider.declaration.getNameNode());
   if(unique.length!==1||unique[0].file===file) throw new Error('This component has multiple callers or no unique cross-file caller. Edit its provider in source.');
   const caller=unique[0]; if(isElementInsideLoop(caller.node)||isComponentUsedMultipleTimes(caller.node,g.project)) throw new Error('The caller is shared or repeated. Edit its data provider in source.');
   const value=textAttribute(caller.node,provider.property);
   return {definition:file,node,provider,caller,...value};
+}
+
+function directComponent(node: Node) {
+  const fn = node.getFirstAncestor(parent => Node.isFunctionDeclaration(parent) || Node.isArrowFunction(parent) || Node.isFunctionExpression(parent));
+  const declaration = Node.isFunctionDeclaration(fn) ? fn
+    : Node.isArrowFunction(fn) && Node.isVariableDeclaration(fn.getParent()) ? fn.getParent().asKindOrThrow(SyntaxKind.VariableDeclaration) : undefined;
+  const name = declaration?.getNameNode();
+  const statement = Node.isVariableDeclaration(declaration) ? declaration.getVariableStatement() : declaration;
+  if (!declaration || !name || !Node.isIdentifier(name) || !Node.isSourceFile(statement?.getParent()) ||
+      Node.isVariableDeclaration(declaration) && statement && Node.isVariableStatement(statement) && statement.getDeclarationKind() !== 'const') return;
+  return { declaration, name };
+}
+
+function verifyNextRenderChain(g: ReturnType<typeof graph>, file: SourceFile, component: NonNullable<ReturnType<typeof directComponent>>, trace: readonly (InstanceCall | string)[]) {
+  const chain: string[] = [];
+  for (const [index, marker] of trace.entries()) {
+    const callers = componentCallers(g, file, component.declaration, component.name);
+    if (callers.length !== 1) throw new Error('This component has more than one use or its caller could not be verified.');
+    const caller = callers[0];
+    const callerPath = path.relative(g.root, caller.file.getFilePath()).replaceAll('\\', '/');
+    if (typeof marker === 'string' ? marker !== callerPath : marker.path !== callerPath ||
+        marker.index !== openings(caller.file).indexOf(caller.node) || marker.hash !== componentSourceHash(caller.file.getFullText())) {
+      throw new Error('The component caller has changed. Refresh the preview.');
+    }
+    if (isElementInsideLoop(caller.node)) break;
+    const owner = directComponent(caller.node);
+    if (!owner) break;
+    chain.push(callerPath);
+    if (index === trace.length - 1) {
+      if (isNextPageSource(callerPath) && caller.file.getExportedDeclarations().get('default')?.includes(owner.declaration) &&
+          !componentCallers(g, caller.file, owner.declaration, owner.name).length) return chain;
+      break;
+    }
+    if (isNextPageSource(callerPath) || !isViteStaticComponentRender(caller.node)) break;
+    file = caller.file;
+    component = owner;
+  }
+  throw new Error('This component may render through a shared or repeated caller.');
+}
+
+function verifyViteRenderChain(g: ReturnType<typeof graph>, file: SourceFile, component: NonNullable<ReturnType<typeof directComponent>>, markers: InstanceCall[]) {
+  if (!isViteReactTailwindRoot(g.root)) throw new Error('The Vite project could not be verified.');
+  for (const [index, marker] of markers.entries()) {
+    const callers = componentCallers(g, file, component.declaration, component.name);
+    const caller = callers[0];
+    if (callers.length !== 1 || !caller || isElementInsideLoop(caller.node) ||
+        marker.path !== path.relative(g.root, caller.file.getFilePath()).replaceAll('\\', '/') ||
+        marker.index !== openings(caller.file).indexOf(caller.node) ||
+        marker.hash !== componentSourceHash(caller.file.getFullText())) {
+      throw new Error('This component has a shared or changed caller.');
+    }
+    if (index === markers.length - 1) {
+      if (isViteRootRender(g.root, caller.node)) return marker.path;
+      break;
+    }
+    const owner = directComponent(caller.node);
+    if (!owner || !isViteStaticComponentRender(caller.node)) break;
+    component = owner;
+    file = caller.file;
+  }
+  throw new Error('This component does not have a verified Vite render chain.');
+}
+
+export function verifyNestedInstanceCaller(g: ReturnType<typeof graph>, file: SourceFile, call: Node, markers: InstanceCall[]) {
+  const owner = directComponent(call);
+  if (!owner || !isViteStaticComponentRender(call)) throw new Error('This component call is outside a static render. Edit the prop where it is passed in source.');
+  if (isViteReactTailwindRoot(g.root)) verifyViteRenderChain(g, file, owner, markers);
+  else verifyNextRenderChain(g, file, owner, markers);
+}
+
+// Reuse successful caller checks for controls in the same source snapshot.
+// Preview, Save and Undo always walk the current callers independently.
+const inspectedViteChains = new Map<string, { page: string; targets?: DirectLayoutTarget[] }>();
+function inspectViteRenderChain(g: ReturnType<typeof graph>, file: SourceFile, component: NonNullable<ReturnType<typeof directComponent>>, markers: InstanceCall[], includeLayoutTargets: boolean) {
+  const html = fs.readFileSync(path.join(g.root, 'index.html'), 'utf8');
+  const evidence = JSON.stringify([g.inspectionRevision, componentSourceHash(html), file.getFilePath(), component.declaration.getStart(), markers]);
+  const entry = inspectedViteChains.get(evidence) ?? { page: verifyViteRenderChain(g, file, component, markers) };
+  if (includeLayoutTargets && !entry.targets) {
+    const targets: DirectLayoutTarget[] = [];
+    for (const node of openings(file)) {
+      if (directComponent(node)?.declaration !== component.declaration || !isViteStaticComponentRender(node) || isElementInsideLoop(node)) continue;
+      const attrs = node.getAttributes();
+      const classAttrs = attrs.filter(attr => Node.isJsxAttribute(attr) && attr.getNameNode().getText() === 'className');
+      const attr = classAttrs[0];
+      if (classAttrs.length !== 1 || !Node.isJsxAttribute(attr) || attrs.some(Node.isJsxSpreadAttribute)) continue;
+      const literal = editableClassLiteral(attr.getInitializer());
+      if (!literal || Node.isCallExpression(literal.getParent()) || isComponentUsedMultipleTimes(node, g.project)) continue;
+      const tagName = renderedSourceTag(node);
+      if (!/^[a-z][a-z0-9-]*$/.test(tagName)) continue;
+      targets.push({ ...file.getLineAndColumnAtPos(node.getStart()), tagName });
+      if (targets.length === 128) break;
+    }
+    entry.targets = targets;
+  }
+  inspectedViteChains.set(evidence, entry);
+  if (inspectedViteChains.size > 64) inspectedViteChains.delete(inspectedViteChains.keys().next().value!);
+  return entry;
+}
+
+/** Prove that each caller leads to a unique page render. */
+export function verifySingleUseDefinition(options: { root: string; filePath: string; line: number; column: number; trace: string; revision?: string; listData?: boolean; forInspection?: boolean }): ComponentDependency & { directLayoutTargets?: DirectLayoutTarget[] } {
+  const markers = parseInstanceTrace(options.trace);
+  const g = graph(options.root);
+  const source = g.files.get(key(path.resolve(g.root, options.filePath)));
+  if (!source || !markers) throw new Error('This instance does not have a unique page caller.');
+  const file = symbols(source);
+  const text = file.getFullText().replace(/^\uFEFF/, '');
+  if (componentSourceHash(text) !== options.revision) throw new Error('The source changed. Refresh the preview and select the element again.');
+  const node = locate(file, options.line, options.column);
+  const list = options.listData && node ? listDataBinding(node) : undefined;
+  const component = options.listData
+    ? list && !isElementInsideLoop(list.callback.getParentOrThrow()) && directComponent(list.callback)
+    : node && !isElementInsideLoop(node) && directComponent(node);
+  if (!component) throw new Error('This element does not belong to a directly editable component.');
+  if (node && isViteReactTailwindRoot(g.root)) {
+    const staticRender = list ? isViteStaticListRender(list.callback.getParentOrThrow()) : isViteStaticComponentRender(node);
+    if (!staticRender) throw new Error('This element is outside the component’s static JSX tree.');
+    const inspected = options.forInspection ? inspectViteRenderChain(g, file, component, markers, !list) : undefined;
+    const page = inspected?.page ?? verifyViteRenderChain(g, file, component, markers);
+    return { root: g.root, definition: options.filePath, caller: options.filePath, line: options.line, column: options.column,
+      property: '*', hash: options.revision, singleUse: { name: component.name.getText(), page, viteTrace: options.trace },
+      ...(inspected?.targets && !list ? { directLayoutTargets: inspected.targets } : {}) };
+  }
+  const chain = verifyNextRenderChain(g, file, component, markers);
+  return { root: g.root, definition: options.filePath, caller: options.filePath, line: options.line, column: options.column,
+    property: '*', hash: options.revision, singleUse: { name: component.name.getText(), page: chain.at(-1)!, ...(chain.length > 1 ? { nextCallers: chain } : {}) } };
 }
 
 export function inspectCrossFileComponent(options:{root:string;filePath:string;line:number;column:number;overlays?:Record<string,string>}) {
@@ -145,6 +298,17 @@ export function validateComponentDependencies(dependencies:ComponentDependency[]
   for(const dependency of dependencies||[]){
     if(expected&&(key(fs.realpathSync(dependency.root))!==key(fs.realpathSync(expected.root))||key(path.resolve(dependency.root,dependency.caller))!==key(fs.realpathSync(expected.caller))))throw new Error('The component ownership record belongs to another project or caller.');
     const g=graph(dependency.root,overlays),file=path.resolve(g.root,dependency.definition);
+    if (dependency.singleUse) {
+      const source = g.files.get(key(file));
+      const definition = source && symbols(source);
+      const component = definition && openings(definition).map(directComponent).find(value => value && value.name.getText() === dependency.singleUse!.name);
+      if (!definition || !component) throw new Error('Component usage changed after this draft. Select the element again.');
+      const markers = parseInstanceTrace(dependency.singleUse.viteTrace);
+      const page = markers ? verifyViteRenderChain(g, definition, component, markers)
+        : verifyNextRenderChain(g, definition, component, dependency.singleUse.nextCallers ?? [dependency.singleUse.page]).at(-1);
+      if (page !== dependency.singleUse.page) throw new Error('Component usage changed after this draft. Select the element again.');
+      continue;
+    }
     if(dependency.instance){validateInstanceDependency(g,dependency);continue;}
     if(!inside(g.root,file)||componentSourceHash(g.files.get(key(file))?.getFullText()||'')!==dependency.hash) throw new Error('The component definition changed after this draft. Refresh its ownership before saving.');
     const resolved=trace(g,dependency.definition,dependency.line,dependency.column);

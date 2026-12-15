@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { updateStaticTailwindClass } from '../lib/slightnudge/ast-nudger';
+import { updateStaticTailwindClass, updateStaticClassToken, insertElement } from '../lib/slightnudge/ast-nudger';
 import { customFontFamilyUtility, isValidFontFamilyUtility, googleFontsStylesheetUrlForUtility } from '../lib/slightnudge/typography-presets';
 import { matchPropertyToken, SURFACE_STYLE_PRESETS, HOVER_MOTION_PRESETS } from '../lib/slightnudge/surface-presets';
+import { extractStyleChangesFromClasses } from '../lib/slightnudge/style-clipboard';
 import { appearanceValue } from '../lib/slightnudge/appearance-values';
 import { capabilitiesFor } from '../lib/editor/capabilities';
 import { parseBorderRadius, replaceScopedUtilityToken } from '../components/slightnudge/selection-style';
@@ -251,8 +252,172 @@ test('Full Color Picker hex/opacity, BoxModel per-side/negative margin, Opacity/
         breakpoint: 'hover',
         dryRun: true,
       });
-      assert.equal(r.success, true, `Hover preset ${preset.id} ${ch.property}=${ch.value}: ${r.reason}`);
+    assert.equal(r.success, true, `Hover preset ${preset.id} ${ch.property}=${ch.value}: ${r.reason}`);
       hSrc = r.updatedSource!;
     }
   }
+});
+
+test('Precision resize mutation: inline-flex/w-fit use explicit width while flow text preserves maxWidth', () => {
+  const inlineButton = resolveHorizontalResizeMutation(
+    'inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600 text-white',
+    320,
+    16,
+    undefined,
+    { display: 'inline-flex', tag: 'a', isText: false }
+  );
+  assert.equal(inlineButton.property, 'width');
+  assert.equal(inlineButton.value, 'w-[320px]');
+
+  const fitBlock = resolveHorizontalResizeMutation('w-fit px-4 py-2 rounded-lg', 260, 16, undefined, {
+    display: 'block',
+    tag: 'div',
+    isText: false,
+  });
+  assert.equal(fitBlock.property, 'width');
+  assert.equal(fitBlock.value, 'w-[260px]');
+
+  const inlinePillWithMaxW = resolveHorizontalResizeMutation(
+    'inline-flex items-center max-w-sm rounded-full px-3',
+    220,
+    16,
+    undefined,
+    { display: 'inline-flex', tag: 'div', isText: false }
+  );
+  assert.equal(inlinePillWithMaxW.property, 'maxWidth');
+  assert.equal(inlinePillWithMaxW.value, 'max-w-[220px]');
+
+  // CSS Flexbox blockifies inline-flex children to display: flex
+  const flexBlockifiedCta = resolveHorizontalResizeMutation(
+    'inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600',
+    340,
+    16,
+    undefined,
+    { display: 'flex', parentDisplay: 'flex', tag: 'a', isText: false }
+  );
+  assert.equal(flexBlockifiedCta.property, 'width');
+  assert.equal(flexBlockifiedCta.value, 'w-[340px]');
+});
+
+test('Paste Styles helper extracts visual tokens cleanly and respects typography toggle', () => {
+  const classes = 'inline-flex items-center px-6 py-3.5 rounded-xl bg-emerald-600 text-white shadow-lg border border-emerald-700 font-[\'Poppins\'] text-lg font-semibold';
+  const withType = extractStyleChangesFromClasses(classes, { includeTypography: true });
+  const props = Object.fromEntries(withType.changes.map(c => [c.property, c.value]));
+  assert.equal(props.backgroundColor, 'bg-emerald-600');
+  assert.equal(props.textColor, 'text-white');
+  assert.equal(props.borderRadius, 'rounded-xl');
+  assert.equal(props.boxShadow, 'shadow-lg');
+  assert.equal(props.fontFamily, "font-['Poppins']");
+  assert.equal(props.fontSize, 'text-lg');
+  assert.equal(props.fontWeight, 'font-semibold');
+  assert.ok(withType.fontUrl?.includes('Poppins'));
+
+  const boxOnly = extractStyleChangesFromClasses(classes, { includeTypography: false });
+  assert.equal(boxOnly.changes.some(c => c.property === 'fontSize' || c.property === 'fontFamily'), false);
+  assert.equal(boxOnly.fontUrl, undefined);
+});
+
+test('AST updateStaticClassToken adds and removes raw utilities and refuses dynamic className', () => {
+  const source =
+    'export default function Card() {\n  return <div id="box" className="p-4 bg-white rounded-lg">Hi</div>;\n}\n';
+  const added = updateStaticClassToken({
+    filePath: 'Card.tsx',
+    sourceText: source,
+    elementId: 'box',
+    operation: 'add',
+    token: 'tracking-wide',
+    dryRun: true,
+  });
+  assert.equal(added.success, true, `${added.reason ?? ''}`);
+  assert.equal(added.newToken, 'tracking-wide');
+  assert.equal(added.newClassName, 'p-4 bg-white rounded-lg tracking-wide');
+
+  const duplicate = updateStaticClassToken({
+    filePath: 'Card.tsx',
+    sourceText: added.updatedSource,
+    elementId: 'box',
+    operation: 'add',
+    token: 'tracking-wide',
+    dryRun: true,
+  });
+  assert.equal(duplicate.success, true);
+  assert.equal(duplicate.oldToken, 'tracking-wide');
+  assert.equal(duplicate.oldClassName, duplicate.newClassName);
+
+  const removed = updateStaticClassToken({
+    filePath: 'Card.tsx',
+    sourceText: added.updatedSource,
+    elementId: 'box',
+    operation: 'remove',
+    token: 'tracking-wide',
+    dryRun: true,
+  });
+  assert.equal(removed.success, true, `${removed.reason ?? ''}`);
+  assert.equal(removed.newClassName, 'p-4 bg-white rounded-lg');
+
+  const dynSource =
+    'export default function Card({ cls }: { cls: string }) {\n  return <div id="box" className={cls}>Hi</div>;\n}\n';
+  const dynRefused = updateStaticClassToken({
+    filePath: 'Card.tsx',
+    sourceText: dynSource,
+    elementId: 'box',
+    operation: 'add',
+    token: 'tracking-wide',
+    dryRun: true,
+  });
+  assert.equal(dynRefused.success, false);
+});
+
+test('AST insertElement inserts inside containers or after leaf siblings and refuses unsafe parents', () => {
+  const containerSource =
+    'export default function Page() {\n  return <section id="sec" className="p-8">\n    <h1 id="title" className="text-3xl">Hello</h1>\n  </section>;\n}\n';
+  const insideContainer = insertElement({
+    filePath: 'Page.tsx',
+    sourceText: containerSource,
+    elementId: 'sec',
+    presetId: 'paragraph',
+    dryRun: true,
+  });
+  assert.equal(insideContainer.success, true, `${insideContainer.reason ?? ''}`);
+  assert.equal(insideContainer.insertedTag, 'p');
+  assert.match(insideContainer.updatedSource || '', /Write supporting copy clearly here\./);
+
+  const afterSibling = insertElement({
+    filePath: 'Page.tsx',
+    sourceText: containerSource,
+    elementId: 'title',
+    presetId: 'button',
+    dryRun: true,
+  });
+  assert.equal(afterSibling.success, true, `${afterSibling.reason ?? ''}`);
+  assert.equal(afterSibling.insertedTag, 'button');
+  assert.match(afterSibling.updatedSource || '', /<h1 id="title"[\s\S]*<\/h1>\s*<button/);
+
+  const loopSource =
+    'export default function List() {\n  return <div id="wrap">{["a", "b"].map((item) => <p key={item} id="row">{item}</p>)}</div>;\n}\n';
+  const refused = insertElement({
+    filePath: 'List.tsx',
+    sourceText: loopSource,
+    elementId: 'row',
+    presetId: 'paragraph',
+    dryRun: true,
+  });
+  assert.equal(refused.success, false);
+});
+
+test('Multi-selection capabilities keep handles suppressed while enabling batch style tools', () => {
+  const caps = capabilitiesFor(
+    { tag: 'div', rect: { width: 240, height: 120 }, computed: { display: 'flex' } },
+    { multiSelectedCount: 2, usesDrafts: true }
+  );
+  assert.equal(caps.archetype, 'multi-selection');
+  assert.deepEqual(caps.handles.visible, []);
+  assert.equal(caps.handles.radiusGrip.visible, false);
+  assert.equal(caps.move.anchorVisible, false);
+  assert.equal(caps.inspector.tools.colors.enabled, true);
+  assert.equal(caps.inspector.tools.borders.enabled, true);
+  assert.equal(caps.inspector.tools.effects.enabled, true);
+  assert.equal(caps.inspector.tools.spacing.enabled, true);
+  assert.equal(caps.inspector.controls.backgroundColor.enabled, true);
+  assert.equal(caps.inspector.controls.borderRadius.enabled, true);
 });

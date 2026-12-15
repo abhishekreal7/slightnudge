@@ -4,6 +4,7 @@ import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { resolveRepositoryRoot } from '@/lib/slightnudge/repository-store';
 import { validateMutatingRequest } from '@/lib/slightnudge/auth';
+import { requireSaveEntitlement } from '@/lib/slightnudge/save-entitlement';
 
 export const runtime = 'nodejs';
 
@@ -105,6 +106,8 @@ export async function POST(request: Request) {
     if (!dimensions || !dimensions.width || !dimensions.height || dimensions.width > maxImageDimension || dimensions.height > maxImageDimension || dimensions.width * dimensions.height > maxImagePixels) {
       return NextResponse.json({ error: 'This image could not be decoded safely. Maximum dimensions are 10,000 × 10,000 pixels.' }, { status: 415 });
     }
+    const denial = await requireSaveEntitlement(request);
+    if (denial) return denial;
     await mkdir(assetDirectory, { recursive: true });
     const id = `${randomUUID()}.${extension}`;
     await writeFile(path.join(assetDirectory, id), bytes, { flag: 'wx', mode: 0o644 });

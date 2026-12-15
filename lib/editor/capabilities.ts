@@ -6,11 +6,13 @@
 
 import {
   selectionStyleFor,
-  type HandleDirection,
   type SelectionVariant,
 } from '@/components/slightnudge/selection-style';
 import { isTextTag } from '@/components/slightnudge/text-size-scrubber';
+import { TEXT_LEAF_TAGS } from '@/lib/slightnudge/source-canvas-contract';
 import { classifyLayoutIntent } from './geometry/intent';
+import { sharedResizeNotice } from './geometry/resize-measurement';
+import { planResize, type MeasuredResize, type ResizeEdge, type ResizePlans } from './geometry/resize-plan';
 import type { CssDisplay, CssPosition, LayoutIntent } from './geometry/types';
 
 export type ElementArchetype =
@@ -29,6 +31,8 @@ export type ElementOwnership =
   | 'dynamic'
   | 'protected'
   | 'readonly';
+
+export type StyleMode = 'tailwind' | 'stylesheet' | 'inline' | 'none';
 
 export interface CapabilityControlStatus {
   visible: boolean;
@@ -120,7 +124,10 @@ export interface CapabilityElementInfo {
   role?: string;
   rect?: { width: number; height: number; top?: number; left?: number };
   computed?: Record<string, string | undefined>;
+  textContent?: string;
   textEditable?: boolean;
+  textColorEditable?: boolean;
+  hasInspectableButtonPart?: boolean;
   hasNonTextChildren?: boolean;
   hasMultipleBlockChildren?: boolean;
   childCount?: number;
@@ -130,10 +137,17 @@ export interface CapabilityElementInfo {
   instance?: boolean | string;
   editingDefinitionStyles?: boolean;
   componentInstancesCount?: number;
+  tailwindAvailable?: boolean | null;
+  inlineStyleEditable?: boolean;
+  cssModuleClass?: string;
+  stylesheetEditable?: boolean;
   isIcon?: boolean;
   isText?: boolean;
   isMedia?: boolean;
   isSection?: boolean;
+  projected?: boolean;
+  layoutEditable?: boolean;
+  resizeMeasurement?: MeasuredResize;
   attributes?: Record<string, string | null>;
   parentLayout?: {
     display?: string;
@@ -147,6 +161,10 @@ export interface CapabilityElementInfo {
 
 export interface CapabilityContext {
   zoom?: number;
+  touchControls?: boolean;
+  previewStaticLayout?: boolean;
+  previewStaticResize?: boolean;
+  sourceOwnershipPending?: boolean;
   viewportWidth?: number | null;
   activeBreakpoint?: string;
   activeVariant?: string;
@@ -155,6 +173,7 @@ export interface CapabilityContext {
   repositoryId?: string;
   inlineEditing?: boolean;
   draggingMove?: boolean;
+  freeMove?: boolean;
   resizing?: boolean;
   multiSelectedCount?: number;
   busy?: boolean;
@@ -166,6 +185,7 @@ export interface CapabilityContext {
   scopeLoading?: boolean;
   aspectLockOverride?: boolean;
   currentVariant?: SelectionVariant;
+  requireResizeMeasurement?: boolean;
   parentDisplay?: string;
   supportedResponsiveScopes?: Array<{ name: string; minWidth: number }>;
 }
@@ -181,6 +201,7 @@ export interface ScopeOptionCapability {
 export interface ElementCapabilities {
   archetype: ElementArchetype;
   ownership: ElementOwnership;
+  styleMode: StyleMode;
   isText: boolean;
   isMedia: boolean;
   isSection: boolean;
@@ -202,11 +223,14 @@ export interface ElementCapabilities {
   };
 
   handles: {
-    visible: HandleDirection[];
+    visible: ResizeEdge[];
+    plans: ResizePlans;
+    compact: boolean;
     enabled: boolean;
     reason?: string;
     aspectRatioLocked: boolean;
-    radiusGrip: CapabilityControlStatus;
+    aspectRatioEditable: boolean;
+    radiusGrip: CapabilityControlStatus & { placement: 'canvas' | 'toolbar' };
     textSizeScrubber: CapabilityControlStatus;
   };
 
@@ -236,6 +260,7 @@ export interface ElementCapabilities {
       fontWeight: CapabilityControlStatus;
       fontStyle: CapabilityControlStatus;
       textDecoration: CapabilityControlStatus;
+      overflowWrap: CapabilityControlStatus;
       textColor: CapabilityControlStatus;
       backgroundColor: CapabilityControlStatus;
       borderRadius: CapabilityControlStatus;
@@ -273,27 +298,7 @@ const DEFAULT_RESPONSIVE_SCOPES: ReadonlyArray<{ name: string; minWidth: number 
   { name: '2xl', minWidth: 1536 },
 ];
 
-const PURE_TEXT_LEAF_TAGS = new Set([
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'p',
-  'span',
-  'label',
-  'strong',
-  'em',
-  'b',
-  'i',
-  'small',
-  'blockquote',
-  'code',
-  'figcaption',
-  'dt',
-  'dd',
-]);
+const PURE_TEXT_LEAF_TAGS = new Set<string>(TEXT_LEAF_TAGS);
 
 const SECTION_LANDMARK_TAGS = new Set([
   'section',
@@ -308,6 +313,17 @@ const SECTION_LANDMARK_TAGS = new Set([
 const INTERACTIVE_TEXT_TAGS = new Set(['a', 'button']);
 
 const MEDIA_TAGS = new Set(['img', 'video', 'svg', 'canvas', 'picture', 'source']);
+
+export function isTextColorTarget(element: CapabilityElementInfo): boolean {
+  const tag = element.tag.toLowerCase();
+  if (element.hasInspectableButtonPart || element.isMedia || element.isIcon || MEDIA_TAGS.has(tag)) return false;
+  if (typeof element.textColorEditable === 'boolean') return element.textColorEditable;
+  // Older adapters do not report rendered color ownership. A typography
+  // utility on a container alone is insufficient to identify editable text.
+  if (element.hasNonTextChildren || element.textContent?.trim() === '') return false;
+  return PURE_TEXT_LEAF_TAGS.has(tag) || INTERACTIVE_TEXT_TAGS.has(tag) || tag === 'li' ||
+    element.role === 'heading' || Boolean(element.isText) || isTextTag(tag, element.classes);
+}
 
 const LAYER_ELEMENT_TAGS = new Set([
   'main',
@@ -446,15 +462,18 @@ export function capabilitiesFor(
   const isActionElement = !elementInfo.instance && INTERACTIVE_TEXT_TAGS.has(tag);
 
   const roleIsText = elementInfo.role === 'heading';
-  const isTypographyTag =
+  const isTypographyTag = !elementInfo.hasInspectableButtonPart && (
     Boolean(elementInfo.isText) ||
     roleIsText ||
     PURE_TEXT_LEAF_TAGS.has(tag) ||
     INTERACTIVE_TEXT_TAGS.has(tag) ||
     (tag === 'li' && !elementInfo.hasMultipleBlockChildren) ||
-    isTextTag(tag, classes);
+    (tag === 'div' && elementInfo.textEditable === true && !elementInfo.hasNonTextChildren && Boolean(elementInfo.textContent?.trim())) ||
+    isTextTag(tag, classes));
+  const canColorText = isTextColorTarget(elementInfo);
 
   // Determine ownership & refusals
+  const hasCssFallback = Boolean(elementInfo.cssModuleClass || elementInfo.stylesheetEditable || elementInfo.inlineStyleEditable);
   const refusals: string[] = [];
   let ownership: ElementOwnership = 'editable';
   if (multiCount > 1) {
@@ -463,11 +482,11 @@ export function capabilitiesFor(
   } else if (elementInfo.editability === 'protected') {
     ownership = 'protected';
     refusals.push(elementInfo.refusalReason || 'This element is protected.');
-  } else if (elementInfo.editability === 'dynamic') {
+  } else if (elementInfo.editability === 'dynamic' && !hasCssFallback) {
     ownership = 'dynamic';
     refusals.push(elementInfo.refusalReason || 'Classes or content use a dynamic expression.');
   } else if (
-    elementInfo.safeToEdit === false ||
+    (elementInfo.safeToEdit === false && !hasCssFallback) ||
     elementInfo.editability === 'readonly' ||
     elementInfo.editability === 'unsupported'
   ) {
@@ -478,6 +497,17 @@ export function capabilitiesFor(
     refusals.push('Shared component instance — edit instance props or open component definition styles.');
   } else if (elementInfo.instance && elementInfo.editingDefinitionStyles) {
     ownership = 'component-definition';
+  }
+
+  let styleMode: StyleMode = 'none';
+  if (ownership === 'editable' || ownership === 'component-definition') {
+    if (elementInfo.cssModuleClass || elementInfo.stylesheetEditable) {
+      styleMode = 'stylesheet';
+    } else if (elementInfo.tailwindAvailable !== false && elementInfo.safeToEdit !== false) {
+      styleMode = 'tailwind';
+    } else if (elementInfo.inlineStyleEditable) {
+      styleMode = 'inline';
+    }
   }
 
   let interactionLockReason: string | undefined;
@@ -521,13 +551,19 @@ export function capabilitiesFor(
     inFlow &&
     (Boolean(elementInfo.isSection) ||
       isSectionLandmark ||
-      spansParentWidth ||
-      ((tag === 'ul' || tag === 'ol') && spansParentWidth));
+      (spansParentWidth && !isFlexOrGridItem));
 
   // Pure text handle archetype vs styled button/pill container
   const isButtonLikeContainer =
     INTERACTIVE_TEXT_TAGS.has(tag) &&
     (Boolean(elementInfo.hasNonTextChildren) || /(?:flex|grid)/.test(display) || visibleBgOrBorder);
+  const isPlainTextBlock = tag === 'div' && isTypographyTag &&
+    elementInfo.hasNonTextChildren === false && Boolean(elementInfo.textContent?.trim()) &&
+    (display === 'block' || display === 'inline-block') && inFlow &&
+    !visibleBgOrBorder && (!computed.boxShadow || computed.boxShadow === 'none') &&
+    (!computed.overflow || computed.overflow === 'visible') &&
+    !/(?:^|\s|:)!?(?:h|min-h|max-h|size|aspect)-/.test(classes) &&
+    !(Number.parseFloat(computed.minHeight || '') > 0) && (!computed.maxHeight || computed.maxHeight === 'none');
   const isPureTextHandleArchetype =
     !isMedia &&
     !isSectionLandmark &&
@@ -535,6 +571,7 @@ export function capabilitiesFor(
     (PURE_TEXT_LEAF_TAGS.has(tag) ||
       INTERACTIVE_TEXT_TAGS.has(tag) ||
       (tag === 'li' && !elementInfo.hasMultipleBlockChildren) ||
+      isPlainTextBlock ||
       Boolean(elementInfo.isText) ||
       roleIsText);
 
@@ -572,40 +609,47 @@ export function capabilitiesFor(
     currentVariant: context.currentVariant,
   });
 
-  // Derive visible handle directions strictly by archetype and 40px edge-length threshold:
-  // - text: ONLY ['w', 'e'] when screenH >= 40
-  // - full-width-section: ONLY ['s'] when screenW >= 40
-  // - tiny (< 24px): ['se']
-  // - media & containers: corners + edge handles >= 40px
-  let visibleHandles: HandleDirection[] = [];
-  const canShowResizeChrome =
+  const shortestScreenSide = Math.min(screenW, screenH);
+  // Adjacent resize targets need space between the midpoint and corner.
+  const compact = shortestScreenSide < (context.touchControls ? 96 : 48);
+  const showSelectionControls =
     !invisibleDisplay &&
     archetype !== 'multi-selection' &&
     archetype !== 'readonly' &&
-    ownership !== 'shared-instance' &&
     !context.destinationMode;
-
-  if (canShowResizeChrome) {
-    if (archetype === 'text') {
-      if (screenH >= 40) visibleHandles = ['w', 'e'];
-    } else if (archetype === 'full-width-section') {
-      if (screenW >= 40) visibleHandles = ['s'];
-    } else if (Math.min(screenW, screenH) < 24) {
-      visibleHandles = ['se'];
-    } else {
-      visibleHandles = ['nw', 'ne', 'se', 'sw'];
-      if (screenW >= 40) visibleHandles.push('n', 's');
-      if (screenH >= 40) visibleHandles.push('w', 'e');
-    }
-  }
-
-  const aspectRatioLocked = context.aspectLockOverride ?? isMedia;
+  const canShowDirectControls = showSelectionControls && ownership !== 'shared-instance';
   const canMutateElement = ownership === 'editable' || ownership === 'component-definition';
   const canEditStyles = canMutateElement && !interactionLockReason;
+  const singleInstance = (elementInfo.componentInstancesCount ?? 1) === 1;
+  const canPreviewStaticLayout = ownership === 'shared-instance' && singleInstance && elementInfo.tailwindAvailable !== false && !hasCssFallback;
+  const previewStaticLayout = context.previewStaticLayout === true && canPreviewStaticLayout;
+  const previewStaticResize = (context.previewStaticLayout === true || context.previewStaticResize === true) && canPreviewStaticLayout;
+  const canResize = showSelectionControls && !elementInfo.projected && elementInfo.layoutEditable !== false;
+  const canEditLayout = (canMutateElement || previewStaticResize) && !interactionLockReason;
+  const measurement = elementInfo.resizeMeasurement;
+  const aspectRatioLocked = isMedia && (context.aspectLockOverride !== false || Boolean(measurement?.aspectFromWidth && !measurement.height));
+  const resizeCanUseInline = elementInfo.tailwindAvailable === false && elementInfo.inlineStyleEditable && !activeBreakpoint && !activeVariant;
+  const plans = canResize && (styleMode === 'tailwind' || previewStaticResize || resizeCanUseInline) && singleInstance && (!context.requireResizeMeasurement || measurement)
+    ? planResize(classes, tag, display, activeBreakpoint || activeVariant, parentDisplay, elementInfo.parentLayout?.flexDirection,
+      [], computed.direction, { measured: measurement, textOnly: archetype === 'text', aspectLocked: aspectRatioLocked }) : {};
+  const edges = (Object.keys(plans) as ResizeEdge[]).filter(edge => archetype !== 'full-width-section' || edge === 's');
+  const preferred = (['se', 'sw', 'e', 'w', 's'] as const).find(edge => edges.includes(edge));
+  const hasHorizontal = edges.some(edge => edge === 'e' || edge === 'w');
+  const hasVertical = edges.includes('s');
+  const cornerClearance = context.touchControls ? 46 : 26;
+  const cornerCrowded = !compact && hasHorizontal && hasVertical && !isMedia && (
+    baseChrome.variant === 'capsule' ||
+    (baseChrome.effectiveRadius * zoom >= 16 && shortestScreenSide / 2 - baseChrome.effectiveRadius * zoom * (1 - Math.SQRT1_2) < cornerClearance)
+  );
+  const cleanEdges = cornerCrowded ? edges.filter(edge => edge !== 'se' && edge !== 'sw') : edges;
+  const visibleHandles = compact && preferred ? [preferred] : cleanEdges;
+  const overflowClipped = /^(hidden|clip)$/.test((computed.overflow || computed.overflowX || '').trim().toLowerCase());
+  const hasExplicitRadius = Number.parseFloat(computed.borderRadius || '0') > 0;
+  const hasButtonBox = isButtonLikeContainer || tag === 'button' || (isActionElement && hasExplicitRadius && display !== 'inline');
   const radiusGripVisible =
-    canShowResizeChrome &&
-    Math.min(screenW, screenH) >= 24 &&
-    visibleBgOrBorder;
+    canShowDirectControls &&
+    shortestScreenSide > 0 &&
+    (hasButtonBox || visibleBgOrBorder || (overflowClipped && hasExplicitRadius));
 
   // Layout intent classification (reuses geometry/intent.ts)
   const layoutIntent =
@@ -672,21 +716,24 @@ export function capabilitiesFor(
   // Move options
   const canStructuralMove =
     usesDrafts &&
-    canMutateElement &&
+    (canMutateElement || previewStaticLayout) &&
+    elementInfo.layoutEditable !== false &&
     !context.inlineEditing &&
     !context.destinationMode;
   const anchorVisible =
-    usesDrafts &&
-    canMutateElement &&
-    !context.inlineEditing &&
+    canStructuralMove &&
+    !elementInfo.projected &&
+    isMovableTag(tag) &&
+    !invisibleDisplay &&
     archetype !== 'multi-selection';
   const dragEnabled =
-    canStructuralMove &&
-    isMovableTag(tag) &&
+    anchorVisible &&
     isBaseStateAndScope &&
     !interactionLockReason;
   const dragReason = !dragEnabled
-    ? !isBaseStateAndScope
+    ? elementInfo.projected
+      ? 'The page applies a 3D transform here. Edit layout values in the inspector.'
+      : !isBaseStateAndScope
       ? 'To move an element, choose All sizes and the Default state.'
       : primaryRefusal || 'Move is unavailable for this element.'
     : undefined;
@@ -695,12 +742,13 @@ export function capabilitiesFor(
   const availableScopes = context.supportedResponsiveScopes || DEFAULT_RESPONSIVE_SCOPES;
   const matchingWidthScopes = availableScopes.filter((s) => viewportWidth >= s.minWidth);
   const highestScope = matchingWidthScopes[matchingWidthScopes.length - 1];
-  const upScopeEnabled = usesDrafts && Boolean(highestScope);
-  const upScopeReason = !usesDrafts
+  const tailwindScopeReason = styleMode !== 'tailwind' ? 'Responsive breakpoints require Tailwind CSS.' : undefined;
+  const upScopeEnabled = usesDrafts && Boolean(highestScope) && styleMode === 'tailwind';
+  const upScopeReason = tailwindScopeReason || (!usesDrafts
     ? 'Responsive scopes require an active draft preview session.'
     : !highestScope
       ? 'Base desktop and mobile widths below 640px edit All sizes directly.'
-      : undefined;
+      : undefined);
 
   const scopeOptions: ScopeOptionCapability[] = [
     { value: '', label: 'All sizes', enabled: true },
@@ -733,16 +781,27 @@ export function capabilitiesFor(
     });
   }
 
+  const stateDisabledReason = isReadonlyOwner
+    ? primaryRefusal
+    : styleMode !== 'tailwind'
+      ? 'Interactive state classes require Tailwind CSS.'
+      : undefined;
   const stateOptions: ElementCapabilities['inspector']['stateOptions'] = [
     { value: '', label: 'Default', enabled: true },
-    { value: 'hover', label: 'Hover', enabled: !isReadonlyOwner, reason: isReadonlyOwner ? primaryRefusal : undefined },
-    { value: 'focus-visible', label: 'Focus', enabled: !isReadonlyOwner, reason: isReadonlyOwner ? primaryRefusal : undefined },
-    { value: 'active', label: 'Active', enabled: !isReadonlyOwner, reason: isReadonlyOwner ? primaryRefusal : undefined },
+    { value: 'hover', label: 'Hover', enabled: !isReadonlyOwner && styleMode === 'tailwind', reason: stateDisabledReason },
+    { value: 'focus-visible', label: 'Focus', enabled: !isReadonlyOwner && styleMode === 'tailwind', reason: stateDisabledReason },
+    { value: 'active', label: 'Active', enabled: !isReadonlyOwner && styleMode === 'tailwind', reason: stateDisabledReason },
   ];
 
   const nonMulti = archetype !== 'multi-selection';
-  const styleCtrl = (visible: boolean): CapabilityControlStatus =>
-    status(visible, hasSingleEditableStyleContext, primaryRefusal || 'Element cannot be styled here.');
+  const definitionToolbar = ownership !== 'shared-instance' || context.sourceOwnershipPending === true;
+  const canBatchStyle = ownership === 'multi-selection' && !interactionLockReason;
+  const styleCtrl = (visible: boolean, batch = false): CapabilityControlStatus =>
+    status(
+      visible,
+      batch ? (hasSingleEditableStyleContext || canBatchStyle) : hasSingleEditableStyleContext,
+      primaryRefusal || 'Element cannot be styled here.'
+    );
 
   const opacityUnsupportedReason = 'Opacity property edits are not yet supported by the safe style engine.';
   const constraintReason = isInteractionState
@@ -752,6 +811,7 @@ export function capabilitiesFor(
   return {
     archetype,
     ownership,
+    styleMode,
     isText: isTypographyTag,
     isMedia,
     isSection,
@@ -773,12 +833,19 @@ export function capabilitiesFor(
 
     handles: {
       visible: visibleHandles,
-      enabled: canEditStyles && visibleHandles.length > 0,
-      reason: visibleHandles.length > 0 && !canEditStyles ? primaryRefusal : undefined,
+      plans,
+      compact,
+      enabled: canEditLayout && visibleHandles.length > 0,
+      reason: visibleHandles.length > 0 && !canEditLayout ? interactionLockReason || primaryRefusal : measurement?.sharedLayout ? sharedResizeNotice : undefined,
       aspectRatioLocked,
-      radiusGrip: status(radiusGripVisible, canEditStyles, primaryRefusal),
+      aspectRatioEditable: isMedia && Boolean(measurement?.height && (plans.se || plans.sw)),
+      radiusGrip: {
+        ...status(radiusGripVisible, canEditStyles, primaryRefusal),
+        placement: compact || hasButtonBox || elementInfo.projected || elementInfo.hasInspectableButtonPart ? 'toolbar' : 'canvas',
+      },
       textSizeScrubber: status(
-        isTypographyTag && canShowResizeChrome && !context.inlineEditing && !context.draggingMove && screenW >= 40 && screenH >= 18,
+        archetype === 'text' && isTypographyTag && canShowDirectControls && canResize && !context.touchControls &&
+          !context.inlineEditing && !context.draggingMove && !context.freeMove && !compact,
         canEditStyles,
         primaryRefusal
       ),
@@ -800,21 +867,23 @@ export function capabilitiesFor(
 
     toolbar: {
       visible: nonMulti && !isIcon,
-      instanceOnlyBanner: ownership === 'shared-instance',
+      instanceOnlyBanner: ownership === 'shared-instance' && !context.sourceOwnershipPending,
       controls: {
-        editText: status(canEditText, canEditInlineTextContent, editTextDisabledReason),
+        editText: status(canEditText, canEditInlineTextContent && !context.sourceOwnershipPending,
+          context.sourceOwnershipPending ? 'Checking element ownership.' : editTextDisabledReason),
         moveGrip: status(nonMulti && usesDrafts, dragEnabled, primaryRefusal || 'Drag is unavailable for this element.'),
-        fontFamily: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        fontSize: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        alignment: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        fontWeight: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        fontStyle: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        textDecoration: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        textColor: styleCtrl(isTypographyTag && ownership !== 'shared-instance'),
-        backgroundColor: styleCtrl(ownership !== 'shared-instance'),
-        borderRadius: styleCtrl(ownership !== 'shared-instance'),
-        padding: styleCtrl(!isTypographyTag && ownership !== 'shared-instance'),
-        gap: styleCtrl(!isTypographyTag && isFlexOrGridContainer && ownership !== 'shared-instance'),
+        fontFamily: styleCtrl(isTypographyTag && definitionToolbar),
+        fontSize: styleCtrl(isTypographyTag && definitionToolbar),
+        alignment: styleCtrl(isTypographyTag && definitionToolbar),
+        fontWeight: styleCtrl(isTypographyTag && definitionToolbar),
+        fontStyle: styleCtrl(isTypographyTag && definitionToolbar),
+        textDecoration: styleCtrl(isTypographyTag && definitionToolbar),
+        overflowWrap: styleCtrl(isTypographyTag && definitionToolbar),
+        textColor: styleCtrl(canColorText && definitionToolbar),
+        backgroundColor: styleCtrl(definitionToolbar),
+        borderRadius: styleCtrl(definitionToolbar),
+        padding: styleCtrl(!isTypographyTag && definitionToolbar),
+        gap: styleCtrl(!isTypographyTag && isFlexOrGridContainer && definitionToolbar),
         moveTo: status(usesDrafts && ownership !== 'shared-instance', canEditStyles, primaryRefusal),
         duplicate: status(ownership !== 'shared-instance', structuralEnabled, structuralReason),
         wrap: status(ownership !== 'shared-instance', structuralEnabled, structuralReason),
@@ -833,13 +902,13 @@ export function capabilitiesFor(
       tools: {
         inspect: status(true, true),
         layout: status(nonMulti, canEditStyles, primaryRefusal),
-        spacing: status(nonMulti, canEditStyles, primaryRefusal),
+        spacing: status(true, canEditStyles || canBatchStyle, primaryRefusal),
         type: status(nonMulti && isTypographyTag, canEditStyles, primaryRefusal),
-        colors: status(nonMulti, canEditStyles, primaryRefusal),
-        borders: status(nonMulti, canEditStyles, primaryRefusal),
-        effects: status(nonMulti, canEditStyles && !isInteractionState, constraintReason),
+        colors: status(true, canEditStyles || canBatchStyle, primaryRefusal),
+        borders: status(true, canEditStyles || canBatchStyle, primaryRefusal),
+        effects: status(true, (canEditStyles || canBatchStyle) && !isInteractionState, constraintReason),
         states: status(nonMulti, canEditStyles, primaryRefusal),
-        code: status(true, true),
+        code: status(nonMulti, nonMulti, primaryRefusal),
         drafts: status(usesDrafts, true),
         settings: status(true, true),
       },
@@ -847,19 +916,19 @@ export function capabilitiesFor(
         header: status(true, true),
         size: status(nonMulti, canEditStyles, primaryRefusal),
         layout: status(nonMulti, canEditStyles, primaryRefusal),
-        spacing: status(nonMulti, canEditStyles, primaryRefusal),
+        spacing: status(true, canEditStyles || canBatchStyle, primaryRefusal),
         typography: status(nonMulti && isTypographyTag, canEditStyles, primaryRefusal),
-        fill: status(nonMulti, canEditStyles, primaryRefusal),
-        border: status(nonMulti, canEditStyles, primaryRefusal),
-        effects: status(nonMulti, canEditStyles && !isInteractionState, constraintReason),
+        fill: status(true, canEditStyles || canBatchStyle, primaryRefusal),
+        border: status(true, canEditStyles || canBatchStyle, primaryRefusal),
+        effects: status(true, (canEditStyles || canBatchStyle) && !isInteractionState, constraintReason),
         states: status(nonMulti, canEditStyles, primaryRefusal),
-        source: status(true, true),
-        icon: status(!elementInfo.instance && isIcon, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
-        action: status(!elementInfo.instance && isActionElement, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
-        imageContent: status(!elementInfo.instance && isImage, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
-        imageFraming: status(!elementInfo.instance && isImage, canEditStyles, primaryRefusal),
+        source: status(nonMulti, nonMulti, primaryRefusal),
+        icon: status(nonMulti && !elementInfo.instance && isIcon, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
+        action: status(nonMulti && !elementInfo.instance && isActionElement, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
+        imageContent: status(nonMulti && !elementInfo.instance && isImage, canEditStyles && isBaseStateAndScope, editTextDisabledReason),
+        imageFraming: status(nonMulti && !elementInfo.instance && isImage, canEditStyles, primaryRefusal),
         componentProps: status(
-          Boolean(elementInfo.instance) || !['svg', 'img', 'source'].includes(tag),
+          nonMulti && (Boolean(elementInfo.instance) || !['svg', 'img', 'source'].includes(tag)),
           !interactionLockReason && isBaseStateAndScope && (elementInfo.componentInstancesCount ?? 1) <= 1,
           interactionLockReason ||
             (!isBaseStateAndScope
@@ -891,9 +960,9 @@ export function capabilitiesFor(
         flexGrow: status(nonMulti && isFlexItem, canEditStyles && !isInteractionState, constraintReason),
         flexShrink: status(nonMulti && isFlexItem, canEditStyles && !isInteractionState, constraintReason),
         overflow: styleCtrl(nonMulti),
-        padding: styleCtrl(nonMulti),
-        paddingSides: styleCtrl(nonMulti),
-        marginSides: styleCtrl(nonMulti),
+        padding: styleCtrl(true, true),
+        paddingSides: styleCtrl(true, true),
+        marginSides: styleCtrl(true, true),
         fontFamily: styleCtrl(nonMulti && isTypographyTag),
         fontSize: styleCtrl(nonMulti && isTypographyTag),
         fontWeight: styleCtrl(nonMulti && isTypographyTag),
@@ -903,15 +972,15 @@ export function capabilitiesFor(
         fontStyle: styleCtrl(nonMulti && isTypographyTag),
         textDecoration: styleCtrl(nonMulti && isTypographyTag),
         alignment: styleCtrl(nonMulti && isTypographyTag),
-        textColor: styleCtrl(nonMulti && isTypographyTag),
-        backgroundColor: styleCtrl(nonMulti),
-        backgroundImage: status(nonMulti, canEditStyles && !isInteractionState, constraintReason),
-        borderWidth: styleCtrl(nonMulti),
-        borderColor: styleCtrl(nonMulti),
-        borderRadius: styleCtrl(nonMulti),
-        boxShadow: status(nonMulti, canEditStyles && !isInteractionState, constraintReason),
-        opacity: styleCtrl(nonMulti),
-        blur: styleCtrl(nonMulti),
+        textColor: styleCtrl(canColorText, true),
+        backgroundColor: styleCtrl(true, true),
+        backgroundImage: status(true, (canEditStyles || canBatchStyle) && !isInteractionState, constraintReason),
+        borderWidth: styleCtrl(true, true),
+        borderColor: styleCtrl(true, true),
+        borderRadius: styleCtrl(true, true),
+        boxShadow: status(true, (canEditStyles || canBatchStyle) && !isInteractionState, constraintReason),
+        opacity: styleCtrl(true, true),
+        blur: styleCtrl(true, true),
         transitionDuration: styleCtrl(nonMulti),
         transitionTimingFunction: styleCtrl(nonMulti),
       },

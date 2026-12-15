@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), 'sn-fidelity-metadata-'));
 try {
   const fixtures = [
     [{ vite: '1' }, ['src/main.tsx'], 'Vite', true],
-    [{ next: '1' }, ['pages/index.tsx'], 'Next.js', true],
+    [{ next: '1' }, ['pages/index.tsx'], 'Next.js', false],
     [{ next: '1' }, ['app/page.tsx'], 'Next.js', false],
     [{ '@remix-run/react': '1', vite: '1' }, ['app/root.tsx'], 'Remix', true],
     [{ astro: '1' }, ['src/pages/index.astro'], 'Astro', true],

@@ -99,7 +99,7 @@ async function runFixtureTests() {
   });
 
   // -------------------------------------------------------------------------
-  // TEST 3: className built with cn()/clsx and a condition -> REFUSED SAFELY
+  // TEST 3: className built with cn()/clsx with an editable static argument
   // -------------------------------------------------------------------------
   console.log('\n--- Fixture 3: className built with cn()/clsx and a condition ---');
   const f3Path = path.join(fixturesDir, '3-conditional-cn.tsx');
@@ -113,16 +113,8 @@ async function runFixtureTests() {
       stepSize: 'normal',
     });
 
-    assert(result.success === false, 'Edit not executed');
-    assert(result.refusedSafely === true, 'Refused safely without guessing');
-    assert(
-      Boolean(result.reason?.includes("can't edit this safely")),
-      'Reported "can\'t edit this safely" to user',
-      result.reason
-    );
-
-    const untouched = fs.readFileSync(f3Path, 'utf-8');
-    assert(untouched === original, 'Source file left completely untouched (0 bytes modified)');
+    assert(result.success === true, 'Static helper argument is editable');
+    assert(fs.readFileSync(f3Path, 'utf-8') === original.replace("'ml-2 ", "'ml-2.5 "), 'Conditional arguments preserved exactly');
   });
 
   // -------------------------------------------------------------------------

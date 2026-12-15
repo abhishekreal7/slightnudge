@@ -1,0 +1,51 @@
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.signIn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding-inline: 12px;
+  border: 1px solid #dce2de;
+  border-radius: 7px;
+  background: #fff;
+  color: #17231e;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.signIn:hover { background: #f1f4f1; }
+.signIn:focus-visible { outline: 2px solid #43886e; outline-offset: 3px; }
+
+@media (max-width: 1120px) {
+  .actions:has(.signIn) > :global(.sn-marketing-cta) { display: none; }
+}
+
+@media (min-width: 681px) and (max-width: 880px) {
+  :global(.sn-marketing-header):has(.signIn) :global(.sn-mobile-menu-button) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  :global(.sn-marketing-header):has(.signIn) :global(.sn-header-nav) {
+    display: none;
+    position: absolute;
+    inset: 100% 0 auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 12px 20px;
+    border-bottom: 1px solid #dce2de;
+    background: #fff;
+  }
+
+  :global(.sn-marketing-header):has(.signIn) :global(.sn-header-nav.is-open) { display: flex; }
+  :global(.sn-marketing-header):has(.signIn) :global(.sn-header-nav) > a { padding: 8px; }
+}

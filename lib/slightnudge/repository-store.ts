@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { assertSourceScope, canonicalFile, registeredProjectRoot } from './source-paths';
+import { assertSourceScope, canonicalFile, registeredCloneRoot, registeredProjectRoot } from './source-paths';
 
 const execFileAsync = promisify(execFile);
 const storageRoot = path.join(process.cwd(), '.slightnudge');
@@ -16,6 +16,7 @@ export interface LocalRepository {
   url: string;
   defaultBranch: string;
   localPath: string;
+  repoRoot?: string;
   importedAt: string;
 }
 
@@ -73,6 +74,7 @@ export async function importPublicRepository(input: string): Promise<LocalReposi
       windowsHide: true,
     });
   } catch (error) {
+    await rm(localPath, { recursive: true, force: true }).catch(() => undefined);
     const detail = (error as Error).message;
     throw new Error(detail.includes('timed out') ? 'The clone took too long. Try again with a smaller repository.' : 'Could not clone that public repository. Check the URL and try again.');
   }
@@ -92,10 +94,14 @@ export async function importPublicRepository(input: string): Promise<LocalReposi
     url: `https://github.com/${owner}/${name}`,
     defaultBranch,
     localPath,
+    repoRoot: localPath,
     importedAt: new Date().toISOString(),
   };
-  const nextIndex = [...repositories, repository];
-  const tempPath = `${indexPath}.tmp`;
+  const latestRepositories = await readIndex();
+  const alreadyPresent = latestRepositories.find((item) => item.id === id);
+  if (alreadyPresent) return alreadyPresent;
+  const nextIndex = [...latestRepositories, repository];
+  const tempPath = `${indexPath}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tempPath, JSON.stringify(nextIndex, null, 2), 'utf8');
   await rename(tempPath, indexPath);
   return repository;
@@ -117,6 +123,53 @@ export async function resolveRepositoryRoot(repositoryId: string) {
   return registeredProjectRoot(process.cwd(), repositoryId);
 }
 
+export async function resolveCloneRoot(repositoryId: string) {
+  return registeredCloneRoot(process.cwd(), repositoryId);
+}
+
+/** Switch the active sub-application directory inside a registered monorepo clone. */
+export async function setRepositoryAppRoot(repositoryId: string, appPath: string) {
+  const cloneRoot = await resolveCloneRoot(repositoryId);
+  const repositories = await readIndex();
+  const index = repositories.findIndex(item => item.id === repositoryId);
+  if (index < 0) throw new Error('That repository could not be found.');
+  const current = repositories[index];
+  const currentRoot = await realpath(current.localPath);
+  const storeRoot = await realpath(workspaceRoot);
+  const normalized = appPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
+  if (normalized.includes('\0') || path.isAbsolute(appPath) || normalized.split('/').some(part => part === '.' || part === '..')) {
+    throw new Error('Choose a valid workspace application path inside this repository.');
+  }
+  const target = normalized ? path.resolve(cloneRoot, normalized) : cloneRoot;
+  const resolvedTarget = await realpath(target).catch(() => undefined);
+  const relToStore = resolvedTarget ? path.relative(storeRoot, resolvedTarget) : '';
+  const relToClone = resolvedTarget ? path.relative(cloneRoot, resolvedTarget) : '';
+  if (!resolvedTarget || !relToStore || relToStore.startsWith('..') || path.isAbsolute(relToStore) ||
+      relToClone.startsWith('..') || path.isAbsolute(relToClone)) {
+    throw new Error('The selected application must stay inside this repository.');
+  }
+  const pkgInfo = await lstat(path.join(resolvedTarget, 'package.json')).catch(() => null);
+  if (!pkgInfo || !pkgInfo.isFile() || pkgInfo.isSymbolicLink()) {
+    throw new Error('The selected workspace folder does not have a regular package.json.');
+  }
+  for (const dir of ['.slightnudge-source-adapter', '.slightnudge-vite-adapter']) {
+    const adapterExists = await lstat(path.join(currentRoot, dir)).then(() => true, () => false);
+    if (adapterExists && currentRoot !== resolvedTarget) {
+      throw new Error('Remove source mapping in the active app before switching workspace applications.');
+    }
+  }
+  const updated: LocalRepository = { ...current, repoRoot: cloneRoot, localPath: resolvedTarget };
+  const nextIndex = [...repositories];
+  nextIndex[index] = updated;
+  const tempPath = `${indexPath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tempPath, JSON.stringify(nextIndex, null, 2), 'utf8');
+  await rename(tempPath, indexPath);
+  return {
+    repository: updated,
+    appPath: path.relative(cloneRoot, resolvedTarget).split(path.sep).join('/'),
+  };
+}
+
 export async function resolveRepositorySourcePath(repositoryId: string, sourcePath: string) {
   if (!/^[a-z0-9_.-]{1,205}$/i.test(repositoryId) || repositoryId === '.' || repositoryId === '..') {
     throw new Error('That repository could not be found.');
@@ -128,7 +181,7 @@ export async function resolveRepositorySourcePath(repositoryId: string, sourcePa
   if (!normalized || normalized.split('/').some((part) => !part || part === '.' || part === '..')) {
     throw new Error('That source path is not valid.');
   }
-  if (!/\.(tsx?|jsx?|css|scss|mdx?)$/i.test(normalized) || /(^|\/)(node_modules|\.next|dist)\//.test(normalized)) {
+  if (!/\.(?:tsx?|jsx?|astro|vue|svelte|html?|ejs|hbs|njk|php|css|scss|mdx?)$/i.test(normalized) || /(^|\/)(node_modules|\.next|dist)\//.test(normalized)) {
     throw new Error('Only supported application source files can be inspected.');
   }
 
@@ -161,8 +214,26 @@ export function validateLocalPreviewUrl(input: string) {
   }
   const hostname = url.hostname.toLowerCase();
   const port = Number(url.port);
-  if (url.protocol !== 'http:' || (hostname !== 'localhost' && hostname !== '127.0.0.1') || url.username || url.password || !url.port || !Number.isInteger(port) || port < 1024 || port > 65535 || url.search || url.hash) {
+  if (url.protocol !== 'http:' || (hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '[::1]') || url.username || url.password || !url.port || !Number.isInteger(port) || port < 1024 || port > 65535 || url.search || url.hash) {
     throw new Error('Use an HTTP loopback URL such as http://127.0.0.1:3001, with a port from 1024 to 65535.');
   }
   return url;
+}
+
+/** Loopback address variants to handle IPv4 (127.0.0.1) vs IPv6 (localhost / ::1) binding mismatches on Windows. */
+export function loopbackCandidates(url: URL): URL[] {
+  const host = url.hostname.toLowerCase();
+  const alts = host === '127.0.0.1'
+    ? ['localhost', '[::1]']
+    : host === 'localhost'
+      ? ['127.0.0.1', '[::1]']
+      : ['localhost', '127.0.0.1'];
+  return [
+    url,
+    ...alts.map((alt) => {
+      const next = new URL(url.toString());
+      next.hostname = alt;
+      return next;
+    }),
+  ];
 }

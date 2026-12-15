@@ -3,6 +3,7 @@ import {
   enqueueFileOperation,
   getFileQueueStatus,
   subscribeQueueState,
+  waitForAllFileOperations,
   cancelPendingFileOperations,
   type QueueNotification,
 } from '../lib/slightnudge/client';
@@ -145,6 +146,15 @@ async function runTests() {
     assert.equal(op2Started, false, 'Cancelled operation must not start');
   }
   console.log('PASS: Cancel pending operations');
+
+  {
+    let release!: () => void;
+    const pending = enqueueFileOperation('app/slow-draft.tsx', () => new Promise<void>(resolve => { release = resolve; }));
+    assert.equal(await waitForAllFileOperations(10), false, 'Expiration does not mean the last draft settled');
+    release();
+    assert.equal(await waitForAllFileOperations(1000), true);
+    await pending;
+  }
 
   console.log('\nALL CLIENT QUEUE TESTS PASSED!\n');
 }

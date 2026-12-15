@@ -2,7 +2,7 @@ import { perfSync } from './perf-stages';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicWrite, assertWriteTargetInsideWorkspace, assertNoUnfinishedApply, fileHistoryDigest, getHistoryPath, getWorkspacePath, invokePreWriteHook, pendingMetadata, readHistory, readPendingSourceEdit, withHistoryMutation, writeHistory, type EditRecord } from './edit-history';
+import { atomicWrite, assertWriteTargetInsideWorkspace, assertNoUnfinishedApply, fileHistoryDigest, getHistoryPath, getWorkspacePath, invokePreWriteHook, PendingSourceEditMissingError, pendingMetadata, readHistory, readPendingSourceEdit, withHistoryMutation, writeHistory, type EditRecord } from './edit-history';
 import { findProjectRoot, verifySyntacticParse, verifyTailwindClass } from './tailwind-verifier';
 import { groupDigest, groupJournalPath, readGroupJournal, validGroupId, type GroupMember, type SourceGroupJournal } from './source-group-journal';
 import { validateComponentDependencies, componentOverlayKey } from './component-ownership';
@@ -124,9 +124,7 @@ function resume(j: SourceGroupJournal, undo = false): SourceGroupResult {
             continue;
         invokePreWriteHook(absolute(m));
         for(const member of j.members) validateComponentDependencies(member.metadata.componentDependencies,overlays,{root:path.resolve(getWorkspacePath(),j.root),caller:absolute(member)});
-        if (fs.readFileSync(absolute(m), 'utf8') !== previous)
-            throw new Error('A source file changed immediately before writing. Nothing was overwritten.');
-        atomicWrite(absolute(m), desired);
+        atomicWrite(absolute(m), desired, previous);
         checkpoint('after-file', j.id, index);
     }
     if (!versions(j).every(version => version === (undo ? 'before' : 'after')))
@@ -201,6 +199,7 @@ export async function saveSourceGroup(id: string, targets: GroupTarget[], scope:
         let absent = false;
         try { fs.statSync(groupJournalPath(directory(), id)); }
         catch (failure) { absent = (failure as NodeJS.ErrnoException).code === 'ENOENT'; }
+        if (absent && error instanceof PendingSourceEditMissingError) return fail(id, error, 'PREVIEW_EXPIRED');
         return fail(id, error, absent ? 'GROUP_REFUSED' : 'GROUP_RECOVERY_REQUIRED');
     }
 }

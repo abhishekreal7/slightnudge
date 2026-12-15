@@ -9,9 +9,11 @@ import {
   Undo2,
   Boxes,
   ChevronLeft,
+  Plus,
 } from 'lucide-react';
 import { SourceLayers } from './SourceLayers';
 import type { CanvasLayer } from '@/lib/slightnudge/source-canvas-contract';
+import { INSERTABLE_ELEMENT_PRESETS } from '@/lib/slightnudge/insert-presets';
 import { appleTypographyStyle } from './FramerControls';
 
 export type LeftTool = 'layers' | 'pages' | 'assets' | null;
@@ -38,6 +40,9 @@ export interface LeftToolDockProps<TPage extends LeftDockPageItem = LeftDockPage
   repositoryId?: string;
   uncertainUndoId?: string | null;
   onUndo?: () => void;
+  onInsertAsset?: (presetId: string) => void;
+  insertDisabled?: boolean;
+  insertDisabledReason?: string;
 }
 
 export function LeftToolDock<TPage extends LeftDockPageItem>({
@@ -55,6 +60,9 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
   repositoryId,
   uncertainUndoId,
   onUndo,
+  onInsertAsset,
+  insertDisabled = false,
+  insertDisabledReason,
 }: LeftToolDockProps<TPage>) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -81,7 +89,7 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
           <div
             role="toolbar"
             aria-label="Navigation Tools"
-            className="w-[44px] py-2 px-1 rounded-full bg-white/95 backdrop-blur-2xl border border-[#DCE3DF] shadow-[0_14px_36px_-8px_rgba(15,23,42,0.12),0_4px_12px_rgba(15,23,42,0.05)] flex flex-col items-center gap-1 transition-all duration-200"
+            className="w-[44px] py-2 px-1 rounded-full bg-white/[0.98] border border-[#DCE3DF] shadow-[0_14px_36px_-8px_rgba(15,23,42,0.12),0_4px_12px_rgba(15,23,42,0.05)] flex flex-col items-center gap-1 transition-all duration-200"
           >
             <button
               type="button"
@@ -94,16 +102,18 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
               <Layers2 size={16} strokeWidth={1.85} />
             </button>
 
-            <button
-              type="button"
-              aria-label="Pages"
-              aria-pressed={false}
-              title="Site Pages"
-              onClick={() => onToggleTool('pages')}
-              className="w-[34px] h-[34px] rounded-full flex items-center justify-center text-[#5A6960] hover:text-[#16845B] hover:bg-[#EFF5F0] active:scale-95 transition-all cursor-pointer"
-            >
-              <FileText size={15} strokeWidth={1.85} />
-            </button>
+            {pages.length > 0 && (
+              <button
+                type="button"
+                aria-label="Pages"
+                aria-pressed={false}
+                title="Site Pages"
+                onClick={() => onToggleTool('pages')}
+                className="w-[34px] h-[34px] rounded-full flex items-center justify-center text-[#5A6960] hover:text-[#16845B] hover:bg-[#EFF5F0] active:scale-95 transition-all cursor-pointer"
+              >
+                <FileText size={15} strokeWidth={1.85} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -128,7 +138,7 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
           role="dialog"
           aria-label={activeTool === 'layers' ? 'Layers' : activeTool === 'pages' ? 'Pages' : 'Assets'}
           style={appleTypographyStyle}
-          className="fixed left-[24px] top-[20px] z-50 w-[252px] h-[min(560px,calc(100vh-110px))] flex flex-col bg-white/96 backdrop-blur-2xl border border-[#DCE3DF] rounded-[16px] shadow-[0_20px_50px_-10px_rgba(15,23,42,0.14),0_6px_16px_rgba(15,23,42,0.06)] p-2.5 text-xs text-[#1D2B24] antialiased"
+          className="fixed left-[24px] top-[60px] z-50 w-[252px] h-[min(560px,calc(100vh-84px))] flex flex-col bg-white/[0.98] border border-[#DCE3DF] rounded-[16px] shadow-[0_20px_50px_-10px_rgba(15,23,42,0.14),0_6px_16px_rgba(15,23,42,0.06)] p-2.5 text-xs text-[#1D2B24] antialiased"
         >
           {/* Header tabs + Collapse/Close */}
           <div className="flex items-center justify-between pb-2 mb-1.5 border-b border-[#E7ECE9]">
@@ -147,20 +157,22 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
                 <Layers2 size={11} />
                 <span>Layers</span>
               </button>
-              <button
-                type="button"
-                aria-label="Pages"
-                aria-pressed={activeTool === 'pages'}
-                onClick={() => onToggleTool('pages')}
-                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition cursor-pointer flex items-center gap-1 ${
-                  activeTool === 'pages'
-                    ? 'bg-white text-[#14221B] font-semibold shadow-xs'
-                    : 'text-[#64746C] hover:text-[#1D2B24]'
-                }`}
-              >
-                <FileText size={11} />
-                <span>Pages</span>
-              </button>
+              {pages.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Pages"
+                  aria-pressed={activeTool === 'pages'}
+                  onClick={() => onToggleTool('pages')}
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition cursor-pointer flex items-center gap-1 ${
+                    activeTool === 'pages'
+                      ? 'bg-white text-[#14221B] font-semibold shadow-xs'
+                      : 'text-[#64746C] hover:text-[#1D2B24]'
+                  }`}
+                >
+                  <FileText size={11} />
+                  <span>Pages</span>
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Assets"
@@ -248,28 +260,30 @@ export function LeftToolDock<TPage extends LeftDockPageItem>({
             {activeTool === 'assets' && (
               <div className="flex-1 overflow-y-auto space-y-2 pr-1 py-1">
                 <div className="flex items-center justify-between mb-2">
-                  <p className="text-[11px] text-[#64746C]">Section patterns & blocks</p>
-                  <span className="text-[9.5px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-semibold">Reference</span>
+                  <p className="text-[11px] text-[#64746C]">
+                    {selectedLayer ? `Insert into <${activeElement.tag || 'element'}>` : 'Click block to insert into page'}
+                  </p>
                 </div>
-                {[
-                  { name: 'Hero Banner', tag: 'section', desc: 'Display headline + primary CTA' },
-                  { name: 'Feature Grid', tag: 'div', desc: '3-column responsive card layout' },
-                  { name: 'Call to Action', tag: 'section', desc: 'High-contrast conversion band' },
-                  { name: 'Pill Button', tag: 'button', desc: 'Accessible rounded action button' },
-                  { name: 'Navigation Bar', tag: 'nav', desc: 'Brand logo + link cluster' },
-                ].map((item) => (
-                  <div
-                    key={item.name}
-                    className="p-2.5 rounded-xl bg-[#F7F9F8] border border-[#E3E8E5] flex items-center justify-between transition"
+                {INSERTABLE_ELEMENT_PRESETS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={insertDisabled}
+                    title={insertDisabled ? (insertDisabledReason || 'Insert unavailable right now') : `Insert ${item.name} (<${item.tag}>)`}
+                    onClick={() => onInsertAsset?.(item.id)}
+                    className="w-full text-left p-2.5 rounded-xl bg-[#F7F9F8] hover:bg-[#EFF5F0] border border-[#E3E8E5] hover:border-[#A7F3D0] flex items-center justify-between gap-2 transition cursor-pointer disabled:opacity-45 disabled:cursor-default group"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <p className="text-[12px] font-medium text-[#1D2B24]">{item.name}</p>
                         <span className="text-[9.5px] font-mono text-[#6C7B72] px-1 rounded bg-[#EAEFEA]">&lt;{item.tag}&gt;</span>
                       </div>
-                      <p className="text-[10px] text-[#6C7B72] font-mono mt-0.5">{item.desc}</p>
+                      <p className="text-[10px] text-[#6C7B72] font-mono mt-0.5 truncate">{item.desc}</p>
                     </div>
-                  </div>
+                    <span className="w-6 h-6 rounded-lg bg-white border border-[#DCE3DF] group-hover:border-[#16845B]/40 flex items-center justify-center text-[#16845B] shrink-0 shadow-2xs">
+                      <Plus size={13} strokeWidth={2.2} />
+                    </span>
+                  </button>
                 ))}
               </div>
             )}

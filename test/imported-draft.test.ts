@@ -3,19 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { prepareDraftTarget } from '../lib/slightnudge/source-draft';
-import { updateStaticJsxText, updateStaticTailwindClass } from '../lib/slightnudge/ast-nudger';
+import { updateStaticInlineStyle, updateStaticJsxText, updateStaticTailwindClass } from '../lib/slightnudge/ast-nudger';
 import { applyPendingSourceEdit, readDraftSource, readHistory, undoReviewedSourceEdit } from '../lib/slightnudge/edit-history';
 
 const previous = process.cwd(), workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-imported-draft-'));
 process.env.SLIGHTNUDGE_TEST = '1'; process.env.SLIGHTNUDGE_WORKSPACE_ROOT = workspace; process.env.SLIGHTNUDGE_DATA_DIR = path.join(workspace, '.slightnudge');
 const root = path.join(workspace, '.slightnudge/repositories/project-one'); fs.mkdirSync(root, { recursive: true });
 try {
+  fs.writeFileSync(path.join(workspace, '.slightnudge/repositories.json'), JSON.stringify([{ id: 'project-one', localPath: root }]));
   fs.symlinkSync(path.join(previous, 'node_modules'), path.join(root, 'node_modules'), 'junction');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { tailwindcss: '4.3.3' } }));
   fs.writeFileSync(path.join(root, 'styles.css'), '@import "tailwindcss";'); process.chdir(workspace);
   const file = path.join(root, 'page.tsx'), before = 'export default function Page(){return <main><h1 id="title" className="text-xl">Title</h1><button id="cta" className="button">Start <span>→</span></button></main>}';
   fs.writeFileSync(file, before);
   const scope = { repositoryId: 'project-one', root };
+  const inlinePlan = prepareDraftTarget({ filePath: file, elementId: 'title' }, undefined, { ...scope, inlineStyle: true });
+  const inlineSize = updateStaticInlineStyle({ ...inlinePlan.target, property: 'fontSize', value: '24px' });
+  assert.ok(inlineSize.success);
+  const inlineDraft = await inlinePlan.create({ filePath: file, before, after: inlineSize.updatedSource!, summary: 'Inline title size', oldValue: '', newValue: '24px' }, true);
+  assert.deepEqual(inlineDraft.renderPatches?.[0]?.inlineLayout?.['font-size'], { before: '', after: '24px' }, 'Reconnecting must replay the authored typography');
   const firstPlan = prepareDraftTarget({ filePath: file, elementId: 'title' }, undefined, scope);
   const changed = updateStaticTailwindClass({ ...firstPlan.target, property: 'fontSize', value: 'text-4xl' }); assert.ok(changed.success);
   const first: any = await firstPlan.create({ filePath: file, before: changed.originalSource!, after: changed.updatedSource!, summary: 'Title size', oldValue: changed.oldToken, newValue: changed.newToken, repositoryId: scope.repositoryId, sourcePath: 'page.tsx' });

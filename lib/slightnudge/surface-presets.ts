@@ -127,6 +127,10 @@ export function isValidWhitespaceUtility(v: string): boolean {
   return /^whitespace-(?:normal|nowrap|pre|pre-line|pre-wrap|break-spaces)$/.test(v);
 }
 
+export function isValidOverflowWrapUtility(v: string): boolean {
+  return /^(?:break-(?:normal|words|all|keep)|wrap-(?:normal|break-word|anywhere))$/.test(v);
+}
+
 export function isValidLineClampUtility(v: string): boolean {
   return /^line-clamp-(?:none|[1-6])$/.test(v);
 }
@@ -309,6 +313,7 @@ const TOKEN_MATCHERS: Record<string, (token: string) => boolean> = {
   fontStyle: (t) => /^(?:italic|not-italic)$/.test(t),
   textDecoration: (t) => /^(?:underline|no-underline|line-through|overline)$/.test(t),
   whitespace: (t) => /^whitespace-(?:normal|nowrap|pre|pre-line|pre-wrap|break-spaces)$/.test(t),
+  overflowWrap: (t) => isValidOverflowWrapUtility(t),
   lineClamp: (t) => /^line-clamp-(?:none|\d+)$/.test(t),
   textColor: (t) => new RegExp(`^text-${COLOR_CORE_REGEX}$`, 'i').test(t),
   backgroundColor: (t) => new RegExp(`^bg-${COLOR_CORE_REGEX}$`, 'i').test(t),

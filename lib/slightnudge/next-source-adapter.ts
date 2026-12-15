@@ -2,16 +2,19 @@ import { lstat, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/pr
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { resolveRepositoryRoot } from './repository-store';
+import { getProjectPreviewBridge } from './project-preview-bridge';
 import { getSourceCanvasBridge } from './source-canvas-bridge';
-import { SOURCE_CANVAS_PROTOCOL } from './source-canvas-contract';
+import { SOURCE_CANVAS_BRIDGE_REVISION, SOURCE_CANVAS_PROTOCOL } from './source-canvas-contract';
 import { readApiJson } from './api-response';
+import { syncPreviewBridge } from './sync-preview-bridge';
 
 const adapterDirectoryName = '.slightnudge-source-adapter';
 const stateFileName = 'state.json';
 const generatedConfigMarker = 'slightnudge-source-adapter';
 
 export function getBridgeClient(targetRepositoryId = '') {
-  return `${getSourceCanvasBridge(false, targetRepositoryId)}\n
+  const sourceBridge = targetRepositoryId ? getProjectPreviewBridge(targetRepositoryId) : getSourceCanvasBridge(false);
+  return `${sourceBridge}\n
 (() => {
   const readApiJson = (${readApiJson.toString()});
   if (typeof window === 'undefined') return;
@@ -831,11 +834,14 @@ interface AdapterState {
   installedAt: string;
   protocol?: number;
   configRevision?: number;
+  bridgeRevision?: number;
   generatedHashes?: Record<string, string>;
 }
 
 const digest = (source: string) => createHash('sha256').update(source).digest('hex');
-const generatedFiles = ['next-source-loader.cjs', 'bridge-client.mjs', 'hydration-client.jsx', 'next-hmr-sync-loader.cjs'];
+const adapterConfigRevision = 3;
+const manifestPluginFile = 'atomic-build-manifest.cjs';
+const generatedFiles = ['next-source-loader.cjs', 'bridge-client.mjs', 'hydration-client.jsx', 'next-hmr-sync-loader.cjs', manifestPluginFile];
 const safeConfigName = (name: unknown) => typeof name === 'string' && /^next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/.test(name);
 
 async function exists(filePath: string) {
@@ -862,7 +868,21 @@ async function getState(root: string): Promise<AdapterState | null> {
 export async function getNextSourceAdapterStatus(repositoryId: string) {
   const root = await resolveRepositoryRoot(repositoryId);
   const state = await getState(root);
-  return { enabled: Boolean(state), needsUpdate: Boolean(state && (state.protocol !== SOURCE_CANVAS_PROTOCOL || /\.(?:ts|mts|cts)$/.test(state.wrapperName) && state.configRevision !== 1)) };
+  const loaderHash = state && digest(await readFile(path.join(process.cwd(), 'lib', 'slightnudge', 'next-source-loader.cjs'), 'utf8'));
+  return {
+    enabled: Boolean(state), needsUpdate: Boolean(state && (
+      state.protocol !== SOURCE_CANVAS_PROTOCOL ||
+      state.bridgeRevision !== SOURCE_CANVAS_BRIDGE_REVISION ||
+      state.configRevision !== adapterConfigRevision ||
+      state.generatedHashes?.['next-source-loader.cjs'] !== loaderHash
+    ))
+  };
+}
+
+export async function syncNextSourceAdapter(repositoryId: string) {
+  const root = await resolveRepositoryRoot(repositoryId);
+  if (!await getState(root)) return { updated: false };
+  return syncPreviewBridge(path.join(root, adapterDirectoryName), 'generatedHashes', () => getBridgeClient(repositoryId));
 }
 
 export async function installNextSourceAdapter(repositoryId: string) {
@@ -877,10 +897,13 @@ export async function installNextSourceAdapter(repositoryId: string) {
   const nextVersionPath = path.join(root, 'node_modules', 'next', 'package.json');
   let nextVersion = declaredNext;
   try { nextVersion = (JSON.parse(await readFile(nextVersionPath, 'utf8')) as { version: string }).version; } catch { /* Resolve from manifest */ }
-  const match = nextVersion.match(/(?:^|[^0-9])(\d+)/);
-  if (!match || Number(match[1]) < 13) {
+  const versionParts = nextVersion.match(/(?:^|[^0-9])(\d+)(?:\.(\d+))?/);
+  const nextMajor = versionParts ? Number(versionParts[1]) : 0;
+  const nextMinor = versionParts?.[2] ? Number(versionParts[2]) : 0;
+  if (!versionParts || nextMajor < 13) {
     throw new Error('Click-to-source needs Next.js 13 or newer. This adapter will not change an older Next.js configuration.');
   }
+  const supportsTopLevelTurbopack = nextMajor >= 16 || nextMajor === 15 && nextMinor >= 3;
 
   const configNames = ['next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts', 'next.config.mts', 'next.config.cts'];
   const configs = [] as string[];
@@ -904,7 +927,9 @@ export async function installNextSourceAdapter(repositoryId: string) {
   try {
     const loaderSource = await readFile(path.join(process.cwd(), 'lib', 'slightnudge', 'next-source-loader.cjs'), 'utf8');
     await writeFile(path.join(adapterRoot, 'next-source-loader.cjs'), loaderSource, { encoding: 'utf8', flag: 'wx' });
-    await writeFile(path.join(adapterRoot, 'hydration-client.jsx'), `'use client';\nimport { useEffect } from 'react';\nexport default function SlightNudgeHydrationSignal() { useEffect(() => { window.__slightnudge_hydrated = true; window.dispatchEvent(new Event('slightnudge:hydrated')); }, []); return null; }\n`, { encoding: 'utf8', flag: 'wx' });
+    const manifestPlugin = await readFile(path.join(process.cwd(), 'lib', 'slightnudge', manifestPluginFile), 'utf8');
+    await writeFile(path.join(adapterRoot, manifestPluginFile), manifestPlugin, { encoding: 'utf8', flag: 'wx' });
+    await writeFile(path.join(adapterRoot, 'hydration-client.jsx'), `'use client';\nimport { useEffect } from 'react';\nimport './bridge-client.mjs';\nexport default function SlightNudgeHydrationSignal() { useEffect(() => { window.__slightnudge_hydrated = true; window.dispatchEvent(new Event('slightnudge:hydrated')); }, []); return null; }\n`, { encoding: 'utf8', flag: 'wx' });
     const repoBridgeClient = getBridgeClient(repositoryId);
     await writeFile(path.join(adapterRoot, 'bridge-client.mjs'), repoBridgeClient, { encoding: 'utf8', flag: 'wx' });
 
@@ -924,8 +949,12 @@ export async function installNextSourceAdapter(repositoryId: string) {
       ? `import importedConfig from './${backupName}';\nconst baseConfig = importedConfig;`
       : `const importedConfig = await import('./${backupName}');\n  const baseConfig = importedConfig.default ?? importedConfig;`
       : 'const baseConfig = {};';
-    const wrapper = `/* eslint-disable */\n// ${generatedConfigMarker}: generated for development previews; remove through SlightNudge to restore the original config.\nimport path from 'node:path';\nimport { fileURLToPath } from 'node:url';\nconst projectRoot = path.dirname(fileURLToPath(import.meta.url));\n${originalImport}\n\nexport default async function slightNudgeNextConfig(phase, context) {\n  const resolved = typeof baseConfig === 'function' ? await baseConfig(phase, context) : baseConfig;\n  const config = { ...resolved };\n  const originalWebpack = config.webpack;\n  config.webpack = (webpackConfig, options) => {\n    const applyAdapter = (nextConfig) => {\n      const result = nextConfig || webpackConfig;\n      if (options.dev) {\n        result.module.rules.push({\n          test: /\\.[jt]sx?$/,\n          include: [projectRoot],\n          enforce: 'pre',\n          use: [{ loader: path.join(projectRoot, '${adapterDirectoryName}', 'next-source-loader.cjs'), options: { development: true, root: projectRoot } }],\n        });\n        if (!options.isServer) {\n          const bridgePath = path.join(projectRoot, '${adapterDirectoryName}', 'bridge-client.mjs');\n          const origEntry = result.entry;\n          result.entry = async () => {\n            const entries = typeof origEntry === 'function' ? await origEntry() : origEntry;\n            if (entries && typeof entries === 'object') {\n              for (const key of ['main-app', 'main', 'app']) {\n                if (entries[key] && Array.isArray(entries[key]) && !entries[key].includes(bridgePath)) {\n                  entries[key].unshift(bridgePath);\n                }\n              }\n            }\n            return entries;\n          };\n        }\n      }\n      return result;\n    };\n    const previous = originalWebpack ? originalWebpack(webpackConfig, options) : webpackConfig;\n    return previous && typeof previous.then === 'function' ? previous.then(applyAdapter) : applyAdapter(previous);\n  };\n  return config;\n}\n`;
-    let configuredWrapper = wrapper.replace('  const config = { ...resolved };', '  const config = { ...resolved };\n  config.devIndicators = false;').replace('development: true, root: projectRoot', 'development: true, hydrationSignal: true, root: projectRoot');
+    const loaderOptions = `{ development: true, hydrationSignal: true, bridgeImport: true, root: projectRoot }`;
+    const turboSetup = supportsTopLevelTurbopack
+      ? `  const existingTurbopack = config.turbopack && typeof config.turbopack === 'object' ? config.turbopack : {};\n  config.turbopack = { ...existingTurbopack, rules: mergeTurboRules(existingTurbopack.rules) };\n`
+      : `  if (process.env.TURBOPACK) {\n    const existingExp = config.experimental && typeof config.experimental === 'object' ? config.experimental : {};\n    const existingTurbo = existingExp.turbo && typeof existingExp.turbo === 'object' ? existingExp.turbo : {};\n    config.experimental = { ...existingExp, turbo: { ...existingTurbo, rules: mergeTurboRules(existingTurbo.rules) } };\n  }\n`;
+    const wrapper = `/* eslint-disable */\n// ${generatedConfigMarker}: generated for development previews; remove through SlightNudge to restore the original config.\nimport path from 'node:path';\nimport { createRequire } from 'node:module';\nimport { fileURLToPath } from 'node:url';\nconst projectRoot = path.dirname(fileURLToPath(import.meta.url));\nconst requireFromProject = createRequire(path.join(projectRoot, 'package.json'));\n${originalImport}\n\nconst turboAdapterRule = {\n  condition: { all: ['development', { not: 'foreign' }] },\n  loaders: [{ loader: path.join(projectRoot, '${adapterDirectoryName}', 'next-source-loader.cjs'), options: ${loaderOptions} }],\n};\nfunction mergeTurboRules(rules) {\n  const nextRules = { ...(rules && typeof rules === 'object' ? rules : {}) };\n  for (const pattern of ['*.tsx', '*.jsx', '*.ts', '*.js']) {\n    const existing = nextRules[pattern];\n    nextRules[pattern] = Array.isArray(existing) ? [...existing, turboAdapterRule] : existing ? [existing, turboAdapterRule] : turboAdapterRule;\n  }\n  return nextRules;\n}\n\nexport default async function slightNudgeNextConfig(phase, context) {\n  const resolved = typeof baseConfig === 'function' ? await baseConfig(phase, context) : baseConfig;\n  const config = { ...resolved };\n  config.devIndicators = false;\n${turboSetup}  const originalWebpack = config.webpack;\n  config.webpack = (webpackConfig, options) => {\n    const applyAdapter = (nextConfig) => {\n      const result = nextConfig || webpackConfig;\n      if (options.dev) {\n        const AtomicBuildManifestPlugin = requireFromProject('./${adapterDirectoryName}/${manifestPluginFile}');\n        (result.plugins ??= []).push(new AtomicBuildManifestPlugin());\n        result.module.rules.push({\n          test: /\\.[jt]sx?$/,\n          include: [projectRoot],\n          enforce: 'pre',\n          use: [{ loader: path.join(projectRoot, '${adapterDirectoryName}', 'next-source-loader.cjs'), options: ${loaderOptions} }],\n        });\n        if (!options.isServer) {\n          const bridgePath = path.join(projectRoot, '${adapterDirectoryName}', 'bridge-client.mjs');\n          const origEntry = result.entry;\n          result.entry = async () => {\n            const entries = typeof origEntry === 'function' ? await origEntry() : origEntry;\n            if (entries && typeof entries === 'object') {\n              for (const key of ['main-app', 'main', 'app']) {\n                if (entries[key] && Array.isArray(entries[key]) && !entries[key].includes(bridgePath)) {\n                  entries[key].unshift(bridgePath);\n                }\n              }\n            }\n            return entries;\n          };\n        }\n      }\n      return result;\n    };\n    const previous = originalWebpack ? originalWebpack(webpackConfig, options) : webpackConfig;\n    return previous && typeof previous.then === 'function' ? previous.then(applyAdapter) : applyAdapter(previous);\n  };\n  return config;\n}\n`;
+    let configuredWrapper = wrapper;
     if (isTypeScript) configuredWrapper = '// @ts-nocheck\n' + configuredWrapper;
     const socketSource = await readFile(path.join(root, 'node_modules/next/dist/client/dev/hot-reloader/app/web-socket.js'), 'utf8').catch(() => '');
     if (socketSource.includes('// Track webpack compilation hash for server restart detection') && socketSource.includes('mostRecentCompilationHash !== message.hash')) {
@@ -936,7 +965,7 @@ export async function installNextSourceAdapter(repositoryId: string) {
     wrapperWritten = true;
     const generatedHashes: Record<string, string> = { [wrapperName]: digest(configuredWrapper) };
     for (const name of generatedFiles) if (await exists(path.join(adapterRoot, name))) generatedHashes[name] = digest(await readFile(path.join(adapterRoot, name), 'utf8'));
-    const state: AdapterState = { version: 1, backupName, wrapperName, installedAt: new Date().toISOString(), protocol: SOURCE_CANVAS_PROTOCOL, configRevision: 1, generatedHashes };
+    const state: AdapterState = { version: 1, backupName, wrapperName, installedAt: new Date().toISOString(), protocol: SOURCE_CANVAS_PROTOCOL, configRevision: adapterConfigRevision, bridgeRevision: SOURCE_CANVAS_BRIDGE_REVISION, generatedHashes };
     await writeFile(path.join(adapterRoot, stateFileName), JSON.stringify(state, null, 2), { encoding: 'utf8', flag: 'wx' });
     return { success: true as const, alreadyInstalled: false, restartRequired: true };
   } catch (error) {
@@ -962,7 +991,9 @@ export async function removeNextSourceAdapter(repositoryId: string) {
     if (state.generatedHashes[state.wrapperName] !== digest(wrapper)) throw new Error('The generated Next.js config has local changes. Preserve or merge them before removing the adapter.');
   }
   const adapterRoot = path.join(root, adapterDirectoryName);
-  for (const target of [configPath, ...(state.backupName ? [path.join(root, state.backupName)] : []), ...generatedFiles.map(name => path.join(adapterRoot, name)), path.join(adapterRoot, stateFileName)]) {
+  // Older adapters never owned the manifest publisher, even if a local file uses its name.
+  const installedFiles = generatedFiles.filter(name => name !== manifestPluginFile || state.generatedHashes?.[name]);
+  for (const target of [configPath, ...(state.backupName ? [path.join(root, state.backupName)] : []), ...installedFiles.map(name => path.join(adapterRoot, name)), path.join(adapterRoot, stateFileName)]) {
     if (!(await exists(target))) {
       if (target === configPath || state.backupName && target === path.join(root, state.backupName)) throw new Error('The original Next.js config or adapter config is missing. Nothing was removed.');
       continue;
@@ -970,14 +1001,14 @@ export async function removeNextSourceAdapter(repositoryId: string) {
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('An adapter file was replaced. Nothing was removed.');
     const name = path.basename(target);
-    if (generatedFiles.includes(name) && state.generatedHashes?.[name] && state.generatedHashes[name] !== digest(await readFile(target, 'utf8'))) throw new Error('An adapter file has local changes. Preserve them before removing the adapter.');
+    if (installedFiles.includes(name) && state.generatedHashes?.[name] && state.generatedHashes[name] !== digest(await readFile(target, 'utf8'))) throw new Error('An adapter file has local changes. Preserve them before removing the adapter.');
   }
   // Rename the preserved config over the generated wrapper in one operation.
   if (state.backupName) {
     const backupPath = path.join(root, state.backupName);
     await rename(backupPath, configPath);
   } else await rm(configPath);
-  for (const name of [...generatedFiles, stateFileName]) {
+  for (const name of [...installedFiles, stateFileName]) {
     const target = path.join(adapterRoot, name);
     if (await exists(target)) {
       const info = await lstat(target);

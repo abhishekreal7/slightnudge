@@ -5,6 +5,7 @@ import { AppearanceControls } from './AppearanceControls';
 import { ConstraintControls } from './ConstraintControls';
 import { LeftToolDock, type LeftTool } from './LeftToolDock';
 import { RightToolDock, type DockTool } from './RightToolDock';
+import { StretchedRowHeightNotice } from './FramerControls';
 import { TypographyPicker } from './TypographyPicker';
 import {
   TYPOGRAPHY_FONT_OPTIONS,
@@ -17,11 +18,17 @@ import {
 import {
   matchPropertyToken,
   extractHexFromColorToken,
+  CURATED_COLOR_SWATCHES,
 } from '@/lib/slightnudge/surface-presets';
+import { extractStyleChangesFromClasses } from '@/lib/slightnudge/style-clipboard';
+import { INSERTABLE_ELEMENT_PRESETS } from '@/lib/slightnudge/insert-presets';
+import { sliderThumbStyles, minThumbSize, maxThumbSize } from '@/lib/slightnudge/slider-thumb';
 
 
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { EditorSurface, type EditorMode } from './EditorSurface';
+import { isEditorBillingDenial } from '@/lib/slightnudge/billing';
+import { localAccountPath } from '@/lib/slightnudge/cli-callback';
 import { EditorDraftControls, EditorDraftStatus, EditorHistoryControls, EditorViewportControls } from './EditorSessionControls';
 import { useWindowDock } from '@/components/slightnudge/useWindowDock';
 import { ChangeHistory } from '@/components/slightnudge/ChangeHistory';
@@ -38,18 +45,22 @@ import { ComponentProps } from '@/components/slightnudge/ComponentProps';
 import { ActionControls } from '@/components/slightnudge/ActionControls';
 import { ImageContent } from '@/components/slightnudge/ImageContent';
 import { ImageFraming } from '@/components/slightnudge/ImageFraming';
-import type { CanvasLayer, CanvasRenderPatch, SerializedTransformFrame } from '@/lib/slightnudge/source-canvas-contract';
+import type { CanvasLayer, CanvasRenderPatch, CanvasTextEdit, CanvasTextRange, SerializedTransformFrame } from '@/lib/slightnudge/source-canvas-contract';
+import { canPreviewDirectDefinition, SourceInspectionCache, sourceInspectionKey, type InspectionTarget } from '@/lib/slightnudge/source-inspection-cache';
+import { captureResizePeers, createResizePreview, sharedResizeNotice, type HorizontalResizeLayout } from '@/lib/editor/geometry/resize-measurement';
+import { sizePrefixes, type HeightResizeProperty, type ResizeEdge, type ResizePlan, type WidthResizeProperty } from '@/lib/editor/geometry/resize-plan';
 import Image from 'next/image';
 import reviewStyles from './editor-workspace.module.css';
 import type { ChangeSetResult } from '@/lib/slightnudge/client';
 import { interactionControls, interactionValue } from '@/lib/slightnudge/interaction-controls';
 import type { ResponsiveScope } from '@/lib/slightnudge/tailwind-verifier';
-import { resolveResponsiveScopes, sourceClassesMatch } from '@/lib/slightnudge/source-canvas-contract';
+import { INLINE_SPAN_STYLE_PROPERTIES, resolveResponsiveScopes, sourceClassesMatch } from '@/lib/slightnudge/source-canvas-contract';
 import { readStudioRecovery, saveStudioRecovery, clearStudioRecovery, type StudioRecoveryRecord } from '@/lib/slightnudge/studio-recovery';
+import { parseStudioDraft, serializeStudioDraft, type StudioDraft as DraftSnapshot } from '@/lib/slightnudge/studio-draft-storage';
 import { EditorSectionBoundary } from '@/components/slightnudge/EditorSectionBoundary';
 import { draftStatusLabel } from '@/lib/slightnudge/draft-status';
 import { snapWidth, stepWidth, widthFromPointer } from '@/lib/slightnudge/direct-manipulation';
-import { readTranslation, snappedMove, translatedClasses, type Translation } from '@/lib/slightnudge/translation';
+import { inspectTranslation, readTranslation, snappedMove, translatedClasses, type Translation } from '@/lib/slightnudge/translation';
 import {
   Code2,
   SlidersHorizontal,
@@ -64,7 +75,7 @@ import {
   Check,
   MousePointer2,
   RotateCcw,
-  Type,
+  RotateCw,
   ArrowUpDown,
   Undo2,
   ArrowUp,
@@ -86,19 +97,28 @@ import {
   Maximize2,
   Sparkles,
   Copy,
+  ClipboardPaste,
   Palette,
   SquareDashed,
   Crop,
+  WrapText,
   Lock,
   Unlock,
+  FolderGit2,
 } from 'lucide-react';
 import {
   selectionStyleFor,
   computeSelectionChromeGeometry,
-  buildRoundedRectPath,
+  roundedSelectionOutline,
+  nativeSelectionOutline,
+  resizePointOnOutline,
+  resizePointOnQuad,
+  resizeHandleOffsets,
+  positionResizeHandles,
   buildCornerArcPath,
   buildCircleArcPath,
   parseBorderRadius,
+  defaultRadiusGripInset,
   RADIUS_SCALE_STEPS,
   findNearestRadiusStep,
   exactRadiusStep,
@@ -108,21 +128,27 @@ import {
   type SelectionChromeGeometry,
   type NamedRadiusStep,
 } from '@/components/slightnudge/selection-style';
+import { CORNER_RADIUS_ICON_PATHS, CORNER_RADIUS_ICON_STROKE, FONT_SIZE_ICON_PATHS, MOVE_ICON_PATHS, MOVE_TAB_FACE, type DesktopGestureControl, type DesktopGestureEvent, type DesktopGestureModel } from '@/lib/slightnudge/desktop-gesture-contract';
+import {
+  canvasDropIndex, solveCanvasFontSize, solveCanvasMove, solveCanvasRadius, solveCanvasResize,
+} from '@/components/slightnudge/canvas-gesture';
 import {
   findNearestFontSizeStep,
-  calculateScrubbedFontSize,
   exactFontSizeStep,
   type FontSizeStep,
 } from '@/components/slightnudge/text-size-scrubber';
 import {
   capabilitiesFor,
+  hasVisibleBackgroundOrBorder,
   isCoreInspectableTag,
+  isTextColorTarget,
   type CapabilityElementInfo,
   type ElementCapabilities,
 } from '@/lib/editor/capabilities';
 import {
   changeSetAPI,
   previewEditAPI,
+  viewDraftAPI,
   applyEditAPI,
   checkApplyOutcomeAPI,
   discardEditAPI,
@@ -132,18 +158,19 @@ import {
   getClientSessionToken,
   inspectComponentPropsAPI,
   enqueueFileOperation,
+  getFileQueueStatus,
   subscribeQueueState,
   cancelPendingFileOperations,
+  waitForAllFileOperations,
+  type InspectResult,
   type QueueNotification,
 } from '@/lib/slightnudge/client';
 import {
   IDENTITY_MATRIX,
   buildElementToScreenMatrix,
   canvasToScreenMatrix,
-  getHandleLocalPoint,
   matMultiply,
   roundValue,
-  screenDeltaToElementLocalDelta,
   transformPoint,
   transformRectToQuad,
   vecAdd,
@@ -154,16 +181,18 @@ import {
 import {
   buildArtboardToContainerMatrix,
   buildQuadOutlinePath,
+  buildResizeProbe,
+  outsetQuad,
   createDirectSnapSession,
   extractElementTransformChain,
   findSourceElementInDocument,
+  buildWhitespaceStyleChanges,
   hydrateSerializedTransformChain,
   isAffineNonTrivial,
-  resolveHorizontalResizeMutation,
+  measureIntrinsicResizeBounds,
   resolveRenderedScale,
-  roundMoveTranslation,
-  snapRectInSession,
-  snapResizeInSession,
+  moveDragMode,
+  canvasReorderContext,
   transformGuideLineToContainer,
   transformQuadByOffset,
   type ContainerRect,
@@ -175,6 +204,7 @@ import {
 
 interface ElementMeta {
   instance?: string;
+  revision?: string;
   translation?: Translation;
   id: string;
   name: string;
@@ -206,6 +236,17 @@ interface ElementMeta {
   position: string;
   previewStyle?: React.CSSProperties;
   stateStyles?: Record<string, React.CSSProperties>;
+}
+
+function selectionAcceptsTextColor(selection: SourceSelection | undefined, element: ElementMeta | undefined) {
+  return isTextColorTarget({
+    tag: selection?.tagName || element?.tag || 'div',
+    classes: selection?.className ?? element?.classes,
+    textContent: selection?.textContent ?? element?.text,
+    textColorEditable: selection?.textColorEditable,
+    hasNonTextChildren: selection?.hasNonTextChildren,
+    hasInspectableButtonPart: selection?.hasInspectableButtonPart,
+  });
 }
 
 const defaultElements: Record<string, ElementMeta> = {
@@ -432,13 +473,41 @@ interface PendingEdit {
   line: number;
 }
 
-interface DraftFrame { elements: Record<string, ElementMeta>; order: string[]; edit: PendingEdit | null }
-interface StudioDraft { version: 1; pageId?: string; frames: DraftFrame[]; cursor: number; viewport?: { width: number | null; scope: string; preset: 'desktop' | 'tablet' | 'mobile' } }
+type StudioDraft = DraftSnapshot<ElementMeta, PendingEdit>;
+type DraftReplayResult = 'restored' | 'missing' | 'failed';
+const missingDraftMessage = 'A draft revision is missing. Use Undo to restore an earlier revision, or discard the draft and reload.';
 const draftStorageKey = 'slightnudge:studio:continuous-draft:v1';
 function editPath(edit: PendingEdit) { return edit.ownerPath || edit.snapshot.element.filePath; }
 function draftIds(edit: PendingEdit | null) { return Object.fromEntries(Object.entries(draftHeads(edit)).map(([file, head]) => [file, head.id])); }
 function draftHeads(edit: PendingEdit | null): Record<string, PendingEdit> { return edit ? edit.heads || { [editPath(edit)]: edit } : {}; }
 function draftPatches(edit: PendingEdit | null): CanvasRenderPatch[] { return Object.values(draftHeads(edit)).flatMap(head => head.renderPatches || []); }
+type DesktopGestureFinish = Extract<DesktopGestureEvent, { type: 'finish' }>;
+type CanvasPointerStart = Pick<React.PointerEvent<HTMLElement>,
+  'button' | 'pointerType' | 'isPrimary' | 'pointerId' | 'clientX' | 'clientY' | 'shiftKey' | 'altKey' |
+  'ctrlKey' | 'metaKey' | 'currentTarget' | 'preventDefault' | 'stopPropagation'> & {
+    desktop?: { modelId: number; startWidth: number; startHeight: number };
+  };
+
+function gestureFeedbackTransform({ x, y }: { x: number; y: number }) {
+  return `translate3d(clamp(8px, ${x + 14}px, calc(100vw - 100% - 8px)), clamp(8px, ${y + 14}px, calc(100dvh - 100% - 8px)), 0)`;
+}
+
+function paintResizeFeedback(tag: HTMLElement | null, width: number, height: number, limited: boolean, transform: string) {
+  if (!tag) return;
+  const dimensions = `W: ${Math.round(width)}px × H: ${Math.round(height)}px`;
+  const label = limited ? `${dimensions} · Layout limit` : dimensions;
+  if (tag.textContent !== label) tag.textContent = label;
+  tag.style.transform = transform;
+  tag.style.display = 'block';
+}
+
+function undoRenderPatch(patch: CanvasRenderPatch): CanvasRenderPatch {
+  return { ...patch, after: patch.before, icon: patch.icon ? { before: patch.icon.after, after: patch.icon.before, beforeClassName: patch.icon.afterClassName, afterClassName: patch.icon.beforeClassName } : undefined,
+    attributes: patch.beforeAttributes, className: patch.beforeClassName, text: patch.beforeText, orderAfter: patch.beforeOrder, computed: undefined, sliderThumb: undefined,
+    inlineLayout: patch.inlineLayout && Object.fromEntries(Object.entries(patch.inlineLayout).map(([property, value]) => [property, { before: value.after, after: value.before }])),
+    textSegments: patch.beforeTextSegments, beforeTextSegments: patch.textSegments,
+    itemText: patch.itemText && { ...patch.itemText, before: patch.itemText.after, after: patch.itemText.before } };
+}
 function composeDraft(previous: PendingEdit | null, file: string, next: PendingEdit | null): PendingEdit | null {
   const heads = { ...draftHeads(previous) }; if (next) heads[file] = next; else delete heads[file];
   const latest = next || Object.values(heads).at(-1); return latest ? { ...latest, heads, renderPatches: Object.values(heads).flatMap(head => head.renderPatches || []) } : null;
@@ -471,6 +540,88 @@ function isRecoveryElement(value: unknown): value is ElementMeta {
 }
 
 function sourceKey(selection: SourceSelection) { return selection.key || (selection.elementId ? `${selection.path}#${selection.elementId}` : `${selection.path}:${selection.line}:${selection.column}:${selection.tagName}`); }
+function canPreviewViteLayout(selection?: SourceSelection | null, resizing = false) {
+  return selection?.sourceSizeEditable === true && selection.canMeasureResize === true
+    && (selection.sourceNative === true || resizing && selection.sourceMappedLink === true)
+    && Boolean(selection.instance) && selection.itemIndex === undefined && !selection.projected;
+}
+
+function hasAnotherSourceInstance(target: InspectionTarget, layers: readonly CanvasLayer[]) {
+  return Boolean(target.instance && layers.some(layer =>
+    layer.path === target.path && layer.line === target.line && layer.column === target.column &&
+    layer.revision === target.revision && layer.instance && layer.instance !== target.instance));
+}
+
+function CanvasControlIcon({ paths, size = 12, strokeWidth = CORNER_RADIUS_ICON_STROKE, className }: {
+  paths: readonly string[]; size?: number; strokeWidth?: number; className?: string;
+}) {
+  return <svg viewBox="0 0 24 24" width={size} height={size} className={className} fill="none" stroke="currentColor"
+    strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {paths.map(path => <path d={path} key={path} />)}
+  </svg>;
+}
+
+type InlineListTextTarget = { itemIndex: number; itemVariant: number; expectedText: string };
+
+function editableListValue(selection?: SourceSelection | null, inspection?: InspectResult) {
+  const item = inspection?.listData;
+  if (!item || !selection?.instance || (item.jsxLabel && !selection.itemLabel) ||
+      selection.itemIndex === undefined || selection.itemVariant === undefined) return;
+  const { textContent, itemIndex, itemVariant } = selection;
+  if (!textContent.startsWith(item.prefix) || !textContent.endsWith(item.suffix)) return;
+  const value = textContent.slice(item.prefix.length, textContent.length - item.suffix.length);
+  if (value) return { item, textContent, itemIndex, itemVariant, value };
+}
+
+function reorderDragInstruction(order: { isGrid: boolean; isFlexRow: boolean }) {
+  if (order.isGrid) return 'Drag onto a neighboring item to reorder.';
+  if (order.isFlexRow) return 'Drag left or right past a sibling to reorder.';
+  return 'Drag up or down past a sibling to reorder.';
+}
+
+function clipsDescendants(overflow?: string) {
+  return /^(?:hidden|clip)(?:\s+(?:hidden|clip))?$/.test(overflow || '');
+}
+
+function overlapsRoundedClip(child: CanvasLayer['rect'], frame: CanvasLayer) {
+  const { rect, computed } = frame;
+  const leftBorder = parseFloat(computed.borderLeftWidth) || 0;
+  const rightBorder = parseFloat(computed.borderRightWidth) || 0;
+  const topBorder = parseFloat(computed.borderTopWidth) || 0;
+  const bottomBorder = parseFloat(computed.borderBottomWidth) || 0;
+  const left = rect.left + leftBorder, right = rect.left + rect.width - rightBorder;
+  const top = rect.top + topBorder, bottom = rect.top + rect.height - bottomBorder;
+  const childRight = child.left + child.width, childBottom = child.top + child.height;
+  if (left >= right || top >= bottom || child.width <= 0 || child.height <= 0 ||
+    child.left >= right || childRight <= left || child.top >= bottom || childBottom <= top) return false;
+
+  const radii = parseBorderRadius({
+    topLeft: computed.borderTopLeftRadius, topRight: computed.borderTopRightRadius,
+    bottomRight: computed.borderBottomRightRadius, bottomLeft: computed.borderBottomLeftRadius,
+  }, rect.width, rect.height);
+  const fromLeft = Math.max(0, child.left - left), fromRight = Math.max(0, right - childRight);
+  const fromTop = Math.max(0, child.top - top), fromBottom = Math.max(0, bottom - childBottom);
+  // At the padding edge, the child's nearest point to a corner is clipped
+  // when it falls inside the corner's square but outside its rounded curve.
+  const intersectsCorner = (radius: number, x: number, y: number, borderX: number, borderY: number) => {
+    const rx = radius - borderX, ry = radius - borderY;
+    return x < rx && y < ry && Math.hypot((rx - x) / rx, (ry - y) / ry) > 1;
+  };
+  return intersectsCorner(radii.tl, fromLeft, fromTop, leftBorder, topBorder) ||
+    intersectsCorner(radii.tr, fromRight, fromTop, rightBorder, topBorder) ||
+    intersectsCorner(radii.br, fromRight, fromBottom, rightBorder, bottomBorder) ||
+    intersectsCorner(radii.bl, fromLeft, fromBottom, leftBorder, bottomBorder);
+}
+
+function toolbarRadiusMetrics(selection: SourceSelection) {
+  const { computed, rect } = selection;
+  const width = Number.parseFloat(computed.width) || rect.width;
+  const height = Number.parseFloat(computed.height) || rect.height;
+  const maxRadius = Math.min(2048, Math.floor(Math.min(width, height) / 2));
+  const { tl, tr, br, bl } = parseBorderRadius(computed.borderRadius, width, height);
+  return { width, height, maxRadius, radius: Math.min(maxRadius, Math.round(Math.max(tl, tr, br, bl))) };
+}
+
 function elementFromSource(selection: SourceSelection): ElementMeta {
   const c = selection.computed;
   const baseTokens = selection.className
@@ -483,7 +634,7 @@ function elementFromSource(selection: SourceSelection): ElementMeta {
   const padUnit = baseTokens.find(token => /^p-(\d+)$/.test(token))?.slice(2);
   return {
     ...defaultElements.hero, id: selection.elementId || '', name: selection.name || selection.textContent.trim().slice(0, 60) || selection.tagName,
-    instance: selection.instance, tag: selection.tagName, filePath: selection.path, line: selection.line, column: selection.column, classes: selection.className, text: selection.textContent,
+    instance: selection.instance, revision: selection.revision, tag: selection.tagName, filePath: selection.path, line: selection.line, column: selection.column, classes: selection.className, text: selection.textContent,
     display: c.display || '', width: baseTokens.find(token => /^w-/.test(token)) || '', maxWidth: baseTokens.find(token => /^max-w-/.test(token)) || '', height: c.height || '',
     fontWeight: c.fontWeight || '', typeface: c.fontFamily || '', textColor: c.color || '', bgFill: bgColorToken ? bgColorToken.slice(3) : c.backgroundColor || '',
     paddingTop: padUnit || c.paddingTop || '', paddingRight: padUnit || c.paddingRight || '', paddingBottom: padUnit || c.paddingBottom || '', paddingLeft: padUnit || c.paddingLeft || '',
@@ -544,8 +695,21 @@ const styleOptions = {
   padding: ['p-0', 'p-1', 'p-2', 'p-3', 'p-4', 'p-6', 'p-8', 'p-12'],
 } as const;
 
+const windowZoomPresets = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const touchPointerQuery = '(any-pointer: coarse)';
+
+function subscribeToTouchPointer(notify: () => void) {
+  const media = window.matchMedia(touchPointerQuery);
+  media.addEventListener('change', notify);
+  return () => media.removeEventListener('change', notify);
+}
+
+const hasTouchPointer = () => window.matchMedia(touchPointerQuery).matches;
+const noTouchPointer = () => false;
+
 /** One editing session implementation; mode controls the workspace presentation. */
 export function EditorWorkspace({ mode, unified = false, view = 'full', projectId, initialPanel = null }: { mode: EditorMode; unified?: boolean; view?: EditorView; projectId?: string; initialPanel?: 'layers' | 'inspector' | null }) {
+  const touchControls = useSyncExternalStore(subscribeToTouchPointer, hasTouchPointer, noTouchPointer);
   const windowMode = unified || mode === 'window';
   const sourceWindowMode = unified ? view === 'full' : windowMode;
   const router = useRouter();
@@ -556,12 +720,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const projectDraftStorageKey = repositoryId ? `${draftStorageKey}:${repositoryId}` : draftStorageKey;
   const [windowPanel, setWindowPanel] = useState<'layers' | 'inspector' | null>(initialPanel);
   const [leftDockTool, setLeftDockTool] = useState<LeftTool>(initialPanel === 'layers' ? 'layers' : null);
-  const [leftDockVisible, setLeftDockVisible] = useState<boolean>(initialPanel === 'layers');
+  const [leftDockVisible, setLeftDockVisible] = useState<boolean>(true);
   const [rightDockTool, setRightDockTool] = useState<DockTool>(initialPanel === 'inspector' ? 'layout' : null);
   const [rightDockVisible, setRightDockVisible] = useState<boolean>(true);
   const [browseMode, setBrowseMode] = useState(false);
-  const [canvasZoom, setCanvasZoom] = useState<CanvasZoom>(unified && view === 'full' ? 1 : 'fit');
+  const [canvasZoom, setCanvasZoom] = useState<CanvasZoom>(sourceWindowMode ? 1 : unified ? 'fit' : 'fit-page');
+  const [canvasScale, setCanvasScale] = useState(1);
+  const [canvasViewportHeight, setCanvasViewportHeight] = useState(720);
+  const visibleCanvasZoom = sourceWindowMode && typeof canvasZoom !== 'number' ? 1 : canvasZoom;
   useEffect(() => { if (unified) setCanvasZoom(view === 'fit' ? 'fit' : 1); }, [unified, view]);
+  const [freeMove, setFreeMove] = useState(false);
+  const freeMoveTap = useRef<{ id: number; x: number; y: number; activated: boolean } | null>(null);
+  const [selectedTextOverflows, setSelectedTextOverflows] = useState(false);
   const [outlineDrag, setOutlineDrag] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -615,7 +785,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const sourceSelection = useRef<SourceSelection | null>(null);
   const sourceSelections = useRef<Record<string, SourceSelection>>({});
   const [sourceLayers, setSourceLayers] = useState<CanvasLayer[]>([]);
+  const sourceLayersRef = useRef<CanvasLayer[]>([]);
+  sourceLayersRef.current = sourceLayers;
   const [sourceReady, setSourceReady] = useState(false);
+  const sourceReadyRef = useRef(false);
+  const currentBridgeDocRef = useRef<string | undefined>(undefined);
+  const syncedBridgeStateRef = useRef<{ documentId: string | undefined; draftSignature: string } | null>(null);
+  const getDraftSignature = (edit: PendingEdit | null) =>
+    Object.entries(draftHeads(edit)).map(([file, head]) => `${file}:${head.id}`).sort().join('|');
+  const [viteSourceProject, setViteSourceProject] = useState(false);
   const [destinationMode, setDestinationMode] = useState(false);
   const destinationSource = useRef<string | null>(null);
   const cancelDestination = () => { destinationSource.current = null; setDestinationMode(false); };
@@ -623,26 +801,43 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   // Selection State: Default to null (shows Image 2 empty state when nothing is selected)
   const [selectedLayer, setSelectedLayerState] = useState<string | null>(null);
-  const teardownIframeEditable = useCallback(() => {
-    try {
-      const iframeDoc = sourceCanvas.current?.getFrame?.()?.contentDocument;
-      if (iframeDoc) {
-        const nodes = iframeDoc.querySelectorAll('[contenteditable]');
-        nodes.forEach(el => {
-          el.removeAttribute('contenteditable');
-          el.removeAttribute('role');
-          el.removeAttribute('aria-label');
-          if (el instanceof HTMLElement) {
-            el.contentEditable = 'false';
-            try { el.blur(); } catch { }
-          }
-        });
-        const sel = iframeDoc.defaultView?.getSelection();
-        sel?.removeAllRanges();
+  const [selectedLayers, setSelectedLayers] = useState<string[]>([]);
+  const selectedLayersRef = useRef<string[]>([]);
+  selectedLayersRef.current = selectedLayers;
+  const [copiedStyles, setCopiedStyles] = useState<{ classes: string; label: string } | null>(null);
+  const handleCopyStylesRef = useRef<() => void>(() => { });
+  const handlePasteStylesRef = useRef<() => Promise<void>>(async () => { });
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; key: string | null } | null>(null);
+  const contextMenuRef = useRef<{ x: number; y: number; key: string | null } | null>(null);
+  contextMenuRef.current = contextMenu;
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu(null);
       }
-    } catch { }
-  }, []);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [contextMenu]);
   const [definitionStyleKey, setDefinitionStyleKey] = useState<string | null>(null);
+  const [inspectionCache] = useState(() => new SourceInspectionCache());
+  const [sourceInspection, setSourceInspection] = useState<{ key: string; result: Awaited<ReturnType<typeof inspectElementAPI>> } | null>(null);
+  const [inspectionEpoch, setInspectionEpoch] = useState(0);
+  const [refusedDefinitionKey, setRefusedDefinitionKey] = useState<string>();
+  const warmedLayoutFilesRef = useRef(new Set<string>());
+  const cssTargetPathsRef = useRef<Record<string, string>>({});
   useEffect(() => { setDefinitionStyleKey(null); }, [selectedLayer]);
   const reviewRef = useRef<PendingEdit | null>(null);
   const operationRef = useRef(true);
@@ -654,17 +849,22 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const [recoveryChecking, setRecoveryChecking] = useState(false);
   const recoverySequenceRef = useRef(0);
   const [uncertainApplyId, setUncertainApplyId] = useState<string | null>(null);
+  const [sourceConflict, setSourceConflict] = useState<string | null>(null);
+  const [draftUnavailable, setDraftUnavailable] = useState(false);
+  const activeCapabilitiesRef = useRef<ElementCapabilities | null>(null);
   const undoRecoveryRef = useRef<PendingEdit | null>(null);
   const [uncertainUndoId, setUncertainUndoId] = useState<string | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const moveControlRef = useRef<HTMLDivElement>(null);
   const appliedSnapshots = useRef<PendingEdit[]>([]);
   const inlineSessionRef = useRef<string | null>(null);
+  const inlineOriginalTextRef = useRef('');
   const inlinePropRef = useRef<{ key: string; property: string; owner?: import('@/lib/slightnudge/component-ownership').ComponentOwner; definition?: { filePath: string; line: number; column: number; instance?: string } } | null>(null);
+  const inlineListTarget = useRef<InlineListTextTarget | null>(null);
   const inlineCommittingRef = useRef(false);
   const textInspectionCache = useRef<Partial<Record<string, Promise<{ safe: boolean; prop?: { key: string; property: string; owner?: import('@/lib/slightnudge/component-ownership').ComponentOwner; definition?: { filePath: string; line: number; column: number; instance?: string } }; error?: string }>>>>({});
   const activeInlineInspection = useRef<Promise<{ safe: boolean; prop?: { key: string; property: string; owner?: import('@/lib/slightnudge/component-ownership').ComponentOwner; definition?: { filePath: string; line: number; column: number; instance?: string } }; error?: string }> | null>(null);
-  const deferredInlineCommit = useRef<{ key: string; text: string } | null>(null);
+  const deferredInlineCommit = useRef<{ key: string; text: string; textSegments?: CanvasTextEdit } | null>(null);
   const queuedSelectionRef = useRef<string | null | undefined>(undefined);
   const queuedNudgeRef = useRef<{ dir: 'up' | 'down' | 'left' | 'right'; step: number } | null>(null);
   const reviewNotice = repositoryId ? 'Apply or discard the current preview before making another change. Source has not been changed.' : 'Finishing the current edit…';
@@ -706,7 +906,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (operationRef.current && usesDrafts) { queuedSelectionRef.current = key; return; }
     if (operationRef.current || blocksReview() || undoRecoveryRef.current) { showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice); return; }
     if (!key) {
+      setInlineTextRange(null);
       setSelectedLayerState(null);
+      setSelectedLayers([]);
+      setContextMenu(null);
       sourceSelection.current = null;
       void sourceCanvas.current?.command('select', null).catch(() => { });
       return;
@@ -719,12 +922,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         target = found;
       }
     }
+    setSelectedLayers([key]);
     setSelectedLayerState(key);
+    setContextMenu(null);
     if (target) {
       sourceSelection.current = target;
       setElements(prev => ({ ...prev, [key]: elementFromSource(target) }));
       void sourceCanvas.current?.command('select', target).catch(() => { });
-      if (typeof prefetchTextInspection === 'function') prefetchTextInspection(target);
     }
   };
   const inspectorActive = true;
@@ -749,6 +953,43 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     document.addEventListener('keydown', escape, true);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); };
   }, [moveOpen]);
+  useLayoutEffect(() => {
+    if (!moveOpen) return;
+    const control = moveControlRef.current;
+    const menu = control?.querySelector<HTMLElement>('#selection-move-controls');
+    const canvas = control?.closest('[data-canvas-stage], [data-editor-canvas]');
+    if (!control || !menu || !canvas) return;
+    const place = () => {
+      const grip = control.getBoundingClientRect();
+      const clip = canvas.getBoundingClientRect();
+      const width = menu.offsetWidth, height = menu.offsetHeight;
+      const left = Math.max(8, clip.left + 8);
+      const right = Math.min(innerWidth, clip.right) - 8;
+      const top = Math.max(8, clip.top + 8);
+      const bottom = Math.min(innerHeight, clip.bottom) - 8;
+      const centered = grip.left + (grip.width - width) / 2;
+      const above = grip.top - height - 8;
+      const below = grip.bottom + 8;
+      const aboveGrip = control.closest('[data-move-placement]')?.getAttribute('data-move-placement') === 'above';
+      const preferred = above >= top && (aboveGrip || below + height > bottom) ? above : below;
+      const y = Math.max(top, Math.min(bottom - height, preferred));
+      const x = Math.max(left, Math.min(right - width, centered));
+      menu.style.setProperty('--move-menu-offset', `${(x - centered) / canvasScale}px`);
+      menu.style.top = `${(y - grip.top) / canvasScale}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    window.addEventListener('slightnudge:selection-synced', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('slightnudge:selection-synced', place);
+    };
+  }, [moveOpen, canvasScale]);
   const [sidebarTab, setSidebarTab] = useState<'layers' | 'pages'>('layers');
   const [pages, setPages] = useState<StudioPageItem[]>(defaultPages);
   const [selectedPage, setSelectedPage] = useState<StudioPageItem>(defaultPages.find(page => page.id === 'fixture-1')!);
@@ -761,6 +1002,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const [responsiveScopes, setResponsiveScopes] = useState<ResponsiveScope[]>([]);
   const [scopeLoading, setScopeLoading] = useState(true);
   const [scopeError, setScopeError] = useState('');
+  const [tailwindVerified, setTailwindVerified] = useState<boolean | null>(null);
   const resolvedResponsiveScopes = resolveResponsiveScopes(responsiveScopes, initialMediaFontSize);
   const [responsivePreferencesReady, setResponsivePreferencesReady] = useState(false);
   const hasResponsivePreferences = useRef(false);
@@ -797,7 +1039,44 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   // Elements State
   const [elements, setElements] = useState<Record<string, ElementMeta>>(defaultElements);
   const activeElement = (selectedLayer && elements[selectedLayer]) ? elements[selectedLayer] : elements.hero;
+  const [editingItem, setEditingItem] = useState<{ key: string; range?: CanvasTextRange } | null>(null);
+  const inlineRequestRef = useRef(0);
   const editingDefinitionStyles = Boolean(selectedLayer && definitionStyleKey === selectedLayer);
+  const selectedSource = selectedLayer ? sourceSelections.current[selectedLayer] : undefined;
+  const selectedInspectionKey = sourceInspectionKey(repositoryId, selectedSource);
+  useEffect(() => {
+    setEditingItem(previous => previous?.key === selectedInspectionKey ? previous : null);
+  }, [selectedInspectionKey]);
+  const checkSourceOwnership = Boolean(selectedSource?.instance);
+  const currentInspection = (sourceInspection?.key === selectedInspectionKey ? sourceInspection?.result : undefined)
+    ?? (selectedInspectionKey ? inspectionCache.peek(selectedInspectionKey) ??
+      (checkSourceOwnership ? undefined : inspectionCache.peek(`${selectedInspectionKey}:location`)) : undefined);
+  const selectedInstanceCount = sourceLayers.find(layer => layer.key === selectedLayer)?.instances;
+  const selectionRepeats = Boolean(repositoryId && (selectedSource?.itemIndex !== undefined || selectedInstanceCount && selectedInstanceCount > 1));
+  const selectionHasAnotherInstance = Boolean(repositoryId && selectedSource && hasAnotherSourceInstance(selectedSource, sourceLayers));
+  const selectionRestriction = currentInspection?.repeated || currentInspection?.code === 'SOURCE_CHANGED'
+    ? currentInspection.reason || 'Refresh the preview and select the element again.'
+    : selectionRepeats ? 'This source element renders more than once. Edit the item or its data in source.' : undefined;
+  const verifiedLayout = Boolean(checkSourceOwnership && selectedSource?.sourceSizeEditable === true && inspectionCache.hasDirectLayout(repositoryId, selectedSource));
+  const inlineLayoutEditable = Boolean(repositoryId && tailwindVerified === false && currentInspection?.inlineStyleEditable);
+  const layoutSourceBlocked = Boolean(selectionRestriction || !inlineLayoutEditable && (selectedSource?.sourceSizeEditable === false ||
+    currentInspection?.found && !currentInspection.safeToEdit));
+  const directDefinitionKey = usesDrafts && selectedInspectionKey && selectedInspectionKey !== refusedDefinitionKey &&
+    !selectionRestriction && !selectionHasAnotherInstance && canPreviewDirectDefinition(selectedSource, currentInspection, verifiedLayout) ? selectedLayer : null;
+  const awaitingSourceOwnership = checkSourceOwnership && Boolean(selectedInspectionKey) &&
+    !currentInspection && !directDefinitionKey && !selectionRestriction && !selectionHasAnotherInstance;
+  const awaitingLayoutProof = viteSourceProject && awaitingSourceOwnership && selectedInspectionKey !== refusedDefinitionKey;
+  const previewStaticLayout = awaitingLayoutProof && canPreviewViteLayout(selectedSource);
+  const previewStaticResize = awaitingLayoutProof && canPreviewViteLayout(selectedSource, true);
+  const inspectImportedSelection = useCallback((selection: InspectionTarget, key: string) => {
+    const { instance } = selection;
+    return inspectionCache.load(instance ? key : `${key}:location`, () => inspectElementAPI({
+      repositoryId, filePath: selection.path, line: selection.line, column: selection.column,
+      tagName: selection.tagName, instance,
+      itemIndex: selection.itemIndex, itemVariant: selection.itemVariant,
+      sourceRevision: selection.revision, includeUndoTarget: false,
+    }), { repositoryId, target: selection });
+  }, [inspectionCache, repositoryId]);
   const previewStyleFor = (element: ElementMeta): React.CSSProperties => ({
     ...element.previewStyle,
     ...(activeVariant ? element.stateStyles?.[activeVariant] : {}),
@@ -806,7 +1085,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const scopeTokens = (classes: string) => classes.split(/\s+/).filter(token => editScope ? token.startsWith(`${editScope}:`) : !token.includes(':')).map(token => (editScope ? token.slice(editScope.length + 1) : token).replace(/^!|!$/g, ''));
   const responsiveSourcePath = repositoryId && !selectedLayer ? sourceLayers[0]?.path : activeElement.filePath;
   useEffect(() => {
-    let cancelled = false; setScopeLoading(true); setScopeError(''); setResponsiveScopes([]);
+    let cancelled = false; setScopeLoading(true); setScopeError(''); setResponsiveScopes([]); setTailwindVerified(null);
     if (!sourceReady) return;
     if (!responsiveSourcePath) { setScopeLoading(false); return; }
     void (async () => {
@@ -814,8 +1093,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         const token = await getClientSessionToken();
         const response = await fetch('/api/slightnudge/responsive', { method: 'POST', headers: { 'content-type': 'application/json', 'x-slightnudge-token': token }, body: JSON.stringify({ repositoryId, filePath: responsiveSourcePath }) });
         const result = await readApiJson(response); if (!response.ok) throw new Error(result.error || 'Project breakpoints are unavailable.');
-        if (!cancelled) setResponsiveScopes(result.breakpoints);
-      } catch (error) { if (!cancelled) setScopeError(error instanceof Error ? error.message : 'Project breakpoints are unavailable.'); }
+        if (!cancelled) { setResponsiveScopes(result.breakpoints); setTailwindVerified(result.tailwindInstalled !== false); }
+      } catch (error) {
+        if (!cancelled) {
+          setScopeError(error instanceof Error ? error.message : 'Project breakpoints are unavailable.');
+          setTailwindVerified(false);
+        }
+      }
       finally { if (!cancelled) setScopeLoading(false); }
     })();
     return () => { cancelled = true; };
@@ -824,19 +1108,44 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   // Text Draft & Inline Canvas Editing
   const [draftText, setDraftText] = useState<string>(activeElement.text || '');
+  const draftTextRef = useRef(draftText);
+  draftTextRef.current = draftText;
   const [preparingInlineText, setPreparingInlineText] = useState(false);
   const [isInlineEditing, setIsInlineEditing] = useState<boolean>(false);
   const [inlineCommitKey, setInlineCommitKey] = useState<string | null>(null);
+  const [inlineTextRange, setInlineTextRangeState] = useState<{
+    key: string;
+    start: number;
+    end: number;
+    text: string;
+    spanClassName: string | null;
+  } | null>(null);
+  const inlineTextRangeRef = useRef(inlineTextRange);
+  const setInlineTextRange = useCallback((next: typeof inlineTextRange | ((prev: typeof inlineTextRange) => typeof inlineTextRange)) => {
+    const resolved = typeof next === 'function' ? next(inlineTextRangeRef.current) : next;
+    inlineTextRangeRef.current = resolved;
+    setInlineTextRangeState(resolved);
+  }, []);
   const [operationBusy, setBusy] = useState<boolean>(false);
   const [draftReplaying, setDraftReplaying] = useState(false);
-  const draftReplayPromise = useRef<Promise<boolean> | null>(null);
+  const [draftReplayFailed, setDraftReplayFailed] = useState(false);
+  const draftReplayPromise = useRef<Promise<DraftReplayResult> | null>(null);
   const busy = operationBusy || draftReplaying;
   const [showQuickActions, setShowQuickActions] = useState<boolean>(false);
+  const [showSliderThumb, setShowSliderThumb] = useState(false);
+  const sliderThumbRef = useRef<HTMLButtonElement>(null);
   const formattingRef = useRef<HTMLDivElement>(null);
+  const scheduleFormattingPlacement = useRef<(() => void) | null>(null);
+  const positionedFormatting = useRef<{ key: string; toolbar: HTMLElement } | null>(null);
+  const waitingForFormattingGeometry = useRef<{ key: string; started: number } | null>(null);
+  const attachFormatting = useCallback((toolbar: HTMLDivElement | null) => {
+    formattingRef.current = toolbar;
+    if (toolbar) scheduleFormattingPlacement.current?.();
+  }, []);
   const formattingMoreRef = useRef<HTMLButtonElement>(null);
   const quickColorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (quickColorTimerRef.current) clearTimeout(quickColorTimerRef.current); }, []);
-  useEffect(() => { setShowQuickActions(false); }, [selectedLayer, breakpoint, activeVariant]);
+  useEffect(() => () => { if (quickColorTimerRef.current) clearTimeout(quickColorTimerRef.current); }, [repositoryId, selectedPage.id]);
+  useEffect(() => { setShowQuickActions(false); setShowSliderThumb(false); }, [selectedLayer, breakpoint, activeVariant]);
   useEffect(() => {
     if (!showQuickActions) return;
     const firstOption = formattingRef.current?.querySelector<HTMLElement>('[data-formatting-details] select') || formattingRef.current?.querySelector<HTMLElement>('[data-formatting-details] button:not([aria-label="Close formatting options"])');
@@ -852,7 +1161,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   }, [showQuickActions]);
 
   useEffect(() => {
-    if (!isInlineEditing && !inlineCommitKey && selectedLayer && elements[selectedLayer]) {
+    if (!isInlineEditing && selectedLayer && inlineCommitKey !== selectedLayer && elements[selectedLayer]) {
       setDraftText(elements[selectedLayer].text || '');
     }
   }, [selectedLayer, elements, isInlineEditing, inlineCommitKey]);
@@ -890,6 +1199,28 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const draftRef = useRef<StudioDraft | null>(null);
   const captureDraftRef = useRef(false);
   const [draftStored, setDraftStored] = useState(true);
+  const unstagedTextKey = `${projectDraftStorageKey}:unstaged-text`;
+  const unstagedTextRef = useRef<Record<string, string>>({});
+  const [unstagedText, setUnstagedText] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let retained: Record<string, string> = {};
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(unstagedTextKey) || 'null');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        retained = Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+      }
+    } catch { /* Recovery controls can still retain text in memory. */ }
+    unstagedTextRef.current = retained;
+    setUnstagedText(retained);
+  }, [unstagedTextKey]);
+  const storeUnstagedText = (entries: Record<string, string>) => {
+    unstagedTextRef.current = entries;
+    setUnstagedText(entries);
+    try {
+      if (Object.keys(entries).length) sessionStorage.setItem(unstagedTextKey, JSON.stringify(entries));
+      else sessionStorage.removeItem(unstagedTextKey);
+    } catch { /* Keep the wording available in the toolbar while this tab is open. */ }
+  };
   const [reviewOpen, setReviewOpen] = useState(false);
   const [saveRequested, setSaveRequested] = useState(false);
   const saveTextRef = useRef<{ key: string; text: string } | null>(null);
@@ -899,9 +1230,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     if (value) value = { ...value, pageId: selectedPage.id, viewport: { width: viewportWidth, scope: activeBreakpoint, preset: breakpoint } };
     draftRef.current = value; setDraftState(value);
     try {
-      if (value) localStorage.setItem(projectDraftStorageKey, JSON.stringify(value));
+      if (value) localStorage.setItem(projectDraftStorageKey, serializeStudioDraft(value));
       else localStorage.removeItem(projectDraftStorageKey);
       setDraftStored(true);
+      // Keep a copy of the wording until a restorable draft contains it.
+      if (value) {
+        const entries = Object.entries(unstagedTextRef.current);
+        const staged = value.frames[value.cursor].elements;
+        const remaining = entries.filter(([key, text]) => staged[key]?.text !== text);
+        if (remaining.length < entries.length) storeUnstagedText(Object.fromEntries(remaining));
+      }
     } catch { setDraftStored(false); }
   };
   useEffect(() => {
@@ -933,6 +1271,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     setToastMessage(msg);
     toastTimer.current = setTimeout(() => setToastMessage(null), 3000);
   };
+  const reloadPreview = () => {
+    void sourceCanvas.current?.reload().catch(error => showToast(error instanceof Error ? error.message : 'Could not reconnect the preview.'));
+  };
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   // Child layer ordering on artboard canvas (iOS style direct reordering)
@@ -949,11 +1290,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   // Precision Drag to Resize State
   const [isResizing, setIsResizing] = useState<boolean>(false);
-  const [resizeHandle, setResizeHandle] = useState<'e' | 'w' | 's' | 'se' | 'sw' | 'nw' | 'ne' | null>(null);
-  const [resizeStartX, setResizeStartX] = useState<number>(0);
-  const [resizeStartY, setResizeStartY] = useState<number>(0);
-  const [resizeStartWidth, setResizeStartWidth] = useState<number>(0);
-  const [resizeStartHeight, setResizeStartHeight] = useState<number>(0);
+  const [resizeHandle, setResizeHandle] = useState<ResizeEdge | null>(null);
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const suppressResizeClick = useRef(false);
   const resizeGesture = useRef<{ key: string; handle: string; pointerId: number; capture: HTMLElement; x: number; width: number; scale: number; rem: number; nextWidth: number; token: string; moved: boolean } | null>(null);
@@ -977,7 +1314,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const guideHRef = useRef<HTMLDivElement | null>(null);
   const dropIndicatorRef = useRef<HTMLDivElement | null>(null);
   const previousVariantRef = useRef<Record<string, SelectionVariant>>({});
-  const aspectLockOverrides = useRef<Record<string, boolean>>({});
+  const [aspectLockOverrides, setAspectLockOverrides] = useState<Record<string, boolean>>({});
   const outlineHaloRef = useRef<Record<string, SVGPathElement | null>>({});
   const outlineAccentRef = useRef<Record<string, SVGPathElement | null>>({});
   const handleButtonRefs = useRef<Record<string, Partial<Record<HandleDirection, HTMLButtonElement | null>>>>({});
@@ -986,12 +1323,32 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   >({});
   const radiusGripRef = useRef<Record<string, HTMLButtonElement | null>>({});
   const radiusGripInsetRef = useRef<Record<string, number>>({});
+  const [desktopControls, setDesktopControls] = useState<{ key: string; controls: DesktopGestureControl[] } | null>(null);
+  const previewHitAreas = useRef<Extract<DesktopGestureEvent, { type: 'controls' }> | null>(null);
+  const desktopGestureModelRef = useRef<Omit<DesktopGestureModel, 'id' | 'clip'> | undefined>(undefined);
+  const previewDragLockedControls = useRef<HTMLElement[]>([]);
+  const finishDesktopGestureRef = useRef<((event: DesktopGestureFinish) => void) | null>(null);
+  const cancelDesktopGestureRef = useRef<(() => void) | null>(null);
+  const startRawPreviewInputRef = useRef<(() => void) | null>(null);
+  const dragIdleWaitersRef = useRef<Array<() => void>>([]);
+  const notifyDragIdle = useCallback(() => {
+    const waiters = dragIdleWaitersRef.current.splice(0);
+    for (const resolve of waiters) resolve();
+  }, []);
+  const waitForActiveDragEnd = useCallback((key?: string | null) => {
+    const drag = directDragRef.current;
+    if (!drag || (key && drag.key !== key)) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      dragIdleWaitersRef.current.push(resolve);
+    });
+  }, []);
 
   const directDragRef = useRef<{
     type: 'resize' | 'move' | 'radius' | 'fontSize';
     handle?: HandleDirection;
     pointerId: number;
     capture: HTMLElement;
+    desktop?: CanvasPointerStart['desktop'];
     key: string;
     filePath: string;
     startX: number;
@@ -1001,6 +1358,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     startWidth: number;
     startHeight: number;
     baseTranslation: Translation;
+    visualBaseTranslation?: Translation;
     zoom: number;
     siblings: SiblingRect[];
     containerRect?: ContainerRect;
@@ -1020,13 +1378,26 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     lockedAspect?: boolean;
     initialRadius?: number;
     maxRadius?: number;
+    horizontalRadiusScrub?: boolean;
     nextRadiusStep?: NamedRadiusStep;
     initialFontSizeStep?: FontSizeStep;
     nextFontSizeStep?: FontSizeStep;
-    isCentered?: boolean;
-    resizeWidthProperty?: 'width' | 'maxWidth';
-    resizeHeightProperty?: 'height' | 'minHeight';
+    resizeLayout?: HorizontalResizeLayout;
+    remoteResizeSelection?: SourceSelection;
+    resizeFinishing?: boolean;
+    inlineTextPending?: boolean;
+    resizeIntentId?: number;
+    minIntrinsicWidth?: number;
+    minIntrinsicHeight?: number;
+    resizeWidthProperty?: WidthResizeProperty;
+    resizeHeightProperty?: HeightResizeProperty;
+    resizeAspectOnly?: boolean;
+    nextCssWidth?: number;
+    nextCssHeight?: number;
+    previewResize?: ReturnType<typeof createResizePreview>;
+    resizeLimited?: boolean;
     latestPointer: { x: number; y: number; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey?: boolean };
+    latestPointerTime?: number;
     rafPending: boolean;
     moved: boolean;
     nextWidth: number;
@@ -1036,17 +1407,92 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     nextTranslation: Translation;
     token: string;
     lastClassEstimateTime: number;
-    reorderContext?: {
-      isOutOfFlow: boolean;
-      isFlexRow: boolean;
-      isGrid?: boolean;
-      allSiblings: CanvasLayer[];
-      siblingsInOrder: CanvasLayer[];
-      selfIndex: number;
-      prospectiveDropIndex: number | null;
-    };
+    moveMode?: ReturnType<typeof moveDragMode>;
+    reorderContext?: ReturnType<typeof canvasReorderContext>;
+    selectThroughPoint?: { x: number; y: number };
   } | null>(null);
   const cancelActiveDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const selection = selectedLayer ? sourceSelections.current[selectedLayer] : undefined;
+    if (!sourceReady || !selection || !selectedInspectionKey || selectionRepeats && selection.itemIndex === undefined) {
+      setSourceInspection(null);
+      return;
+    }
+    const cacheKey = selection.instance ? selectedInspectionKey : `${selectedInspectionKey}:location`;
+    const cached = inspectionCache.peek(cacheKey);
+    if (cached) {
+      setSourceInspection({ key: selectedInspectionKey, result: cached });
+      return;
+    }
+    setSourceInspection(previous => previous?.key === selectedInspectionKey ? previous : null);
+    // A layout proof skips resize inspection, but it carries no text structure.
+    if (verifiedLayout && (!selection.textRangeSelectable || selection.inlineTextEditable)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        await waitForActiveDragEnd(selectedLayer);
+        if (cancelled) return;
+        const result = await inspectImportedSelection(selection, selectedInspectionKey);
+        await waitForActiveDragEnd(selectedLayer);
+        if (!cancelled) setSourceInspection({ key: selectedInspectionKey, result });
+      } catch (err) {
+        if (!cancelled) {
+          setSourceInspection({
+            key: selectedInspectionKey,
+            result: {
+              found: false,
+              safeToEdit: false,
+              refusedSafely: true,
+              filePath: selection.path,
+              reason: err instanceof Error ? err.message : 'Could not verify source ownership.',
+            },
+          });
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [sourceReady, inspectionEpoch, inspectionCache, selectedLayer, selectedInspectionKey, selectionRepeats, verifiedLayout, inspectImportedSelection, waitForActiveDragEnd]);
+  useEffect(() => {
+    if (!viteSourceProject || !sourceReady || !sourceLayers.length) return;
+    const height = sourceCanvas.current?.getFrame?.()?.clientHeight ?? window.innerHeight;
+    const fileCandidates = new Map<string, { layer: CanvasLayer; score: number }>();
+    for (const layer of sourceLayers) {
+      if (!layer.instance || layer.sourceSizeEditable !== true || layer.instances !== 1 || layer.itemIndex !== undefined || layer.rect.width < 24) continue;
+      const warmKey = `${layer.path}:${layer.revision ?? ''}`;
+      if (warmedLayoutFilesRef.current.has(warmKey)) continue;
+      const visibleHeight = Math.max(0, Math.min(height, layer.rect.top + layer.rect.height) - Math.max(0, layer.rect.top));
+      const score = visibleHeight > 0 ? 10_000 + visibleHeight : Math.max(0, 1_000 - Math.abs(layer.rect.top));
+      const existing = fileCandidates.get(layer.path);
+      if (!existing || score > existing.score) fileCandidates.set(layer.path, { layer, score });
+    }
+    const batch = [...fileCandidates.values()].sort((a, b) => b.score - a.score).slice(0, 4);
+    if (!batch.length) return;
+    let cancelled = false;
+    const warmFrame = requestAnimationFrame(() => {
+      void (async () => {
+        for (const { layer } of batch) {
+          if (cancelled || operationRef.current) break;
+          warmedLayoutFilesRef.current.add(`${layer.path}:${layer.revision ?? ''}`);
+          const key = sourceInspectionKey(repositoryId, layer);
+          if (!key) continue;
+          try {
+            await inspectImportedSelection(layer, key);
+            if (cancelled) break;
+            const current = sourceSelection.current;
+            if (current && current.path === layer.path && inspectionCache.hasDirectLayout(repositoryId, current)) {
+              setInspectionEpoch(value => value + 1);
+            }
+          } catch {
+            // Warmup is strictly best-effort; avoid failing background preloads.
+          }
+        }
+      })();
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(warmFrame);
+    };
+  }, [viteSourceProject, sourceReady, sourceLayers, repositoryId, inspectImportedSelection, inspectionCache]);
   const windowDock = useWindowDock(windowMode, () => Boolean(directDragRef.current), isResizing || isDraggingMove);
 
   // Dynamic DOM refs & element bounding dimensions
@@ -1054,8 +1500,33 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const pendingOverlayResetKeyRef = useRef<string | null>(null);
   const pendingDirectStyleRef = useRef<Record<string, { id: number; targetEl: HTMLElement | null; initialStyle: string | null }>>({});
   const pendingDirectStyleIdRef = useRef(0);
+  const bridgeSyncLockRef = useRef(false);
+  const draftCommitTailRef = useRef(Promise.resolve());
+  const optimisticStyleSeqRef = useRef<Record<string, number>>({});
+  const styleIntentIdRef = useRef(0);
+  const pendingOptimisticChangesRef = useRef<Record<string, Map<string, { value: string; seq: number; fontUrl?: string }>>>({});
   const cancelledContentRef = useRef(false);
   const inFlightMoveRef = useRef<Record<string, Translation>>({});
+  const pendingStyleSettlementRef = useRef<Record<string, number>>({});
+  const [pendingStyleSettlements, setPendingStyleSettlements] = useState<Record<string, number>>({});
+  const [resizeProbeRetry, setResizeProbeRetry] = useState(0);
+  const markStyleSettlementPending = useCallback((key: string | null | undefined, delta: 1 | -1) => {
+    if (!key) return;
+    const next = Math.max(0, (pendingStyleSettlementRef.current[key] || 0) + delta);
+    if (next === 0) delete pendingStyleSettlementRef.current[key];
+    else pendingStyleSettlementRef.current[key] = next;
+    setPendingStyleSettlements(prev => {
+      const current = prev[key] || 0;
+      const updated = Math.max(0, current + delta);
+      if (updated === current) return prev;
+      if (updated === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: updated };
+    });
+  }, []);
   const [overlayResetTick, setOverlayResetTick] = useState(0);
   const resetOverlayNode = useCallback((key: string | null | undefined, bumpTick = true) => {
     if (!key) return;
@@ -1065,8 +1536,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       node.style.height = '100%';
       node.style.transform = '';
       node.style.willChange = '';
-      if (node.dataset.basePadX) node.style.setProperty('--pad-x', `${node.dataset.basePadX}px`);
-      if (node.dataset.basePadY) node.style.setProperty('--pad-y', `${node.dataset.basePadY}px`);
     }
     const keyHandles = handleButtonRefs.current[key];
     if (keyHandles) {
@@ -1113,11 +1582,279 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           }
         }
       }
+      sourceCanvas.current?.syncSelection?.();
     } else {
       sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+      sourceCanvas.current?.syncSelection?.();
     }
   }, []);
-  const [formattingPosition, setFormattingPosition] = useState<{ left: number; top: number; visible: boolean; menuSide: 'above' | 'below'; menuAlign?: 'left' | 'right' } | null>(null);
+  const restoreAllPendingDirectStyles = useCallback(() => {
+    for (const key of Object.keys(pendingDirectStyleRef.current)) {
+      restorePendingDirectStyle(key);
+    }
+  }, [restorePendingDirectStyle]);
+  const suspendOtherPendingDirectStyles = useCallback((activeKey?: string | null) => {
+    const suspended: Array<{ key: string; targetEl: HTMLElement; optimisticStyle: string | null }> = [];
+    for (const [k, pending] of Object.entries(pendingDirectStyleRef.current)) {
+      if (k === activeKey || !pending.targetEl || !pending.targetEl.isConnected) continue;
+      suspended.push({
+        key: k,
+        targetEl: pending.targetEl,
+        optimisticStyle: pending.targetEl.getAttribute('style') ?? null,
+      });
+      if (pending.initialStyle === null) pending.targetEl.removeAttribute('style');
+      else pending.targetEl.setAttribute('style', pending.initialStyle);
+    }
+    return () => {
+      for (const item of suspended) {
+        if (!pendingDirectStyleRef.current[item.key] || !item.targetEl.isConnected) continue;
+        if (item.optimisticStyle === null) item.targetEl.removeAttribute('style');
+        else item.targetEl.setAttribute('style', item.optimisticStyle);
+      }
+    };
+  }, []);
+
+  const resolveCssStyleDeclaration = useCallback((property: string, value: string): string | null => {
+    const propKey = property === 'textAlign' ? 'alignment' : property;
+    const raw = value.trim();
+    if (!raw) return '';
+    const weightMap: Record<string, string> = {
+      'font-thin': '100', 'font-extralight': '200', 'font-light': '300', 'font-normal': '400',
+      'font-medium': '500', 'font-semibold': '600', 'font-bold': '700', 'font-extrabold': '800', 'font-black': '900',
+    };
+    const sizeMap: Record<string, string> = {
+      'text-xs': '0.75rem', 'text-sm': '0.875rem', 'text-base': '1rem', 'text-lg': '1.125rem',
+      'text-xl': '1.25rem', 'text-2xl': '1.5rem', 'text-3xl': '1.875rem', 'text-4xl': '2.25rem',
+      'text-5xl': '3rem', 'text-6xl': '3.75rem', 'text-7xl': '4.5rem', 'text-8xl': '6rem', 'text-9xl': '8rem',
+    };
+    const leadingMap: Record<string, string> = {
+      'leading-none': '1', 'leading-tight': '1.25', 'leading-snug': '1.375',
+      'leading-normal': '1.5', 'leading-relaxed': '1.625', 'leading-loose': '2',
+    };
+    const trackingMap: Record<string, string> = {
+      'tracking-tighter': '-0.05em', 'tracking-tight': '-0.025em', 'tracking-normal': '0em',
+      'tracking-wide': '0.025em', 'tracking-wider': '0.05em', 'tracking-widest': '0.1em',
+    };
+    const resolveExactColor = (token: string): string | null => {
+      if (/^(?:text|bg|border)-transparent$/.test(token)) return 'transparent';
+      const slash = token.match(/\/(\d{1,3})$/);
+      const base = slash ? token.slice(0, slash.index) : token;
+      const suffix = base.replace(/^(text|bg|border)-/, '');
+      const hex = /^\[(#[0-9a-f]{3,8})\]$/i.exec(suffix)?.[1];
+      const preset = CURATED_COLOR_SWATCHES.find(item => item.tokenSuffix === suffix);
+      const color = hex ?? preset?.hex ?? null;
+      return color && slash ? `color-mix(in oklab, ${color} ${slash[1]}%, transparent)` : color;
+    };
+    if (propKey === 'fontFamily') {
+      const preset = TYPOGRAPHY_FONT_OPTIONS.find(o => o.utility === raw);
+      const cssFamily = preset?.previewCssFamily.replace(/'([A-Za-z][\w-]*(?: [A-Za-z][\w-]*)*)'/g, '$1')
+        ?? (raw === 'font-sans' ? 'ui-sans-serif, system-ui, sans-serif'
+          : raw === 'font-serif' ? 'ui-serif, Georgia, serif'
+            : raw === 'font-mono' ? 'ui-monospace, monospace'
+              : raw.startsWith('font-[') && raw.endsWith(']') ? raw.slice(6, -1).replace(/_/g, ' ') : raw);
+      return cssFamily || null;
+    }
+    if (propKey === 'fontWeight') return weightMap[raw] ?? raw;
+    if (propKey === 'fontSize') return sizeMap[raw] ?? raw.match(/^text-\[(.+)\]$/)?.[1] ?? raw;
+    if (propKey === 'fontStyle') return raw === 'italic' ? 'italic' : raw === 'not-italic' ? 'normal' : raw;
+    if (propKey === 'textDecoration') return raw === 'underline' ? 'underline' : raw === 'line-through' ? 'line-through' : raw === 'no-underline' ? 'none' : raw;
+    if (propKey === 'overflowWrap') {
+      if (['break-words', 'wrap-break-word', 'break-word'].includes(raw)) return 'break-word';
+      if (['break-normal', 'wrap-normal', 'normal'].includes(raw)) return 'normal';
+      return raw === 'wrap-anywhere' || raw === 'anywhere' ? 'anywhere' : null;
+    }
+    if (propKey === 'alignment') return /^text-(?:left|center|right|justify)$/.test(raw) ? raw.slice(5) : raw;
+    if (propKey === 'textColor' || propKey === 'backgroundColor' || propKey === 'borderColor') {
+      return resolveExactColor(raw) ?? (/^(?:#[0-9a-f]{3,8}|rgb|hsl|oklch|transparent|inherit|currentColor)/i.test(raw) ? raw : null);
+    }
+    if (propKey === 'borderWidth') {
+      const map: Record<string, string> = { 'border-0': '0px', border: '1px', 'border-2': '2px', 'border-4': '4px', 'border-8': '8px' };
+      return map[raw] ?? raw.match(/^border-\[(.+)\]$/)?.[1] ?? raw;
+    }
+    if (propKey === 'borderRadius') {
+      const step = RADIUS_SCALE_STEPS.find(s => s.token === raw);
+      return step ? (step.token === 'rounded-full' ? '9999px' : `${step.px}px`) : raw.match(/^rounded-\[(.+)\]$/)?.[1] ?? raw;
+    }
+    if (propKey === 'lineHeight') return leadingMap[raw] ?? raw.match(/^leading-\[(.+)\]$/)?.[1] ?? raw;
+    if (propKey === 'letterSpacing') return trackingMap[raw] ?? raw.match(/^tracking-\[(.+)\]$/)?.[1] ?? raw;
+    if (propKey === 'textTransform') return raw === 'normal-case' ? 'none' : raw;
+    if (propKey === 'opacity') {
+      const op = raw.match(/^opacity-(\d+)$/)?.[1] ?? raw.match(/^opacity-\[([^\]]+)\]$/)?.[1];
+      return op ? (op.endsWith('%') ? `${parseFloat(op) / 100}` : Number(op) > 1 ? `${Number(op) / 100}` : op) : raw;
+    }
+    if (propKey === 'display') return raw === 'hidden' ? 'none' : raw;
+    if (propKey === 'flexDirection') return raw === 'flex-row' ? 'row' : raw === 'flex-col' ? 'column' : raw === 'flex-row-reverse' ? 'row-reverse' : raw === 'flex-col-reverse' ? 'column-reverse' : raw;
+    if (propKey === 'alignItems') return raw === 'items-start' ? 'flex-start' : raw === 'items-end' ? 'flex-end' : raw === 'items-center' ? 'center' : raw === 'items-stretch' ? 'stretch' : raw === 'items-baseline' ? 'baseline' : raw;
+    if (propKey === 'justifyContent') return raw === 'justify-start' ? 'flex-start' : raw === 'justify-end' ? 'flex-end' : raw === 'justify-center' ? 'center' : raw === 'justify-between' ? 'space-between' : raw === 'justify-around' ? 'space-around' : raw === 'justify-evenly' ? 'space-evenly' : raw;
+    if (/^(?:padding|margin|gap|rowGap|columnGap)/.test(propKey)) {
+      const scaleMatch = raw.match(/^(?:-?[pm][trblxy]?|gap(?:-[xy])?)-(.+)$/)?.[1];
+      if (!scaleMatch) return raw;
+      if (scaleMatch === 'auto' || scaleMatch === 'px') return scaleMatch === 'px' ? '1px' : 'auto';
+      if (/^\d+(?:\.\d+)?$/.test(scaleMatch)) return `${(raw.startsWith('-') ? -1 : 1) * Number(scaleMatch) * 0.25}rem`;
+      if (/^\[(.+)\]$/.test(scaleMatch)) return (raw.startsWith('-') ? '-' : '') + scaleMatch.slice(1, -1);
+      return raw;
+    }
+    if (/^(?:width|height|maxWidth|minWidth|maxHeight|minHeight)$/.test(propKey)) {
+      const sz = raw.match(/^(?:(?:max|min)-)?[wh]-(.+)$/)?.[1];
+      if (!sz) return raw;
+      if (sz === 'full') return '100%';
+      if (sz === 'auto' || sz === 'none' || sz === 'fit') return sz === 'fit' ? 'fit-content' : sz;
+      if (/^\d+\/[1-9]\d*$/.test(sz)) {
+        const [a, b] = sz.split('/').map(Number);
+        return `${Math.round((a / b) * 10000) / 100}%`;
+      }
+      if (/^\[(.+)\]$/.test(sz)) return sz.slice(1, -1);
+      const maxPresets: Record<string, string> = { sm: '24rem', md: '28rem', lg: '32rem', xl: '36rem', '2xl': '42rem', '3xl': '48rem', '4xl': '56rem', '5xl': '64rem', '6xl': '72rem', '7xl': '80rem' };
+      if (propKey === 'maxWidth' && maxPresets[sz]) return maxPresets[sz];
+      return /^\d+(?:\.\d+)?$/.test(sz) ? `${Number(sz) * 0.25}rem` : raw;
+    }
+    return raw;
+  }, []);
+
+  const describeOptimisticStyles = useCallback((
+    targetEl: HTMLElement,
+    changes: Array<{ property: string; value: string }>,
+    projectTheme = false
+  ) => {
+    const weightMap: Record<string, string> = {
+      'font-thin': '100', 'font-extralight': '200', 'font-light': '300', 'font-normal': '400',
+      'font-medium': '500', 'font-semibold': '600', 'font-bold': '700', 'font-extrabold': '800', 'font-black': '900',
+    };
+    const sizeMap: Record<string, string> = {
+      'text-xs': '0.75rem', 'text-sm': '0.875rem', 'text-base': '1rem', 'text-lg': '1.125rem',
+      'text-xl': '1.25rem', 'text-2xl': '1.5rem', 'text-3xl': '1.875rem', 'text-4xl': '2.25rem',
+      'text-5xl': '3rem', 'text-6xl': '3.75rem', 'text-7xl': '4.5rem', 'text-8xl': '6rem', 'text-9xl': '8rem',
+    };
+    const leadingMap: Record<string, string> = {
+      'leading-none': '1', 'leading-tight': '1.25', 'leading-snug': '1.375',
+      'leading-normal': '1.5', 'leading-relaxed': '1.625', 'leading-loose': '2',
+    };
+    const trackingMap: Record<string, string> = {
+      'tracking-tighter': '-0.05em', 'tracking-tight': '-0.025em', 'tracking-normal': '0em',
+      'tracking-wide': '0.025em', 'tracking-wider': '0.05em', 'tracking-widest': '0.1em',
+    };
+    const resolveExactColor = (token: string): string | null => {
+      if (/^(?:text|bg|border)-transparent$/.test(token)) return 'transparent';
+      const slash = token.match(/\/(\d{1,3})$/);
+      const base = slash ? token.slice(0, slash.index) : token;
+      const suffix = base.replace(/^(text|bg|border)-/, '');
+      const hex = /^\[(#[0-9a-f]{3,8})\]$/i.exec(suffix)?.[1];
+      const preset = CURATED_COLOR_SWATCHES.find(item => item.tokenSuffix === suffix);
+      const color = hex ?? (preset && (projectTheme && preset.hex !== 'transparent' ? `var(--color-${suffix}, ${preset.hex})` : preset.hex));
+      return color && slash ? `color-mix(in oklab, ${color} ${slash[1]}%, transparent)` : color ?? null;
+    };
+
+    for (const { property, value } of changes) {
+      const propKey = property === 'textAlign' ? 'alignment' : property;
+      if (propKey === 'fontFamily') {
+        const preset = TYPOGRAPHY_FONT_OPTIONS.find(o => o.utility === value);
+        const cssFamily = preset?.previewCssFamily
+          ?? (value === 'font-sans' ? 'ui-sans-serif, system-ui, sans-serif'
+            : value === 'font-serif' ? 'ui-serif, Georgia, serif'
+              : value === 'font-mono' ? 'ui-monospace, monospace'
+                : value.startsWith('font-[') && value.endsWith(']') ? value.slice(6, -1).replace(/_/g, ' ') : '');
+        if (cssFamily) targetEl.style.fontFamily = cssFamily;
+      } else if (propKey === 'fontWeight' && weightMap[value]) {
+        targetEl.style.fontWeight = projectTheme ? `var(--font-weight-${value.slice(5)}, ${weightMap[value]})` : weightMap[value];
+      } else if (propKey === 'fontSize') {
+        const mapped = sizeMap[value] ?? value.match(/^text-\[(.+)\]$/)?.[1];
+        if (mapped) targetEl.style.fontSize = projectTheme && sizeMap[value] ? `var(--${value}, ${mapped})` : mapped;
+      } else if (propKey === 'fontStyle') {
+        targetEl.style.fontStyle = value === 'italic' ? 'italic' : 'normal';
+      } else if (propKey === 'textDecoration') {
+        targetEl.style.textDecorationLine = value === 'underline' ? 'underline' : value === 'line-through' ? 'line-through' : 'none';
+      } else if (propKey === 'alignment' && /^text-(?:left|center|right|justify)$/.test(value)) {
+        targetEl.style.textAlign = value.slice(5);
+      } else if (propKey === 'textColor') {
+        const c = resolveExactColor(value);
+        if (c) targetEl.style.color = c;
+      } else if (propKey === 'backgroundColor') {
+        const c = resolveExactColor(value);
+        if (c) targetEl.style.backgroundColor = c;
+      } else if (propKey === 'borderColor') {
+        const c = resolveExactColor(value);
+        if (c) targetEl.style.borderColor = c;
+      } else if (propKey === 'opacity') {
+        const op = value.match(/^opacity-(\d+)$/)?.[1] ?? value.match(/^opacity-\[([^\]]+)\]$/)?.[1];
+        if (op) targetEl.style.opacity = op.endsWith('%') ? `${parseFloat(op) / 100}` : Number(op) > 1 ? `${Number(op) / 100}` : op;
+      } else if (propKey === 'lineHeight') {
+        const lh = leadingMap[value] ?? value.match(/^leading-\[(.+)\]$/)?.[1];
+        if (lh) targetEl.style.lineHeight = lh;
+      } else if (propKey === 'letterSpacing') {
+        const ls = trackingMap[value] ?? value.match(/^tracking-\[(.+)\]$/)?.[1];
+        if (ls) targetEl.style.letterSpacing = ls;
+      } else if (propKey === 'textTransform') {
+        targetEl.style.textTransform = value === 'normal-case' ? 'none' : value;
+      } else if (propKey === 'whitespace') {
+        const ws = value.match(/^whitespace-(normal|nowrap|pre|pre-line|pre-wrap|break-spaces)$/)?.[1];
+        if (ws) targetEl.style.whiteSpace = ws;
+      } else if (propKey === 'overflowWrap') {
+        if (value === 'break-words' || value === 'wrap-break-word') {
+          targetEl.style.overflowWrap = 'break-word';
+          targetEl.style.wordBreak = 'normal';
+        } else if (value === 'wrap-anywhere') {
+          targetEl.style.overflowWrap = 'anywhere';
+          targetEl.style.wordBreak = 'normal';
+        } else if (value === 'break-all') {
+          targetEl.style.overflowWrap = 'normal';
+          targetEl.style.wordBreak = 'break-all';
+        } else if (value === 'break-normal' || value === 'wrap-normal') {
+          targetEl.style.overflowWrap = 'normal';
+          targetEl.style.wordBreak = 'normal';
+        }
+      } else if (propKey === 'borderRadius') {
+        const step = RADIUS_SCALE_STEPS.find(s => s.token === value);
+        const br = step ? (step.token === 'rounded-full' ? '9999px' : `${step.px}px`) : value.match(/^rounded-\[(.+)\]$/)?.[1];
+        if (br) targetEl.style.borderRadius = br;
+      } else if (propKey === 'display' && /^(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|hidden)$/.test(value)) {
+        targetEl.style.display = value === 'hidden' ? 'none' : value;
+      } else if (projectTheme && (propKey === 'padding' || propKey === 'gap')) {
+        const prefix = propKey === 'padding' ? 'p-' : 'gap-';
+        const amount = value.startsWith(prefix) ? value.slice(prefix.length) : '';
+        if (/^\d+(?:\.\d+)?$/.test(amount)) targetEl.style[propKey] = `calc(var(--spacing, 0.25rem) * ${amount})`;
+        else if (/^\[\d+(?:\.\d+)?px\]$/.test(amount)) targetEl.style[propKey] = amount.slice(1, -1);
+      } else if (projectTheme && propKey === 'maxWidth' && value === 'max-w-none') {
+        targetEl.style.maxWidth = 'none';
+      } else if (projectTheme && (propKey === 'width' || propKey === 'height')) {
+        const size = value.match(/^[wh]-(fit|full|auto|\d+\/[1-9]\d*|\[\d+(?:\.\d+)?(?:px|rem)\])$/)?.[1];
+        if (size === 'fit') targetEl.style[propKey] = 'fit-content';
+        else if (size === 'full') targetEl.style[propKey] = '100%';
+        else if (size === 'auto') targetEl.style[propKey] = 'auto';
+        else if (size?.startsWith('[')) targetEl.style[propKey] = size.slice(1, -1);
+        else if (size) targetEl.style[propKey] = `calc(${size.replace('/', ' / ')} * 100%)`;
+      }
+    }
+  }, []);
+
+  const applyOptimisticStyleToIframe = useCallback((
+    key: string,
+    changes: Array<{ property: string; value: string }>,
+    fontUrl?: string
+  ): number | undefined => {
+    const iframeDoc = sourceCanvas.current?.getDocument?.();
+    if (!iframeDoc) return undefined;
+    if (fontUrl && /^https:\/\/fonts\.googleapis\.com\/css2\?/i.test(fontUrl)) {
+      if (!iframeDoc.head.querySelector(`link[data-slightnudge-font="${CSS.escape(fontUrl)}"]`)) {
+        const fontLink = iframeDoc.createElement('link');
+        fontLink.rel = 'stylesheet';
+        fontLink.href = fontUrl;
+        fontLink.dataset.slightnudgeFont = fontUrl;
+        iframeDoc.head.appendChild(fontLink);
+      }
+    }
+    const targetEl = findSourceElementInDocument(iframeDoc, sourceSelections.current[key] || sourceSelection.current);
+    if (!targetEl) return undefined;
+    const pending = pendingDirectStyleRef.current[key];
+    const initialStyle = pending?.targetEl === targetEl ? pending.initialStyle : targetEl.getAttribute('style');
+    const pendingId = ++pendingDirectStyleIdRef.current;
+    pendingDirectStyleRef.current[key] = { id: pendingId, targetEl, initialStyle };
+    describeOptimisticStyles(targetEl, changes);
+    if (targetEl.isConnected) {
+      sourceCanvas.current?.syncSelection?.();
+    }
+    return pendingId;
+  }, [describeOptimisticStyles]);
+  const [formattingPosition, setFormattingPosition] = useState<{ visible: boolean; menuSide: 'above' | 'below'; menuAlign?: 'left' | 'right'; nearBottom?: boolean } | null>(null);
   const [elementDimensions, setElementDimensions] = useState<Record<string, { w: number; h: number }>>({
     text: { w: 672, h: 114 },
     paragraph: { w: 576, h: 48 },
@@ -1129,23 +1866,51 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const receiveSourceLayers = (layers: CanvasLayer[]) => {
     const valid = layers.filter(layer => layer && typeof layer.key === 'string' && typeof layer.path === 'string' && typeof layer.className === 'string' && typeof layer.tagName === 'string' && layer.computed && Number.isSafeInteger(layer.line) && Number.isSafeInteger(layer.column));
     setSourceLayers(valid);
-    for (const layer of valid) sourceSelections.current[layer.key] = layer;
+    const selection = sourceSelection.current;
+    const selectionKey = selection ? sourceKey(selection) : null;
+    for (const layer of valid) {
+      // Selection and geometry messages carry the live resize and transform metadata.
+      if (layer.key === selectionKey && layer.revision === selection?.revision) continue;
+      sourceSelections.current[layer.key] = layer;
+    }
     const meaningful = valid.filter(layer => isCoreInspectableTag(layer.tagName) || layer.className.includes('sn-playground-content') || layer.key === selectedLayer);
-    setElements(previous => ({ ...previous, ...Object.fromEntries(meaningful.map(layer => [layer.key, { ...elementFromSource(layer), ...(inlineSessionRef.current === layer.key && previous[layer.key] ? { text: previous[layer.key].text } : {}) }])) }));
+    setElements(previous => ({
+      ...previous,
+      ...Object.fromEntries(meaningful.map(layer => {
+        const prev = previous[layer.key];
+        const hasPendingOptimistic = Boolean(
+          prev && (
+            (pendingStyleSettlementRef.current[layer.key] || 0) > 0 ||
+            pendingOptimisticChangesRef.current[layer.key]?.size
+          )
+        );
+        if (hasPendingOptimistic && prev) return [layer.key, prev];
+        return [layer.key, { ...elementFromSource(layer), ...(inlineSessionRef.current === layer.key && prev ? { text: prev.text } : {}) }];
+      })),
+    }));
   };
   const prefetchTextInspection = (selection: SourceSelection) => {
-    if (!usesDrafts || !capabilitiesFor({ tag: selection.tagName, computed: selection.computed }).isText) return;
+    if (!usesDrafts || !(selection.inlineTextEditable || selection.formattedTextEditable) || !capabilitiesFor({ tag: selection.tagName, classes: selection.className,
+      computed: selection.computed, textEditable: true, textContent: selection.textContent, hasNonTextChildren: selection.hasNonTextChildren }).isText) return;
     const key = sourceKey(selection);
     if (textInspectionCache.current[key]) return;
     const stableLocalId = !repositoryId ? selection.elementId : undefined;
     textInspectionCache.current[key] = (async () => {
       try {
-        const inspection = await inspectElementAPI({ repositoryId, filePath: selection.path, line: selection.line, column: selection.column, elementId: stableLocalId, tagName: selection.tagName });
+        const inspectionKey = sourceInspectionKey(repositoryId, selection);
+        const inspection = inspectionKey ? await inspectImportedSelection(selection, inspectionKey)
+          : await inspectElementAPI({ repositoryId, filePath: selection.path, line: selection.line, column: selection.column, elementId: stableLocalId, tagName: selection.tagName });
         const exactLocation = Boolean(stableLocalId) || (inspection.line === selection.line && inspection.column === selection.column);
         if (!inspection.found || inspection.tagName !== selection.tagName || !exactLocation) {
           return { safe: false, error: inspection.textReason || inspection.reason || 'This text is generated by the project and cannot be edited directly. Nothing was changed.' };
         }
-        if (!inspection.textEditable || (selection.instance && definitionStyleKey !== key)) {
+        if (selection.formattedTextEditable) {
+          const parts = draftedTextSegments(selection) ?? inspection.textSegments;
+          const ownsText = !selection.instance || definitionStyleKey === key || inspection.directTextEdit;
+          return parts?.length && ownsText && parts.map(part => part.text).join('') === selection.textContent
+            ? { safe: true } : { safe: false, error: inspection.textReason || 'The formatted text could not be matched to its source.' };
+        }
+        if (!inspection.textEditable || (selection.instance && definitionStyleKey !== key && !(inspection.directTextEdit ?? inspection.directEdit))) {
           if (activeBreakpoint || activeVariant) {
             return { safe: false, error: 'Choose All sizes and Default to edit component text.' };
           }
@@ -1168,14 +1933,55 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       }
     })();
   };
-  const receiveSourceSelection = (selection: SourceSelection) => {
+  const receiveSourceSelection = (selection: SourceSelection, shiftKey = false) => {
     const key = sourceKey(selection); sourceSelections.current[key] = selection;
-    setElements(previous => ({ ...previous, [key]: elementFromSource(selection) }));
+    setSelectedTextOverflows(Boolean(selection.textOverflowsBox));
+    if (selection.inlineSpanRange) {
+      setInlineTextRange({
+        key,
+        start: selection.inlineSpanRange.start,
+        end: selection.inlineSpanRange.end,
+        text: selection.inlineSpanRange.text,
+        spanClassName: selection.inlineSpanRange.spanClassName ?? null,
+      });
+    } else if (inlineTextRangeRef.current?.key !== key) {
+      setInlineTextRange(null);
+    }
+    setElements(previous => {
+      const prev = previous[key];
+      const hasPendingOptimistic = Boolean(
+        prev && (
+          (pendingStyleSettlementRef.current[key] || 0) > 0 ||
+          pendingOptimisticChangesRef.current[key]?.size
+        )
+      );
+      if (hasPendingOptimistic && prev) return previous;
+      return { ...previous, [key]: elementFromSource(selection) };
+    });
     if (operationRef.current || draftReplayPromise.current) { if (usesDrafts) queuedSelectionRef.current = key; return; }
     if (blocksReview() || undoRecoveryRef.current) return;
+    if (!shiftKey && sourceInspection && !sourceInspection.result.found && sourceInspection.key === sourceInspectionKey(repositoryId, selection)) {
+      setInspectionEpoch(value => value + 1);
+    }
+    setContextMenu(null);
     sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+    if (shiftKey) {
+      const current = selectedLayersRef.current;
+      let next: string[];
+      if (current.includes(key)) {
+        next = current.filter((item) => item !== key);
+      } else {
+        next = current.length ? [...current, key] : [key];
+      }
+      setSelectedLayers(next);
+      const nextPrimary = next.length > 0 ? next[next.length - 1] : null;
+      sourceSelection.current = nextPrimary ? (sourceSelections.current[nextPrimary] || selection) : null;
+      setSelectedLayerState(nextPrimary);
+      setActiveVariant('');
+      return;
+    }
+    setSelectedLayers([key]);
     sourceSelection.current = selection; setSelectedLayerState(key); setActiveVariant('');
-    prefetchTextInspection(selection);
   };
   const recordSourceDimensions = (key: string, rect: { width: number; height: number }) => {
     const newW = Math.round(rect.width);
@@ -1186,9 +1992,21 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       return { ...previous, [key]: { w: newW, h: newH } };
     });
   };
-  const receiveSourceGeometry = (selection: SourceSelection) => {
+  const receiveSourceGeometry = (selection: SourceSelection, transient?: boolean) => {
     const key = sourceKey(selection); sourceSelections.current[key] = selection;
-    if (selectedLayer === key) sourceSelection.current = selection;
+    if (selectedLayer === key) {
+      sourceSelection.current = selection;
+      const nextOverflow = Boolean(selection.textOverflowsBox);
+      setSelectedTextOverflows(prev => prev === nextOverflow ? prev : nextOverflow);
+    }
+    const resize = directDragRef.current;
+    if (transient && resize?.type === 'resize' && resize.key === key && resize.moved && resize.remoteResizeSelection) {
+      const localBox = resize.isNonTrivialTransform ? selection.transformChain?.at(-1) : undefined;
+      const width = selection.resizedWidth ?? localBox?.width ?? selection.rect.width;
+      const height = selection.resizedHeight ?? localBox?.height ?? selection.rect.height;
+      paintResizeFeedback(cursorTagRef.current, width, height, Boolean(resize.resizeLimited || selection.resizeLimited), gestureFeedbackTransform(resize.latestPointer));
+    }
+    if (transient) return;
     recordSourceDimensions(key, selection.rect);
     if (pendingOverlayResetKeyRef.current === key) {
       setOverlayResetTick(tick => tick + 1);
@@ -1201,46 +2019,90 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       resetOverlayNode(key, false);
     }
   }, [elementDimensions, overlayResetTick, selectedLayer, resetOverlayNode]);
-  const replaySourceDraft = (edit: PendingEdit | null): Promise<boolean> => {
-    if (!sourceReady) { needsDraftReplay.current = true; return Promise.resolve(false); }
+  const markDraftUnavailable = () => {
+    needsDraftReplay.current = false;
+    setDraftUnavailable(true);
+  };
+  const replaySourceDraft = async (edit: PendingEdit | null, options?: { preferCachedPatches?: boolean }): Promise<DraftReplayResult> => {
+    if (!sourceReadyRef.current) { needsDraftReplay.current = Object.keys(draftHeads(edit)).length > 0; return 'failed'; }
     if (draftReplayPromise.current) return draftReplayPromise.current;
+    setDraftReplayFailed(false);
+    const heads = Object.values(draftHeads(edit));
+    const canRestoreCached = Boolean(
+      options?.preferCachedPatches &&
+      (heads.length === 0 || heads.every(head => Array.isArray(head.renderPatches) && head.renderPatches.length > 0))
+    );
+    if (canRestoreCached) {
+      const fastRestore = (async (): Promise<DraftReplayResult> => {
+        try {
+          restoreAllPendingDirectStyles();
+          await sourceCanvas.current?.command('restore', null, { patches: draftPatches(edit) });
+          needsDraftReplay.current = false;
+          syncedBridgeStateRef.current = { documentId: currentBridgeDocRef.current, draftSignature: getDraftSignature(edit) };
+          return 'restored';
+        } catch {
+          return 'failed';
+        } finally {
+          draftReplayPromise.current = null;
+        }
+      })();
+      draftReplayPromise.current = fastRestore;
+      if (await fastRestore === 'restored') return 'restored';
+      if (!sourceReadyRef.current) { needsDraftReplay.current = heads.length > 0; return 'failed'; }
+    }
     setDraftReplaying(true);
-    const replay = (async () => {
+    const replay = (async (): Promise<DraftReplayResult> => {
       try {
+        const responses = await Promise.all(heads.map(head => viewDraftAPI({
+          previewId: head.id, filePath: head.filePath, repositoryId, sourcePath: editPath(head),
+        })));
         const patches: CanvasRenderPatch[] = [];
-        for (const head of Object.values(draftHeads(edit))) {
-          const token = await getClientSessionToken();
-          const response = await fetch('/api/slightnudge/draft-view', { signal: AbortSignal.timeout(30000), method: 'POST', headers: { 'content-type': 'application/json', 'x-slightnudge-token': token }, body: JSON.stringify({ previewId: head.id, filePath: head.filePath, repositoryId, sourcePath: editPath(head) }) });
-          const result = await readApiJson(response);
+        for (const { response, result } of responses) {
           if (!response.ok) {
             const msg = typeof result.error === 'string' ? result.error : 'The draft could not be rendered.';
-            if (edit && !uncertainApplyId && !recoveryRecordRef.current && /no longer available|expired|not available/i.test(msg)) {
-              const baseline = draftRef.current?.frames[0];
-              if (baseline) { setElements(baseline.elements); setChildOrder(baseline.order); }
-              setReview(null); storeDraft(null); needsDraftReplay.current = false;
-              showToast('Previous unsaved draft expired. Canvas synced with current source.');
-              return false;
+            if (result.code === 'PREVIEW_EXPIRED') {
+              if (edit === reviewRef.current && !uncertainApplyId && !recoveryRecordRef.current) markDraftUnavailable();
+              return 'missing';
+            }
+            if (/changed outside|outside this draft/i.test(msg)) {
+              setSourceConflict(msg);
             }
             throw new Error(msg);
           }
-          patches.push(...result.renderPatches);
+          for (const patch of result.renderPatches as CanvasRenderPatch[]) {
+            const prior = edit?.renderPatches?.find(checked =>
+              checked.before.path === patch.before.path && checked.before.line === patch.before.line
+              && checked.before.column === patch.before.column && checked.before.instance === patch.before.instance
+              && checked.before.itemIndex === patch.before.itemIndex
+              && checked.after.revision === patch.after.revision);
+            patches.push({ ...patch, computed: prior?.computed });
+          }
         }
-        await sourceCanvas.current?.command('restore', null, { patches }); needsDraftReplay.current = false; return true;
-      } catch (error) { showToast(error instanceof Error ? error.message : 'The draft could not be rendered.'); return false; }
+        restoreAllPendingDirectStyles();
+        await sourceCanvas.current?.command('restore', null, { patches });
+        needsDraftReplay.current = false;
+        syncedBridgeStateRef.current = { documentId: currentBridgeDocRef.current, draftSignature: getDraftSignature(edit) };
+        return 'restored';
+      } catch (error) {
+        if (needsDraftReplay.current) setDraftReplayFailed(true);
+        showToast(error instanceof Error ? error.message : 'The draft could not be rendered.');
+        return 'failed';
+      }
       finally { draftReplayPromise.current = null; setDraftReplaying(false); }
     })();
     draftReplayPromise.current = replay;
     return replay;
   };
   useEffect(() => {
-    if (!sourceReady || recoveryBooting || recoveryChecking || operationBusy || isApplying || !needsDraftReplay.current) return;
-    if (!draftRef.current) { needsDraftReplay.current = false; return; }
+    if (!sourceReady || recoveryBooting || recoveryChecking || operationBusy || isApplying || draftUnavailable || !needsDraftReplay.current) return;
+    if (!Object.keys(draftHeads(reviewRef.current)).length) { needsDraftReplay.current = false; return; }
     void replaySourceDraft(reviewRef.current);
-  }, [sourceReady, recoveryBooting, recoveryChecking, operationBusy, isApplying]);
+  }, [sourceReady, recoveryBooting, recoveryChecking, operationBusy, isApplying, draftUnavailable]);
   useEffect(() => {
     if (!usesDrafts || busy || isApplying || draftReplaying || operationRef.current || draftReplayPromise.current || inlineSessionRef.current || inlineCommittingRef.current || deferredInlineCommit.current || queuedSelectionRef.current === undefined) return;
     const key = queuedSelectionRef.current; queuedSelectionRef.current = undefined;
     setSelectedLayerState(key);
+    setSelectedLayers(key ? [key] : []);
     if (key && sourceSelections.current[key]) {
       sourceSelection.current = sourceSelections.current[key];
       void sourceCanvas.current?.command('select', sourceSelections.current[key]).catch(() => setSelectedLayerState(null));
@@ -1248,52 +2110,55 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       sourceSelection.current = null;
       void sourceCanvas.current?.command('select', null).catch(() => { });
     }
-  }, [busy, isApplying, draftReplaying, repositoryId]);
+  }, [busy, isApplying, draftReplaying, inlineCommitKey, repositoryId]);
 
   useLayoutEffect(() => {
-    if (!selectedLayer || liveMove || isResizing || isDraggingMove) {
+    if (!selectedLayer) {
+      positionedFormatting.current = null;
+      waitingForFormattingGeometry.current = null;
+      setSelectedTextOverflows(false);
       setFormattingPosition(null);
       return;
     }
+    if (liveMove || isResizing || isDraggingMove) return;
 
     let animation = 0;
+    let placementRetry: ReturnType<typeof setTimeout> | undefined;
     let observer: ResizeObserver | null = null;
+    let domObserver: MutationObserver | null = null;
     let observedNode: HTMLElement | null = null;
     let observedToolbar: HTMLElement | null = null;
     let iframeWin: Window | null = null;
-    let retries = 0;
+    const canUsePreviewHitAreas = !browseMode && !canvasPan && !outlineDrag &&
+      (touchControls || window.matchMedia('(pointer:fine) and (hover:hover)').matches) &&
+      new URLSearchParams(window.location.search).get('desktopGestures') !== '0';
 
+    const schedule = () => {
+      if (animation) return;
+      animation = requestAnimationFrame(() => { animation = 0; update(); });
+    };
     const update = () => {
-      const node = elementRefs.current[selectedLayer] || document.querySelector<HTMLElement>('[aria-label="Selected source element"]');
-      const toolbar = formattingRef.current || document.querySelector<HTMLElement>('[role="toolbar"][aria-label="Selection formatting"]');
-      const canvas = node?.closest('main') || document.querySelector<HTMLElement>('main[data-editor-canvas]');
-
+      const node = elementRefs.current[selectedLayer];
+      const toolbar = formattingRef.current;
+      const canvas = node?.closest('main[data-editor-canvas]');
+      if (toolbar?.inert) return;
       if (!node || !toolbar || !canvas) {
-        if (retries++ < 12) {
-          animation = requestAnimationFrame(update);
-        }
+        toolbar?.removeAttribute('data-sn-positioned');
+        setFormattingPosition(null);
         return;
       }
-
-      const selection = node.getBoundingClientRect();
-      if (selection.width === 0 && selection.height === 0) {
-        if (retries++ < 12) {
-          animation = requestAnimationFrame(update);
-        }
-        return;
-      }
-      retries = 0;
 
       if (!observer) {
-        observer = new ResizeObserver(() => {
-          cancelAnimationFrame(animation);
-          animation = requestAnimationFrame(update);
-        });
+        observer = new ResizeObserver(schedule);
         observer.observe(canvas);
       }
       if (node !== observedNode) {
         if (observedNode) observer.unobserve(observedNode);
         observer.observe(node);
+        domObserver?.disconnect();
+        domObserver = new MutationObserver(schedule);
+        domObserver.observe(node, { childList: true });
+        if (node.parentElement) domObserver.observe(node.parentElement, { attributes: true, attributeFilter: ['style'] });
         observedNode = node;
       }
       if (toolbar !== observedToolbar) {
@@ -1302,6 +2167,31 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         observedToolbar = toolbar;
       }
 
+      const hitReport = previewHitAreas.current;
+      const nativeModel = sourceCanvas.current?.nativeGestureModelFor(selectedLayer);
+      const source = sourceSelections.current[selectedLayer];
+      const mayReceiveLayoutControls = source && !source.projected && (source.computed.display !== 'inline' || source.tagName === 'img');
+      const expectsPreviewHitAreas = canUsePreviewHitAreas && nativeModel !== undefined &&
+        (nativeModel !== null || mayReceiveLayoutControls);
+      const positioned = positionedFormatting.current;
+      if (expectsPreviewHitAreas && (hitReport?.key !== selectedLayer || hitReport.modelId !== nativeModel) &&
+          (positioned?.key !== selectedLayer || positioned.toolbar !== toolbar)) {
+        // Place new controls with the preview's hit areas to avoid moving the
+        // toolbar under the first click when those measurements arrive.
+        let waiting = waitingForFormattingGeometry.current;
+        if (waiting?.key !== selectedLayer) waiting = waitingForFormattingGeometry.current = { key: selectedLayer, started: performance.now() };
+        const remaining = 180 - (performance.now() - waiting.started);
+        if (remaining > 0) {
+          toolbar.removeAttribute('data-sn-positioned');
+          clearTimeout(placementRetry);
+          placementRetry = setTimeout(schedule, remaining);
+          return;
+        }
+      }
+      clearTimeout(placementRetry);
+      waitingForFormattingGeometry.current = null;
+
+      const selection = node.getBoundingClientRect();
       const frame = canvas.getBoundingClientRect();
       const width = toolbar.offsetWidth || 284;
       const height = toolbar.offsetHeight || 33;
@@ -1361,91 +2251,197 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
       const bounds = { left: safeLeft, right: safeRight, top: safeTop, bottom: safeBottom };
 
-      const visible = selection.bottom > bounds.top && selection.top < bounds.bottom && selection.right > bounds.left && selection.left < bounds.right;
+      const visible = selection.width > 0 && selection.height > 0 &&
+        selection.bottom > bounds.top && selection.top < bounds.bottom && selection.right > bounds.left && selection.left < bounds.right;
       const clampLeft = (left: number) => Math.max(bounds.left, Math.min(left, bounds.right - width));
       const clampTop = (top: number) => Math.max(bounds.top, Math.min(top, bounds.bottom - height));
 
-      const move = node.querySelector('[aria-label="Move element"]')?.getBoundingClientRect() || document.querySelector('.moveAnchor')?.getBoundingClientRect() || null;
-      const overlap = (left: number, top: number, rect: DOMRect) =>
+      const iframe = sourceCanvas.current?.getFrame?.();
+      const preview = iframe?.getBoundingClientRect();
+      const nativeGuards = preview && iframe?.offsetWidth && iframe.offsetHeight && hitReport?.key === selectedLayer
+        ? hitReport.hitAreas.map(({ control, left, top, width, height }) => {
+            const scaleX = preview.width / iframe.offsetWidth;
+            const scaleY = preview.height / iframe.offsetHeight;
+            const x = preview.left + iframe.clientLeft * scaleX + left * scaleX;
+            const y = preview.top + iframe.clientTop * scaleY + top * scaleY;
+            return { control, left: x, right: x + width * scaleX, top: y, bottom: y + height * scaleY };
+          })
+        : [];
+      const move = nativeGuards.find(area => area.control === 'move') ??
+        node.querySelector('[data-sn-move-anchor], [aria-label="Move element"]')?.getBoundingClientRect();
+      const moveClearance = 10;
+      const moveGuard = move ? {
+        left: move.left - moveClearance,
+        right: move.right + moveClearance,
+        top: move.top - moveClearance,
+        bottom: move.bottom + moveClearance,
+      } : null;
+      const resizeGuards = [
+        ...nativeGuards.filter(area => area.control !== 'move'),
+        ...Array.from(node.querySelectorAll('[data-resize-handle], [data-radius-grip]'), handle => handle.getBoundingClientRect()),
+      ];
+      const overlap = (left: number, top: number, rect: { left: number; right: number; top: number; bottom: number }) =>
         Math.max(0, Math.min(left + width, rect.right) - Math.max(left, rect.left)) *
         Math.max(0, Math.min(top + height, rect.bottom) - Math.max(top, rect.top));
 
-      const isActionEl = ['button', 'a'].includes((elements[selectedLayer]?.tag || '').toLowerCase());
-      const clearAboveTop = selection.top - height - 8;
-      const clearBelowTop = selection.bottom + 8;
+      const isActionEl = ['button', 'a'].includes((latestElementsRef.current[selectedLayer]?.tag || '').toLowerCase());
+      const isRange = sourceSelections.current[selectedLayer]?.attributes?.type === 'range';
+      const clearance = isRange ? 8 + maxThumbSize * resolveStageScale(selectedLayer) / 2 : 8;
+      const clearAboveTop = Math.min(selection.top, ...resizeGuards.map(rect => rect.top)) - height - clearance;
+      const clearBelowTop = Math.max(selection.bottom, ...resizeGuards.map(rect => rect.bottom)) + clearance;
+      const moveIsAbove = Boolean(move && move.bottom <= selection.top + 6);
+      const moveIsBelow = Boolean(move && move.top >= selection.bottom - 6);
+      const aboveY = moveIsAbove && move ? Math.min(clearAboveTop, move.top - height - moveClearance) : clearAboveTop;
+      const belowY = moveIsBelow && move ? Math.max(clearBelowTop, move.bottom + moveClearance) : clearBelowTop;
+      const hasSpaceAbove = aboveY >= bounds.top;
+      const hasSpaceBelow = belowY + height <= bounds.bottom;
 
       const rawCandidates: [number, number][] = [];
       if (isActionEl) {
-        const hasSpaceBelow = clearBelowTop + height <= bounds.bottom;
-        const hasSpaceAbove = clearAboveTop >= bounds.top;
         if (hasSpaceBelow) {
           rawCandidates.push(
-            [selection.left + (selection.width - width) / 2, clearBelowTop],
-            [selection.left, clearBelowTop],
-            [selection.right - width, clearBelowTop]
+            [selection.left + (selection.width - width) / 2, belowY],
+            [selection.left, belowY],
+            [selection.right - width, belowY]
           );
-          if (hasSpaceAbove) {
-            rawCandidates.push(
-              [selection.left + (selection.width - width) / 2, clearAboveTop],
-              [selection.left, clearAboveTop]
-            );
-          }
-        } else if (hasSpaceAbove) {
+        }
+        if (hasSpaceAbove) {
           rawCandidates.push(
-            [selection.left + (selection.width - width) / 2, clearAboveTop],
-            [selection.left, clearAboveTop],
-            [selection.right - width, clearAboveTop]
-          );
-        } else {
-          rawCandidates.push(
-            [selection.left + (selection.width - width) / 2, bounds.top + 8],
-            [selection.left, bounds.top + 8]
+            [selection.left + (selection.width - width) / 2, aboveY],
+            [selection.left, aboveY],
+            [selection.right - width, aboveY]
           );
         }
       } else {
-        // Text elements (h1-h6, p, span, etc.):
-        // Standard studio behavior (Figma, Framer, Docs):
-        // 1. Prefer ABOVE the text layer when space allows (clearing the top move handle).
-        // 2. If scrolled near the top edge and space above is insufficient, cleanly place BELOW.
-        const hasSpaceAbove = clearAboveTop >= bounds.top;
-        const hasSpaceBelow = clearBelowTop + height <= bounds.bottom;
-        const aboveMoveTop = move ? move.top - height - 8 : clearAboveTop;
-
         if (hasSpaceAbove) {
           rawCandidates.push(
-            [selection.left, clearAboveTop],
-            [selection.left, aboveMoveTop],
-            [selection.left + (selection.width - width) / 2, aboveMoveTop],
-            [selection.right - width, clearAboveTop]
+            [selection.left, aboveY],
+            [selection.left + (selection.width - width) / 2, aboveY],
+            [selection.right - width, aboveY]
           );
-        } else if (hasSpaceBelow) {
-          // Scrolled right against the top of the canvas: place below to avoid clipping/overlapping header
+        }
+        if (hasSpaceBelow) {
           rawCandidates.push(
-            [selection.left, clearBelowTop],
-            [selection.left + (selection.width - width) / 2, clearBelowTop],
-            [selection.right - width, clearBelowTop]
-          );
-        } else {
-          // Tall block covering viewport: pin inside safely
-          rawCandidates.push(
-            [selection.left, bounds.top + 8],
-            [selection.left + (selection.width - width) / 2, bounds.top + 8]
+            [selection.left, belowY],
+            [selection.left + (selection.width - width) / 2, belowY],
+            [selection.right - width, belowY]
           );
         }
       }
+      if (!rawCandidates.length) {
+        const controlBounds = moveGuard ? [...resizeGuards, moveGuard] : resizeGuards;
+        const left = Math.min(selection.left, ...controlBounds.map(rect => rect.left)) - width - clearance;
+        const right = Math.max(selection.right, ...controlBounds.map(rect => rect.right)) + clearance;
+        rawCandidates.push(
+          [left, selection.top],
+          [right, selection.top],
+          [selection.left + (selection.width - width) / 2, bounds.top + 8],
+          [selection.left, bounds.top + 8]
+        );
+      }
 
-      const candidates = rawCandidates.map(([x, y], index) => {
+      const contentGuards: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+      const textGuards: typeof contentGuards = [];
+      if (preview) {
+        const left = preview.left - width - clearance, right = preview.right + clearance;
+        const top = preview.top - height - clearance, bottom = preview.bottom + clearance;
+        if (left >= bounds.left) rawCandidates.push([left, selection.top]);
+        if (right + width <= bounds.right) rawCandidates.push([right, selection.top]);
+        if (top >= bounds.top) rawCandidates.push([selection.left, top]);
+        if (bottom + height <= bounds.bottom) rawCandidates.push([selection.left, bottom]);
+      }
+      if (preview && iframe?.offsetWidth && iframe.offsetHeight) {
+        const scaleX = preview.width / iframe.offsetWidth;
+        const scaleY = preview.height / iframe.offsetHeight;
+        const x = preview.left + iframe.clientLeft * scaleX;
+        const y = preview.top + iframe.clientTop * scaleY;
+        const surroundingText = sourceSelections.current[selectedLayer]?.surroundingTextRects;
+        if (Array.isArray(surroundingText)) {
+          for (const rect of surroundingText.slice(0, 32)) {
+            if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) continue;
+            // Keep the text attached to the live selection through canvas zoom and scrolling.
+            const left = selection.left + rect.left * scaleX;
+            const top = selection.top + rect.top * scaleY;
+            textGuards.push({ left: left - 4, top: top - 4, right: left + rect.width * scaleX + 4, bottom: top + rect.height * scaleY + 4 });
+          }
+          if (textGuards.length) textGuards.push(selection);
+        }
+        const candidateTops = [...new Set(rawCandidates.map(([, y]) => clampTop(y)))];
+        for (const layer of sourceLayersRef.current) {
+          const { rect, tagName, computed } = layer;
+          if (layer.key === selectedLayer || !rect?.width || !rect.height ||
+            !(/^(h[1-6]|p|span|label|a|button|li|input|select|textarea)$/i.test(tagName) ||
+              computed.display?.startsWith('inline') && layer.textContent?.trim())) continue;
+          const top = y + rect.top * scaleY, bottom = top + rect.height * scaleY;
+          const left = x + rect.left * scaleX, right = left + rect.width * scaleX;
+          if (right > bounds.left && left < bounds.right && bottom > bounds.top && top < bounds.bottom) {
+            contentGuards.push({ left, right, top, bottom });
+          }
+        }
+        // Keep the normal positions, and look for space beside any text or control they would cover.
+        for (const top of candidateTops) {
+          const neighbors = contentGuards.filter(rect => rect.bottom > top && rect.top < top + height &&
+            rect.right > selection.left && rect.left < selection.right);
+          if (!neighbors.length) continue;
+          const left = Math.min(...neighbors.map(rect => rect.left)) - width - clearance;
+          const right = Math.max(...neighbors.map(rect => rect.right)) + clearance;
+          if (left >= bounds.left) rawCandidates.push([left, top]);
+          if (right + width <= bounds.right) rawCandidates.push([right, top]);
+        }
+      }
+
+      const scorePosition = ([x, y]: [number, number], index = 0) => {
         const left = clampLeft(x), top = clampTop(y);
-        const selOverlap = isActionEl ? overlap(left, top, selection) : 0;
-        const moveOverlap = move ? overlap(left, top, move) : 0;
+        const selOverlap = overlap(left, top, selection);
+        const moveOverlap = moveGuard ? overlap(left, top, moveGuard) : 0;
+        const resizeOverlap = resizeGuards.reduce((area, rect) => area + overlap(left, top, rect), 0);
+        const contentOverlap = contentGuards.reduce((area, rect) => area + overlap(left, top, rect), 0);
+        const textOverlap = textGuards.reduce((area, rect) => area + overlap(left, top, rect), 0);
         const score = selOverlap * 50
-          + moveOverlap * 60
+          + moveOverlap * 120
+          + resizeOverlap * 120
+          + contentOverlap * 3
+          + textOverlap * 50
+          + (preview ? overlap(left, top, preview) * .5 : 0)
+          + Math.abs(selection.top - (top + height / 2)) * .1
+          + Math.max(0, left - selection.right, selection.left - left - width) * .3
           + (Math.abs(left - x) + Math.abs(top - y)) * 10
           + index;
-        return { left, top, score };
-      });
-
-      const best = candidates.reduce((a, b) => a.score <= b.score ? a : b);
+        return { left, top, score, coversHandle: moveOverlap > 0 || resizeOverlap > 0, coversText: textOverlap > .5, coversContent: contentOverlap > .5 };
+      };
+      const preferPosition = (a: ReturnType<typeof scorePosition>, b: ReturnType<typeof scorePosition>) => {
+        if (a.coversHandle !== b.coversHandle) return a.coversHandle ? b : a;
+        if (a.coversText !== b.coversText) return a.coversText ? b : a;
+        if (a.coversContent !== b.coversContent) return a.coversContent ? b : a;
+        return a.score <= b.score ? a : b;
+      };
+      let best = rawCandidates.map(scorePosition).reduce(preferPosition);
+      if (visible && (best.coversHandle || best.coversText || best.coversContent)) {
+        const findClearPosition = (obstacles: typeof contentGuards) => {
+          const ordered = [...obstacles].sort((a, b) => a.left - b.left);
+          const tops = new Set([best.top, bounds.top, bounds.bottom - height,
+            ...obstacles.flatMap(rect => [clampTop(rect.top - height), clampTop(rect.bottom)])]);
+          const preferredLeft = best.left;
+          for (const top of tops) {
+            let start = bounds.left;
+            const considerGap = (end: number) => {
+              if (end - start < width) return;
+              const left = Math.max(start, Math.min(preferredLeft, end - width));
+              best = preferPosition(best, scorePosition([left, top]));
+            };
+            for (const rect of ordered) {
+              if (rect.bottom <= top || rect.top >= top + height || rect.right <= start) continue;
+              considerGap(Math.min(bounds.right, rect.left));
+              start = Math.max(start, rect.right);
+            }
+            considerGap(bounds.right);
+          }
+        };
+        const handles = moveGuard ? [...resizeGuards, moveGuard] : resizeGuards;
+        findClearPosition([...handles, ...textGuards, ...contentGuards]);
+        if (textGuards.length && (best.coversHandle || best.coversText)) findClearPosition([...handles, ...textGuards]);
+        if (best.coversHandle) findClearPosition(handles);
+      }
       const menu = toolbar.querySelector<HTMLElement>('[data-formatting-details]');
       const menuW = menu?.offsetWidth || 276;
       const menuH = menu?.offsetHeight || 220;
@@ -1458,34 +2454,35 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           ? 'left'
           : 'right';
 
-      if (formattingRef.current) {
-        formattingRef.current.style.left = `${best.left}px`;
-        formattingRef.current.style.top = `${best.top}px`;
-        formattingRef.current.style.visibility = visible ? 'visible' : 'hidden';
+      const nearBottom = best.top > viewportH - 320;
+      const left = `${best.left}px`, top = `${best.top}px`;
+      const moved = toolbar.style.left !== left || toolbar.style.top !== top;
+      if (moved) {
+        toolbar.style.left = left;
+        toolbar.style.top = top;
       }
+      toolbar.toggleAttribute('data-sn-positioned', visible);
+      positionedFormatting.current = visible ? { key: selectedLayer, toolbar } : null;
+      if (moved) sourceCanvas.current?.syncDesktopGestures();
 
       setFormattingPosition(previous =>
         previous &&
-          previous.left === best.left &&
-          previous.top === best.top &&
           previous.visible === visible &&
           previous.menuSide === menuSide &&
-          previous.menuAlign === menuAlign
+          previous.menuAlign === menuAlign &&
+          previous.nearBottom === nearBottom
           ? previous
-          : { left: best.left, top: best.top, visible, menuSide, menuAlign }
+          : { visible, menuSide, menuAlign, nearBottom }
       );
     };
 
-    const schedule = () => {
-      cancelAnimationFrame(animation);
-      update();
-    };
+    scheduleFormattingPlacement.current = schedule;
     update();
 
     window.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
-    const canvas = document.querySelector('main[data-editor-canvas]');
-    if (canvas) canvas.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('slightnudge:selection-synced', schedule);
+    window.addEventListener('slightnudge:preview-scroll', schedule);
 
     const iframeEl = sourceCanvas.current?.getFrame?.() || document.querySelector('iframe');
     try {
@@ -1495,15 +2492,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
     return () => {
       cancelAnimationFrame(animation);
+      clearTimeout(placementRetry);
+      scheduleFormattingPlacement.current = null;
       if (observer) observer.disconnect();
+      if (domObserver) domObserver.disconnect();
       window.removeEventListener('scroll', schedule, true);
       window.removeEventListener('resize', schedule);
-      if (canvas) canvas.removeEventListener('scroll', schedule);
+      window.removeEventListener('slightnudge:selection-synced', schedule);
+      window.removeEventListener('slightnudge:preview-scroll', schedule);
       if (iframeWin) {
         try { iframeWin.removeEventListener('scroll', schedule); } catch { }
       }
     };
-  }, [selectedLayer, sourceReady, repositoryId, elements, breakpoint, showQuickActions, liveMove, isResizing, isDraggingMove, childOrder, elementDimensions, sourceLayers, sourceSelection.current?.rect?.left, sourceSelection.current?.rect?.top, windowMode, windowPanel, windowDock.position, definitionStyleKey]);
+  }, [selectedLayer, sourceLayers, sourceReady, repositoryId, breakpoint, showQuickActions, isInlineEditing, freeMove, liveMove, isResizing, isDraggingMove, childOrder, windowMode, windowPanel, windowDock.position, definitionStyleKey, directDefinitionKey, selectionRestriction, awaitingSourceOwnership, browseMode, canvasPan, outlineDrag, touchControls]);
 
   const resolveStageScale = (layerKey?: string): number => {
     const iframeEl = sourceCanvas.current?.getFrame?.();
@@ -1593,113 +2594,113 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     return { artboardToMain, stageToScreen, elementToScreen, elementToArtboard, chain };
   };
 
-  // Position movement preserves document flow and never reorders siblings.
-  const startDragMove = (layerKey: string, e: React.PointerEvent<HTMLElement>) => {
+  const startDragMove = (layerKey: string, e: CanvasPointerStart, options?: { selectThroughOnTap?: boolean }) => {
     e.stopPropagation();
-    if (e.button !== 0 || blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
-    if (!capabilitiesFor({ tag: elements[layerKey]?.tag || 'div' }, { usesDrafts, activeVariant, activeBreakpoint }).move.dragEnabled) {
-      showToast('To move an element, choose All sizes and the Default state.');
+    if (e.button !== 0 || (e.pointerType === 'touch' && !e.isPrimary) || blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
+    if (selectedLayer !== layerKey || !activeCapabilities.move.dragEnabled) {
+      showToast(activeCapabilities.move.dragReason || 'Select an editable element before moving it.');
+      return;
+    }
+    const targetElem = elements[layerKey] || activeElement;
+    const actualSelection = sourceSelections.current[layerKey] || sourceSelection.current;
+    const moveMode = moveDragMode(freeMove, e.altKey);
+    if (moveMode === 'translate' && actualSelection?.computed.display === 'inline' && actualSelection.tagName !== 'img') {
+      showToast('Free Move needs a box. Move the containing element or use flow spacing.');
+      return;
+    }
+    const reorderContext = moveMode === 'reorder' ? canvasReorderContext(layerKey, actualSelection ?? undefined, sourceLayers) : undefined;
+    if (moveMode === 'reorder' && !reorderContext) {
+      moveClickSuppressed.current = !moveOpen;
+      if (!moveOpen) setMoveOpen(true);
       return;
     }
     const node = elementRefs.current[layerKey];
     const frame = node?.closest('[data-selection-artboard]');
     if (!node || !frame) return;
-
-    node.style.setProperty('transition', 'none', 'important');
-    node.style.willChange = 'transform';
+    const previewOwnsDrag = Boolean(e.desktop && e.pointerType !== 'touch');
 
     try {
-      const base = inFlightMoveRef.current[layerKey] ?? readTranslation(elements[layerKey].classes);
-      const targetElem = elements[layerKey] || activeElement;
-      const actualSelection = sourceSelections.current[layerKey] || sourceSelection.current;
+      const base = moveMode === 'translate' ? inFlightMoveRef.current[layerKey] ?? readTranslation(targetElem.classes, actualSelection?.inlineTranslate) : { x: 0, y: 0 };
+      if (moveMode === 'translate' && !previewOwnsDrag) {
+        node.style.setProperty('transition', 'none', 'important');
+        node.style.willChange = 'transform';
+      }
       const zoom = resolveStageScale(layerKey);
 
-      // Check same-origin iframe target element
+      // Imported previews use the frame bridge for the full Move lifecycle.
       const iframeDoc = sourceCanvas.current?.getDocument?.();
-      const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+      const targetEl = e.desktop || repositoryId && moveMode === 'translate' ? null : findSourceElementInDocument(iframeDoc, actualSelection);
+      const visualBaseTranslation: Translation = (() => {
+        if (!targetEl || moveMode !== 'translate') return base;
+        try {
+          const raw = (targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl)?.translate || '').trim();
+          if (!raw || raw === 'none') return { x: 0, y: 0 };
+          const parts = raw.split(/\s+/);
+          const x = parseFloat(parts[0] || '0');
+          const y = parseFloat(parts[1] || '0');
+          return {
+            x: Number.isFinite(x) ? x : 0,
+            y: Number.isFinite(y) ? y : 0,
+          };
+        } catch {
+          return { ...base };
+        }
+      })();
+      const pendingDirect = pendingDirectStyleRef.current[layerKey];
       const initialTargetStyle =
-        pendingDirectStyleRef.current[layerKey]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
-      if (targetEl) {
+        pendingDirect && pendingDirect.targetEl === targetEl
+          ? pendingDirect.initialStyle
+          : (targetEl?.getAttribute('style') || null);
+      if (moveMode === 'translate' && targetEl && !bridgeSyncLockRef.current) {
         targetEl.style.setProperty('transition', 'none', 'important');
         targetEl.style.willChange = 'translate, transform';
       }
       sourceCanvas.current?.updateSelectionTransform?.(0, 0);
 
-      const siblings = collectSiblingSnapRects(layerKey);
-      const snapSession = createDirectSnapSession(siblings);
+      const siblings = previewOwnsDrag ? [] : collectSiblingSnapRects(layerKey);
+      const snapSession = previewOwnsDrag ? undefined : createDirectSnapSession(siblings);
       const { artboardToMain, stageToScreen } = captureGestureMatrices(layerKey, targetEl, zoom, actualSelection?.transformChain);
 
       e.preventDefault();
-      try {
+      if (!e.desktop) try {
         e.currentTarget.focus({ preventScroll: true });
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch { }
 
       moveClickSuppressed.current = false;
-      setMoveArmed(true);
-      setIsDraggingMove(true);
-      if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
-
-      if (eventShieldRef.current) {
-        eventShieldRef.current.style.display = 'block';
-        eventShieldRef.current.style.cursor = 'move';
+      if (!previewOwnsDrag) {
+        setMoveArmed(true);
+        setIsDraggingMove(true);
       }
 
-      const computedPos = actualSelection?.computed?.position;
-      const isOutOfFlow = computedPos === 'absolute' || computedPos === 'fixed';
-      let reorderContext: {
-        isOutOfFlow: boolean;
-        isFlexRow: boolean;
-        isGrid?: boolean;
-        allSiblings: CanvasLayer[];
-        siblingsInOrder: CanvasLayer[];
-        selfIndex: number;
-        prospectiveDropIndex: number | null;
-      } | undefined = undefined;
-
-      if (!isOutOfFlow && actualSelection?.parentKey) {
-        const allSiblings = sourceLayers.filter(layer => layer.parentKey === actualSelection.parentKey && layer.path === actualSelection.path);
-        const siblingsInOrder = allSiblings.filter(layer => (layer.computed.order || '0') === (actualSelection.computed.order || '0'));
-        const selfIndex = siblingsInOrder.findIndex(layer => layer.key === layerKey);
-        if (selfIndex !== -1 && siblingsInOrder.length > 1) {
-          const parentLayer = sourceLayers.find(layer => layer.key === actualSelection.parentKey);
-          const parentDisplay = actualSelection.computed.parentDisplay || parentLayer?.computed?.display || '';
-          const isGrid = parentDisplay === 'grid' || parentDisplay === 'inline-grid';
-          const flexDirection = parentLayer?.computed?.flexDirection;
-          const isFlexRow = (parentDisplay === 'flex' || parentDisplay === 'inline-flex') && (flexDirection === 'row' || flexDirection === 'row-reverse' || !flexDirection);
-          reorderContext = {
-            isOutOfFlow: false,
-            isFlexRow,
-            isGrid,
-            allSiblings,
-            siblingsInOrder,
-            selfIndex,
-            prospectiveDropIndex: null,
-          };
-        }
+      if (!e.desktop && eventShieldRef.current) {
+        eventShieldRef.current.style.display = 'block';
+        eventShieldRef.current.style.cursor = 'move';
       }
 
       directDragRef.current = {
         type: 'move',
         pointerId: e.pointerId,
-        capture: e.currentTarget as HTMLElement,
+        capture: e.currentTarget,
+        desktop: e.desktop,
         key: layerKey,
         filePath: targetElem.filePath,
         startX: e.clientX,
         startY: e.clientY,
         startLeft: actualSelection?.rect?.left || 0,
         startTop: actualSelection?.rect?.top || 0,
-        startWidth: node.offsetWidth,
-        startHeight: node.offsetHeight,
+        startWidth: e.desktop?.startWidth ?? node.offsetWidth,
+        startHeight: e.desktop?.startHeight ?? node.offsetHeight,
         baseTranslation: base,
+        visualBaseTranslation,
         zoom,
         siblings,
         snapSession,
         artboardToMain,
         elementToScreen: stageToScreen,
-        targetEl,
+        targetEl: moveMode === 'translate' ? targetEl : null,
         initialTargetStyle,
-        outlineOnly: outlineDrag,
+        outlineOnly: moveMode === 'translate' && outlineDrag,
         latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
         rafPending: false,
         moved: false,
@@ -1711,20 +2712,35 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         token: '',
         lastClassEstimateTime: 0,
         reorderContext,
+        moveMode,
+        ...(options?.selectThroughOnTap ? { selectThroughPoint: { x: e.clientX, y: e.clientY } } : {}),
       };
+      if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
+      if (!e.desktop && repositoryId && moveMode === 'translate' && !targetEl && !outlineDrag) startRawPreviewInputRef.current?.();
     } catch (error) {
+      if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = false;
+      setIsDraggingMove(false);
+      setMoveArmed(false);
       showToast(error instanceof Error ? error.message : 'This element cannot be moved safely.');
     }
   };
 
-  // Direct 60fps 8-Handle Resize
-  const startResize = (handle: HandleDirection, e: React.PointerEvent<HTMLElement>) => {
+  const startResize = (handle: ResizeEdge, e: CanvasPointerStart, plan = activeCapabilities.handles.plans[handle]) => {
     e.stopPropagation();
     e.preventDefault();
     if (blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === 'touch' && !e.isPrimary) || !selectedLayer || !admittedResize?.resize || !plan) return;
 
-    const key = selectedLayer || 'text';
+    // A tap in the expanded touch area can still select the element underneath it.
+    const dot = !e.desktop && touchControls && e.pointerType === 'touch'
+      ? e.currentTarget.querySelector(`.${reviewStyles.handleDot}`)?.getBoundingClientRect()
+      : undefined;
+    const selectThroughPoint = dot && (
+      Math.abs(e.clientX - dot.left - dot.width / 2) > 11 || Math.abs(e.clientY - dot.top - dot.height / 2) > 11
+    ) ? { x: e.clientX, y: e.clientY } : undefined;
+
+    const key = selectedLayer;
+    const previewOwnsDrag = Boolean(e.desktop && e.pointerType !== 'touch');
     const renderedElement = elements[key] || activeElement;
     const targetElem = renderedElement;
     const actualSelection = sourceSelections.current[key] || sourceSelection.current;
@@ -1735,21 +2751,24 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
     // Check same-origin iframe target element
     const iframeDoc = sourceCanvas.current?.getDocument?.();
-    const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const targetEl = e.desktop ? null : findSourceElementInDocument(iframeDoc, actualSelection);
+    const pendingDirect = pendingDirectStyleRef.current[key];
     const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
+      pendingDirect && pendingDirect.targetEl === targetEl
+        ? pendingDirect.initialStyle
+        : (targetEl?.getAttribute('style') ?? null);
     const node = elementRefs.current[key];
-    if (node) {
+    if (node && !previewOwnsDrag) {
       node.style.setProperty('transition', 'none', 'important');
       node.style.willChange = 'transform, width, height';
     }
-    if (targetEl) {
+    if (targetEl && !bridgeSyncLockRef.current) {
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'width, max-width, height';
     }
 
-    const siblings = collectSiblingSnapRects(key);
-    const snapSession = createDirectSnapSession(siblings);
+    const siblings = previewOwnsDrag ? [] : collectSiblingSnapRects(key);
+    const snapSession = previewOwnsDrag ? undefined : createDirectSnapSession(siblings);
     const { artboardToMain, elementToScreen, elementToArtboard, chain } = captureGestureMatrices(
       key,
       targetEl,
@@ -1789,37 +2808,39 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       });
     }
 
-    try {
+    if (!e.desktop) try {
       e.currentTarget.focus({ preventScroll: true });
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch { }
 
-    if (eventShieldRef.current) {
+    if (!e.desktop && eventShieldRef.current) {
       eventShieldRef.current.style.display = 'block';
       eventShieldRef.current.style.cursor = getComputedStyle(e.currentTarget).cursor;
     }
 
-    setIsResizing(true);
-    setResizeHandle(handle as any);
-    setResizeStartX(e.clientX);
-    setResizeStartY(e.clientY);
-    setResizeStartWidth(currentW);
-    setResizeStartHeight(currentH);
+    if (!previewOwnsDrag) {
+      setIsResizing(true);
+      setResizeHandle(handle);
+    }
     if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
 
-    directDragRef.current = {
+    const widthOnlyHeight = activeCapabilities.archetype === 'text';
+    const bounds = measureIntrinsicResizeBounds(targetEl, currentW, currentH, { widthOnlyHeight, isMedia: activeCapabilities.isMedia });
+    const resizeLayout = admittedResize;
+    const resize: NonNullable<(typeof directDragRef)['current']> = {
       type: 'resize',
       handle,
       pointerId: e.pointerId,
-      capture: e.currentTarget as HTMLElement,
+      capture: e.currentTarget,
+      desktop: e.desktop,
       key,
       filePath: targetElem.filePath,
       startX: e.clientX,
       startY: e.clientY,
       startLeft,
       startTop,
-      startWidth: currentW,
-      startHeight: currentH,
+      startWidth: e.desktop?.startWidth ?? currentW,
+      startHeight: e.desktop?.startHeight ?? currentH,
       baseTranslation: { x: 0, y: 0 },
       zoom,
       siblings,
@@ -1835,22 +2856,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       targetEl,
       initialTargetStyle,
       outlineOnly: outlineDrag,
-      isCentered: Boolean(
-        /\b(mx-auto|m-auto)\b/.test(renderedElement.classes || '') ||
-        /\b(mx-auto|m-auto)\b/.test(actualSelection?.className || '') ||
-        (typeof targetEl?.className === 'string' && /\b(mx-auto|m-auto)\b/.test(targetEl.className)) ||
-        (targetEl && targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl).marginLeft === 'auto')
-      ),
-      widthOnlyHeight: !isNonTrivialTransform && (previousVariantRef.current[key] === 'text' || capabilitiesFor({ tag: renderedElement.tag || actualSelection?.tagName || 'div', classes: renderedElement.classes || actualSelection?.className || '', computed: actualSelection?.computed }).archetype === 'text'),
-      lockedAspect: aspectLockOverrides.current[key] ?? (/^(img|video|svg|canvas|picture)$/i.test(renderedElement.tag || actualSelection?.tagName || '') || /\baspect-(?:square|video|\[[^\]]+\])\b/.test(renderedElement.classes || actualSelection?.className || '')),
-      resizeWidthProperty: resolveHorizontalResizeMutation(
-        renderedElement.classes || actualSelection?.className || '',
-        currentW
-      ).property,
-      resizeHeightProperty: (
-        /^(img|video|svg|canvas|picture)$/i.test(renderedElement.tag || actualSelection?.tagName || 'div') ||
-        /(?:^|\s)h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])(?=$|\s)/.test(renderedElement.classes || actualSelection?.className || '')
-      ) ? 'height' : 'minHeight',
+      resizeLayout,
+      previewResize: targetEl && !outlineDrag ? createResizePreview(targetEl, captureResizePeers(targetEl)) : undefined,
+      widthOnlyHeight,
+      minIntrinsicWidth: Math.min(currentW, bounds.minWidth),
+      minIntrinsicHeight: Math.min(currentH, bounds.minHeight),
+      lockedAspect: plan.ratioLocked || (!activeCapabilities.isMedia &&
+        /\baspect-(?:square|video|\[[^\]]+\])\b/.test(renderedElement.classes || actualSelection?.className || '')),
+      resizeWidthProperty: plan.axis === 'width' ? resizeLayout.resize?.width : undefined,
+      resizeHeightProperty: plan.axis === 'height' || plan.secondary ? resizeLayout.resize?.height : undefined,
+      resizeAspectOnly: handle.length > 1 && plan.ratioLocked && !plan.secondary,
+      remoteResizeSelection: targetEl ? undefined : actualSelection ?? undefined,
+      selectThroughPoint,
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -1862,10 +2879,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       token: '',
       lastClassEstimateTime: 0,
     };
+    directDragRef.current = resize;
+    if (!e.desktop && repositoryId && !targetEl && !resize.outlineOnly) startRawPreviewInputRef.current?.();
   };
 
   // Direct 60fps Corner Radius Dragging
-  const startRadiusDrag = (e: React.PointerEvent<HTMLElement>) => {
+  const startRadiusDrag = (e: CanvasPointerStart) => {
     e.stopPropagation();
     e.preventDefault();
     if (blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
@@ -1878,56 +2897,61 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
     const zoom = resolveStageScale(key);
     const iframeDoc = sourceCanvas.current?.getDocument?.();
-    const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const targetEl = e.desktop ? null : findSourceElementInDocument(iframeDoc, actualSelection);
+    const pendingDirect = pendingDirectStyleRef.current[key];
     const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
-    if (targetEl) {
+      pendingDirect && pendingDirect.targetEl === targetEl
+        ? pendingDirect.initialStyle
+        : (targetEl?.getAttribute('style') || null);
+    if (targetEl && !bridgeSyncLockRef.current) {
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'border-radius';
     }
 
+    const toolbarRadius = actualSelection && e.currentTarget.closest('[data-sn-toolbar]') ? toolbarRadiusMetrics(actualSelection) : null;
     const { artboardToMain, elementToScreen, elementToArtboard } = captureGestureMatrices(
       key,
-      targetEl,
+      toolbarRadius ? null : targetEl,
       zoom,
-      actualSelection?.transformChain
+      toolbarRadius ? undefined : actualSelection?.transformChain
     );
     const isNonTrivialTransform = isAffineNonTrivial(elementToArtboard);
-    const currentW = (isNonTrivialTransform && targetEl?.offsetWidth) || elementRefs.current[key]?.offsetWidth || actualSelection?.rect?.width || 200;
-    const currentH = (isNonTrivialTransform && targetEl?.offsetHeight) || elementRefs.current[key]?.offsetHeight || actualSelection?.rect?.height || 100;
+    const currentW = toolbarRadius?.width || (isNonTrivialTransform && targetEl?.offsetWidth) || elementRefs.current[key]?.offsetWidth || actualSelection?.rect?.width || 200;
+    const currentH = toolbarRadius?.height || (isNonTrivialTransform && targetEl?.offsetHeight) || elementRefs.current[key]?.offsetHeight || actualSelection?.rect?.height || 100;
     const startLeft = actualSelection?.rect?.left || 0;
     const startTop = actualSelection?.rect?.top || 0;
 
     const parsedRadii = parseBorderRadius(renderedElement.borderRadius || actualSelection?.computed?.borderRadius, currentW, currentH);
-    const initialR = Math.max(parsedRadii.tl, parsedRadii.tr, parsedRadii.br, parsedRadii.bl);
-    const maxRadius = Math.min(currentW, currentH) / 2;
+    const initialR = toolbarRadius?.radius ?? Math.max(parsedRadii.tl, parsedRadii.tr, parsedRadii.br, parsedRadii.bl);
+    const maxRadius = toolbarRadius?.maxRadius ?? Math.min(currentW, currentH) / 2;
 
     const wrapperLeft = actualSelection?.rect?.left || 0;
     const wrapperTop = actualSelection?.rect?.top || 0;
 
-    try {
+    if (!e.desktop) try {
       e.currentTarget.focus({ preventScroll: true });
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch { }
 
-    if (eventShieldRef.current) {
+    if (!e.desktop && eventShieldRef.current) {
       eventShieldRef.current.style.display = 'block';
-      eventShieldRef.current.style.cursor = 'crosshair';
+      eventShieldRef.current.style.cursor = toolbarRadius ? 'ew-resize' : 'crosshair';
     }
     if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = true;
 
     directDragRef.current = {
       type: 'radius',
       pointerId: e.pointerId,
-      capture: e.currentTarget as HTMLElement,
+      capture: e.currentTarget,
+      desktop: e.desktop,
       key,
       filePath: targetElem.filePath,
       startX: e.clientX,
       startY: e.clientY,
       startLeft,
       startTop,
-      startWidth: currentW,
-      startHeight: currentH,
+      startWidth: e.desktop?.startWidth ?? currentW,
+      startHeight: e.desktop?.startHeight ?? currentH,
       baseTranslation: { x: 0, y: 0 },
       zoom,
       siblings: [],
@@ -1942,7 +2966,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       outlineOnly: outlineDrag,
       initialRadius: initialR,
       maxRadius,
-      nextRadiusStep: exactRadiusStep(initialR, maxRadius),
+      horizontalRadiusScrub: Boolean(toolbarRadius),
+      nextRadiusStep: exactRadiusStep(initialR, maxRadius, Boolean(toolbarRadius)),
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -1957,7 +2982,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   };
 
   // Direct 60fps Vertical Font Size Scrubbing (press and drag up/down)
-  const startFontSizeScrub = (e: React.PointerEvent<HTMLElement>) => {
+  const startFontSizeScrub = (e: CanvasPointerStart) => {
     if (e.button !== 0) return;
     if (blocksReview() || undoRecoveryRef.current || directDragRef.current) return;
     e.preventDefault();
@@ -1968,10 +2993,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const actualSelection = sourceSelections.current[key] || sourceSelection.current;
     const zoom = resolveStageScale(key);
     const iframeDoc = sourceCanvas.current?.getDocument?.();
-    const targetEl = findSourceElementInDocument(iframeDoc, actualSelection);
+    const targetEl = e.desktop ? null : findSourceElementInDocument(iframeDoc, actualSelection);
+    const pendingDirect = pendingDirectStyleRef.current[key];
     const initialTargetStyle =
-      pendingDirectStyleRef.current[key]?.initialStyle ?? (targetEl?.getAttribute('style') || null);
-    if (targetEl) {
+      pendingDirect && pendingDirect.targetEl === targetEl
+        ? pendingDirect.initialStyle
+        : (targetEl?.getAttribute('style') || null);
+    if (targetEl && !bridgeSyncLockRef.current) {
       targetEl.style.setProperty('transition', 'none', 'important');
       targetEl.style.willChange = 'font-size';
     }
@@ -1993,11 +3021,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const startLeft = actualSelection?.rect?.left || 0;
     const startTop = actualSelection?.rect?.top || 0;
 
-    try {
+    if (!e.desktop) try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch { }
 
-    if (eventShieldRef.current) {
+    if (!e.desktop && eventShieldRef.current) {
       eventShieldRef.current.style.display = 'block';
       eventShieldRef.current.style.cursor = 'ns-resize';
     }
@@ -2006,7 +3034,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     directDragRef.current = {
       type: 'fontSize',
       pointerId: e.pointerId,
-      capture: e.currentTarget as HTMLElement,
+      capture: e.currentTarget,
+      desktop: e.desktop,
       key,
       filePath: renderedElement.filePath,
       startX: e.clientX,
@@ -2028,6 +3057,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       outlineOnly: outlineDrag,
       initialFontSizeStep: initialStep,
       nextFontSizeStep: initialStep,
+      ...(!e.desktop && { selectThroughPoint: { x: e.clientX, y: e.clientY } }),
       latestPointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey || e.metaKey, metaKey: e.metaKey },
       rafPending: false,
       moved: false,
@@ -2041,38 +3071,41 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     };
   };
 
-  const handleRadiusKeyDown = (e: React.KeyboardEvent) => {
+  const handleRadiusKeyDown = (e: Pick<React.KeyboardEvent, 'key' | 'shiftKey' | 'repeat' | 'currentTarget' | 'preventDefault' | 'stopPropagation'>) => {
     if (!['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.repeat || directDragRef.current || blocksReview() || !selectedLayer) return;
+    if (e.repeat || directDragRef.current || blocksReview() || undoRecoveryRef.current || !selectedLayer) return;
 
     const key = selectedLayer;
-    const scope = activeBreakpoint || activeVariant || '';
     const actualSel = sourceSelections.current[key] || sourceSelection.current;
     const currentEl = elements[key] || activeElement;
-    const currentToken = currentEl?.borderRadius || 'rounded-none';
-    const currentIndex = RADIUS_SCALE_STEPS.findIndex(s => s.token === currentToken);
-    let idx = currentIndex;
-    if (idx < 0) {
-      const w = elementRefs.current[key]?.offsetWidth || actualSel?.rect?.width || 100;
-      const h = elementRefs.current[key]?.offsetHeight || actualSel?.rect?.height || 100;
-      const parsed = parseBorderRadius(currentToken || actualSel?.computed?.borderRadius, w, h);
-      const px = Math.max(parsed.tl, parsed.tr, parsed.br, parsed.bl);
-      const nearest = findNearestRadiusStep(px, Math.min(w, h) / 2);
-      idx = Math.max(0, RADIUS_SCALE_STEPS.findIndex(s => s.token === nearest.token));
+    const explicitScope = activeBreakpoint || activeVariant || '';
+    const increasing = e.key === 'ArrowUp' || e.key === 'ArrowRight';
+    let scope = explicitScope;
+    let nextStep: NamedRadiusStep;
+    if (actualSel && e.currentTarget.closest('[data-sn-toolbar]')) {
+      const { radius, maxRadius } = toolbarRadiusMetrics(actualSel);
+      const increment = e.shiftKey ? 10 : 1;
+      const nextRadius = e.key === 'Home' ? 0 : e.key === 'End' ? maxRadius : radius + (increasing ? increment : -increment);
+      nextStep = exactRadiusStep(nextRadius, maxRadius, true);
+      if (nextStep.px === radius) return;
+      scope = resolveEffectiveStyleScopeRef.current(currentEl.classes, 'borderRadius', explicitScope);
+    } else {
+      const currentToken = currentEl.borderRadius || actualSel?.computed.borderRadius || 'rounded-none';
+      let index = RADIUS_SCALE_STEPS.findIndex(step => step.token === currentToken);
+      if (index < 0) {
+        const width = elementRefs.current[key]?.offsetWidth || actualSel?.rect.width || 100;
+        const height = elementRefs.current[key]?.offsetHeight || actualSel?.rect.height || 100;
+        const { tl, tr, br, bl } = parseBorderRadius(currentToken, width, height);
+        const nearest = findNearestRadiusStep(Math.max(tl, tr, br, bl), Math.min(width, height) / 2);
+        index = RADIUS_SCALE_STEPS.indexOf(nearest);
+      }
+      const last = RADIUS_SCALE_STEPS.length - 1;
+      const nextIndex = e.key === 'Home' ? 0 : e.key === 'End' ? last : Math.max(0, Math.min(last, index + (increasing ? 1 : -1)));
+      nextStep = RADIUS_SCALE_STEPS[nextIndex];
     }
 
-    let nextIdx = idx;
-    if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = RADIUS_SCALE_STEPS.length - 1;
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
-      nextIdx = Math.min(RADIUS_SCALE_STEPS.length - 1, idx + 1);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
-      nextIdx = Math.max(0, idx - 1);
-    }
-
-    const nextStep = RADIUS_SCALE_STEPS[nextIdx];
     const targetElem = currentEl;
     const prevSnapshot = targetElem ? { ...targetElem } : null;
 
@@ -2167,28 +3200,77 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   resolveEffectiveStyleScopeRef.current = resolveEffectiveStyleScope;
   const triggerBackendPreview = useCallback(
     async (
-      kind: 'style' | 'text' | 'nudge' | 'reorder' | 'reparent' | 'move' | 'image' | 'action' | 'icon' | 'component' | 'duplicate' | 'delete' | 'wrap',
+      kind: 'style' | 'inline-style' | 'stylesheet-style' | 'class-token' | 'text' | 'text-span' | 'list-data' | 'nudge' | 'reorder' | 'reparent' | 'move' | 'image' | 'action' | 'icon' | 'component' | 'variant-prop' | 'duplicate' | 'delete' | 'wrap' | 'insert',
       payload: Record<string, any>,
       layerKeyOverride?: string,
       commitVisual?: () => void,
       background = false,
-      beforeBridgePreview?: () => void
-    ) => {
+      beforeBridgePreview?: () => void,
+      optimisticMeta?: { baselineElement: typeof activeElement; seq: number; afterBridgePreview?: () => void },
+      styleIntentId?: number,
+    ): Promise<boolean | undefined> => {
+      if (draftUnavailable) return false;
+      const draftDocument = currentBridgeDocRef.current;
+      if (background && directDragRef.current) await waitForActiveDragEnd();
       if (directDragRef.current) return;
+      if (background && usesDrafts && (!sourceReadyRef.current || currentBridgeDocRef.current !== draftDocument)) {
+        showToast('The preview reconnected before this edit could be staged. Try the edit again.');
+        return false;
+      }
       if (!background && (operationRef.current || draftReplayPromise.current || blocksReview() || undoRecoveryRef.current)) {
         showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice);
         return;
       }
-      if ((kind === 'reorder' || kind === 'reparent' || kind === 'duplicate' || kind === 'delete' || kind === 'wrap') && !usesDrafts) {
+      const isStructuralOp = ['insert', 'duplicate', 'delete', 'wrap'].includes(kind);
+      if (isStructuralOp && usesDrafts && (inlineCommittingRef.current || getFileQueueStatus().inFlight)) {
+        showToast('Wait for the pending draft updates before changing page structure.');
+        return false;
+      }
+      if ((kind === 'reorder' || kind === 'reparent') && !usesDrafts) {
         showToast('Open the editing window to arrange source elements.');
         return;
       }
       const activeKey = layerKeyOverride || selectedLayer;
-      if (!activeKey) return;
-      const renderedElement = latestElementsRef.current[activeKey] || elements[activeKey] || activeElement;
+      if (!activeKey && kind !== 'insert') return;
+      const renderedElement = activeKey
+        ? optimisticMeta?.baselineElement || latestElementsRef.current[activeKey]
+        : activeElement;
+      if (!renderedElement) { showToast('Select the source element again before editing.'); return; }
       const owner = kind === 'component' ? payload.owner as import('@/lib/slightnudge/component-ownership').ComponentOwner | undefined : undefined;
-      let targetElem = owner ? { ...renderedElement, filePath: owner.filePath, line: owner.line, column: owner.column, tag: owner.tagName, id: '' } : renderedElement;
-      const fileHead = draftHeads(reviewRef.current)[targetElem.filePath];
+      const selectedSourceElement = activeKey && !owner ? sourceSelections.current[activeKey] : undefined;
+      const confirmedClassName = selectedSourceElement?.className ?? renderedElement.classes;
+      let targetElem = owner
+        ? { ...renderedElement, filePath: owner.filePath, line: owner.line, column: owner.column, tag: owner.tagName, id: '' }
+        : activeKey
+          ? { ...renderedElement, classes: confirmedClassName }
+          : { ...renderedElement, filePath: selectedPage.file, line: 0, column: 0, id: '', tag: 'section', classes: '' };
+      const targetSelection = activeKey && !owner ? {
+        path: targetElem.filePath, line: targetElem.line, column: targetElem.column,
+        tagName: targetElem.tag.split('.')[0], revision: targetElem.revision, instance: targetElem.instance,
+        itemIndex: selectedSourceElement?.itemIndex, itemVariant: selectedSourceElement?.itemVariant,
+      } : undefined;
+      const targetInspectionKey = sourceInspectionKey(repositoryId, targetSelection);
+      const verifiedInspection = targetInspectionKey ? inspectionCache.peek(targetInspectionKey) ?? inspectionCache.peek(`${targetInspectionKey}:location`) : undefined;
+      const draftFilePath = kind === 'stylesheet-style'
+        ? (typeof payload.stylesheetPath === 'string' && payload.stylesheetPath) || (activeKey ? cssTargetPathsRef.current[activeKey] : undefined) || targetElem.filePath
+        : targetElem.filePath;
+      if (usesDrafts && !background && !isStructuralOp) {
+        // All draft writers must start from the latest verified revision of this file.
+        return enqueueFileOperation(draftFilePath, () => {
+          if (!sourceReadyRef.current || currentBridgeDocRef.current !== draftDocument) {
+            showToast('The preview reconnected before this edit could be staged. Try the edit again.');
+            return Promise.resolve(false);
+          }
+          return triggerBackendPreview(kind, payload, activeKey ?? undefined, commitVisual, true, beforeBridgePreview, optimisticMeta, styleIntentId);
+        }).catch(() => false);
+      }
+      const fileHead = draftHeads(reviewRef.current)[draftFilePath];
+      if (isStructuralOp) {
+        if (fileHead) {
+          showToast('Save or discard staged changes before inserting, wrapping, duplicating, or deleting elements.');
+          return;
+        }
+      }
       if (usesDrafts && !fileHead && Object.keys(draftHeads(reviewRef.current)).length >= 16) {
         showToast('This change set already contains 16 files. Save it before editing another source file.');
         return;
@@ -2198,7 +3280,68 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         operationRef.current = true;
         setBusy(true);
       }
+      let finishDraftCommit: (() => void) | undefined;
       try {
+        if (kind === 'list-data') {
+          const selected = activeKey ? sourceSelections.current[activeKey] : undefined;
+          const canvas = sourceCanvas.current;
+          if (!canvas || !selected || selected.itemIndex !== payload.itemIndex || selected.itemVariant !== payload.itemVariant || !verifiedInspection?.listData || !selected.instance) throw new Error('Select the item value again.');
+          await canvas.command('verify', selected, { expectedText: payload.expectedText, expectedItemVariant: payload.itemVariant });
+        }
+        if (isStructuralOp) {
+          if (repositoryId && targetSelection?.instance) {
+            const inspection = targetInspectionKey ? await inspectImportedSelection(targetSelection, targetInspectionKey) : undefined;
+            if (!inspection?.directEdit) {
+              showToast(inspection?.reason || 'This component’s structure can only be changed when its use is verified.');
+              return;
+            }
+          }
+          const result = await previewEditAPI({
+            ...(repositoryId ? { repositoryId, sourcePath: targetElem.filePath } : {}),
+            kind,
+            filePath: targetElem.filePath,
+            ...(activeKey ? {
+              line: targetElem.line,
+              column: targetElem.column,
+              elementId: targetInspectionKey ? undefined : targetElem.id,
+              tagName: targetElem.tag.split('.')[0],
+              className: targetElem.classes,
+              sourceRevision: targetSelection?.revision,
+            } : {}),
+            ...payload,
+          });
+          if (!result.success || !result.id) {
+            showToast(`⚠️ ${result.refusalReason || result.error || 'Operation refused'}`);
+            return false;
+          }
+          const applied = await applyEditAPI(result.id, repositoryId ? { repositoryId, sourcePath: targetElem.filePath } : {});
+          if (!applied.success) {
+            await discardEditAPI(result.id).catch(() => { });
+            showToast(`⚠️ ${applied.error || 'Could not apply source edit.'}`);
+            return false;
+          }
+          appliedSnapshots.current.push({
+            id: result.id, editId: applied.editId, filePath: result.filePath, line: result.line ?? targetElem.line,
+            layerKey: activeKey || 'root', snapshot: { element: targetElem, order: [...childOrder] },
+            draftBase: activeKey ? { [activeKey]: targetElem } : {},
+            summary: result.summary || kind, oldValue: result.oldValue || '', newValue: result.newValue || '',
+          });
+          if (kind === 'delete') {
+            setSelectedLayerState(null);
+            setSelectedLayers([]);
+            sourceSelection.current = null;
+          }
+          const msg = kind === 'insert'
+            ? `Inserted ${payload.presetName || 'element'}.`
+            : kind === 'duplicate'
+              ? 'Element duplicated.'
+              : kind === 'delete'
+                ? 'Element deleted.'
+                : 'Element wrapped in container.';
+          showToast(msg);
+          try { await sourceCanvas.current?.reload(); } catch { }
+          return true;
+        }
         const inspection = { found: true, safeToEdit: true, textEditable: true, tagName: targetElem.tag.split('.')[0], line: targetElem.line, column: targetElem.column, reason: undefined, textReason: undefined };
         if (!repositoryId && targetElem.id && inspection.found && inspection.safeToEdit && inspection.tagName === targetElem.tag.split('.')[0]) {
           targetElem = { ...targetElem, line: inspection.line!, column: inspection.column! };
@@ -2213,7 +3356,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           showToast(inspection.textReason || 'This text is not a literal at this source location. Nothing was changed.');
           return;
         }
-        const state = kind === 'text' ? '' : typeof payload.breakpoint === 'string' ? payload.breakpoint : activeBreakpoint || activeVariant;
+        const state = kind === 'text' || kind === 'list-data' || kind === 'class-token' ? '' : typeof payload.breakpoint === 'string' ? payload.breakpoint : activeBreakpoint || activeVariant;
         if (!['', 'hover', 'focus', 'focus-visible', 'active', 'dark'].includes(state) && !responsiveScopes.some(scope => scope.name === state)) {
           showToast('This breakpoint cannot yet be previewed precisely. Nothing was changed.');
           return;
@@ -2226,127 +3369,224 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           responsiveScopes.some(scope => scope.name === state) ||
           ['hover', 'focus', 'focus-visible', 'active', 'dark'].includes(state)
         ));
-        if (repositoryId && (!importedScopeSupported || kind === 'nudge' || kind === 'move' && !usesDrafts)) {
+        if (repositoryId && (!importedScopeSupported || kind === 'move' && !usesDrafts)) {
           showToast('This live-page operation is not yet visually verified. Nothing was changed.');
           return;
         }
-        let result = await previewEditAPI({
+        const verifiedTargetLayout = Boolean(targetSelection && inspectionCache.hasDirectLayout(repositoryId, targetSelection));
+        // The preview API checks the current component callers before staging this drag.
+        const layoutDrag = background && (kind === 'move' || kind === 'style' && Boolean(payload.resizeAxis));
+        const pendingLayoutProof = layoutDrag && viteSourceProject && activeKey &&
+          verifiedInspection?.directEdit === undefined && !verifiedInspection?.repeated &&
+          verifiedInspection?.code !== 'SOURCE_CHANGED' && (!verifiedInspection?.found || verifiedInspection.safeToEdit) &&
+          canPreviewViteLayout(sourceSelections.current[activeKey], kind === 'style');
+        const directDefinition = Boolean(usesDrafts && kind !== 'component' && targetInspectionKey && targetInspectionKey !== refusedDefinitionKey &&
+          (pendingLayoutProof || canPreviewDirectDefinition(targetSelection, verifiedInspection, verifiedTargetLayout) || kind === 'text' && verifiedInspection?.directTextEdit || kind === 'list-data' && verifiedInspection?.listData));
+        const explicitDefinition = activeKey && definitionStyleKey === activeKey && !directDefinition && ['style', 'text', 'nudge', 'move'].includes(kind);
+        const result = await previewEditAPI({
           ...(usesDrafts ? { draft: true, parentPreviewId: fileHead?.id } : {}),
           ...(repositoryId ? { repositoryId, sourcePath: targetElem.filePath } : {}),
           kind,
-          important: kind === 'style' && ['a', 'button'].includes(targetElem.tag) && ['textColor', 'backgroundColor'].includes(payload.property),
           filePath: targetElem.filePath,
-          instance: definitionStyleKey === activeKey && ['style', 'text', 'nudge', 'move'].includes(kind) ? undefined : renderedElement.instance,
+          instance: explicitDefinition ? undefined : renderedElement.instance,
+          directDefinition,
           line: targetElem.line,
           column: targetElem.column,
-          elementId: targetElem.id,
+          elementId: targetInspectionKey ? undefined : targetElem.id,
           tagName: targetElem.tag.split('.')[0],
           className: targetElem.classes,
+          sourceRevision: targetSelection?.revision,
           ...payload,
           breakpoint: state,
+          preferDarkFill: usesDrafts && !state && kind === 'style' && payload.property === 'backgroundColor'
+            && selectedSourceElement?.prefersDark === true,
         });
 
-        if (!result.success && fileHead?.id && (result.code === 'SOURCE_CHANGED' || result.error?.includes('source changed outside') || result.error?.includes('source changed after') || result.error?.includes('source changed while'))) {
-          result = await previewEditAPI({
-            ...(usesDrafts ? { draft: true } : {}),
-            ...(repositoryId ? { repositoryId, sourcePath: targetElem.filePath } : {}),
-            kind,
-            important: kind === 'style' && ['a', 'button'].includes(targetElem.tag) && ['textColor', 'backgroundColor'].includes(payload.property),
-            filePath: targetElem.filePath,
-            instance: definitionStyleKey === activeKey && ['style', 'text', 'nudge', 'move'].includes(kind) ? undefined : renderedElement.instance,
-            line: targetElem.line,
-            column: targetElem.column,
-            elementId: targetElem.id,
-            tagName: targetElem.tag.split('.')[0],
-            className: targetElem.classes,
-            ...payload,
-            breakpoint: state,
-          });
-          if (result.success) {
-            showToast('Draft re-baselined to current source.');
-          }
-        }
-
         if (result.responsiveScopes) setResponsiveScopes(result.responsiveScopes);
+        const verifyRenderedStyle = async (selection?: SourceSelection) => {
+          if (!sourceCanvas.current || !selection || !result.utilities?.length || !result.css) return false;
+          const verified = await sourceCanvas.current.command('verify-style', selection, {
+            utilities: result.utilities,
+            probeCss: result.css,
+            responsiveMedia: result.responsiveMedia,
+            ...(kind === 'text-span' ? { range: { start: payload.start, end: payload.end, text: payload.selectedText } } : {}),
+          });
+          return verified?.styleVerified === true;
+        };
         if (result.success && result.changed === false) {
           beforeBridgePreview?.();
-          if (pendingOverlayResetKeyRef.current === activeKey) {
+          if (kind === 'move' && styleIntentId !== undefined) sourceCanvas.current?.sendStyleIntent(styleIntentId);
+          if (activeKey && pendingOverlayResetKeyRef.current === activeKey) {
             pendingOverlayResetKeyRef.current = null;
           }
-          resetOverlayNode(activeKey);
-          showToast('This value is already applied.');
+          if (activeKey) resetOverlayNode(activeKey);
+          try {
+            const verified = await verifyRenderedStyle(activeKey ? sourceSelections.current[activeKey] : undefined);
+            showToast(verified ? 'The preview already shows this value.' : 'No source change was staged.');
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : 'The preview could not verify this value.');
+            return false;
+          }
           return true;
         }
         if (result.success && (result.id || result.draftClean)) {
-          if (kind !== 'text' && kind !== 'image' && kind !== 'action' && kind !== 'icon' && kind !== 'component' && kind !== 'reorder' && kind !== 'reparent' && kind !== 'duplicate' && kind !== 'delete' && kind !== 'wrap' && typeof result.newClassName !== 'string') {
+          // Preparing source can overlap across files. Applying a preview
+          // replaces the canvas CSS, so compose it from the latest draft.
+          const previousCommit = draftCommitTailRef.current;
+          draftCommitTailRef.current = new Promise<void>(resolve => { finishDraftCommit = resolve; });
+          await previousCommit;
+          if (!result.layoutDeclarations && kind !== 'inline-style' && kind !== 'stylesheet-style' && kind !== 'text' && kind !== 'text-span' && kind !== 'list-data' && kind !== 'image' && kind !== 'action' && kind !== 'icon' && kind !== 'component' && kind !== 'reorder' && kind !== 'reparent' && kind !== 'duplicate' && kind !== 'delete' && kind !== 'wrap' && typeof result.newClassName !== 'string') {
             if (result.id) await discardEditAPI(result.id);
             showToast('The complete source styles could not be verified. Nothing was changed.');
             return;
           }
-          const actualSelection = sourceSelections.current[activeKey] || sourceSelection.current;
-          const otherPatches = Object.values(draftHeads(reviewRef.current)).filter(head => editPath(head) !== targetElem.filePath).flatMap(head => head.renderPatches || []);
+          const actualSelection = (activeKey ? sourceSelections.current[activeKey] : undefined) || sourceSelection.current;
+          const composedTargetPath = result.targetSourcePath || draftFilePath;
+          const otherPatches = Object.values(draftHeads(reviewRef.current)).filter(head => editPath(head) !== composedTargetPath).flatMap(head => head.renderPatches || []);
           const composedPatches = [...otherPatches, ...(result.renderPatches || [])];
           let rendered: SourceSelection | undefined;
+          let bridgePreviewApplied = false;
+          let resumeOtherPendingStyles: (() => void) | null = null;
+          let pendingRestoredInBridge = false;
+          const requireDraftDocument = () => {
+            if (usesDrafts && (!sourceReadyRef.current || currentBridgeDocRef.current !== draftDocument)) {
+              throw new Error('The preview reconnected before this edit was verified. Try the edit again.');
+            }
+          };
           try {
+            await waitForActiveDragEnd();
+            requireDraftDocument();
             if (!sourceCanvas.current || !actualSelection) throw new Error('Select the actual source element again.');
-            if (kind !== 'text' && typeof result.oldClassName === 'string' && !sourceClassesMatch(actualSelection.className, result.oldClassName)) throw new Error('Rendered classes differ from the source. Select a stable source element.');
-            beforeBridgePreview?.();
-            rendered = kind === 'image' || kind === 'action' || kind === 'icon' || kind === 'component' || (kind === 'reorder' || kind === 'reparent' || kind === 'duplicate' || kind === 'delete' || kind === 'wrap') && result.draftClean ? await sourceCanvas.current.command('restore', null, { patches: kind === 'image' || kind === 'action' || kind === 'icon' || kind === 'component' ? composedPatches : otherPatches }) : await sourceCanvas.current.command('preview', actualSelection, {
+            const classArgument = result.renderPatches?.some(patch => patch.classArgument
+              && patch.before.path === actualSelection.path
+              && (patch.before.elementId ? patch.before.elementId === actualSelection.elementId
+                : patch.before.line === actualSelection.line && patch.before.column === actualSelection.column));
+            if (kind !== 'text' && kind !== 'text-span' && !classArgument && typeof result.oldClassName === 'string' && !sourceClassesMatch(actualSelection.className, result.oldClassName)) throw new Error('Rendered classes differ from the source. Select a stable source element.');
+            const restorePatches = kind === 'image' || kind === 'action' || kind === 'icon' || kind === 'component' || kind === 'list-data' || kind === 'text-span' || kind === 'text' && Boolean(payload.textSegments);
+            const willUseRestore = restorePatches || ((kind === 'reorder' || kind === 'reparent') && result.draftClean);
+            const activePendingStyle = activeKey ? pendingDirectStyleRef.current[activeKey] : undefined;
+            const passRestoreToBridge = Boolean(!willUseRestore && activePendingStyle?.targetEl);
+            const shouldSuspendOthers = Boolean(
+              willUseRestore ||
+              (payload.property && Object.hasOwn(sizePrefixes, payload.property))
+            );
+            if (!passRestoreToBridge) {
+              beforeBridgePreview?.();
+              if (activeKey && pendingDirectStyleRef.current[activeKey]) {
+                restorePendingDirectStyle(activeKey);
+              }
+            }
+            if (shouldSuspendOthers) resumeOtherPendingStyles = suspendOtherPendingDirectStyles(activeKey);
+            bridgeSyncLockRef.current = true;
+            rendered = willUseRestore ? await sourceCanvas.current.command('restore', null, {
+              patches: restorePatches ? composedPatches : otherPatches,
+              stagedTextTarget: kind === 'text' || kind === 'list-data' || kind === 'component' && commitVisual ? actualSelection : undefined,
+            }) : await sourceCanvas.current.command('preview', actualSelection, {
               kind, property: kind === 'nudge' ? (payload.direction === 'left' || payload.direction === 'right' ? 'marginLeft' : 'marginTop') : payload.property,
-              utility: kind === 'nudge' || kind === 'style' ? result.newValue || payload.value : payload.value,
-              value: kind === 'text' ? payload.value : result.newClassName,
+              styleIntentId,
+              ...(passRestoreToBridge && activePendingStyle ? { restoreInitialStyle: activePendingStyle.initialStyle } : {}),
+              direction: kind === 'nudge' ? payload.direction : undefined,
+              utility: kind === 'nudge' || kind === 'style' || kind === 'class-token' ? result.newValue || payload.value || payload.token : payload.value,
+              value: kind === 'text' ? payload.value : (kind === 'inline-style' || kind === 'stylesheet-style' ? actualSelection.className : result.newClassName),
+              cssProperty: result.cssProperty,
+              cssValue: result.cssValue,
+              layoutDeclarations: result.layoutDeclarations,
               fontUrl: payload.fontUrl || (kind === 'style' && payload.property === 'fontFamily' ? googleFontsStylesheetUrlForUtility(payload.value) || undefined : undefined),
-              utilities: payload.utilities,
-              x: payload.x, y: payload.y, css: usesDrafts && result.renderPatches ? composedPatches.map(patch => patch.css || '').join('\n') : result.css,
-              probeCss: result.css,
+              utilities: result.utilities,
+              x: payload.x, y: payload.y, css: usesDrafts && result.renderPatches ? composedPatches.map(patch => patch.css || '').join('\n') : (result.css || result.previewCss),
+              resizeAxis: payload.resizeAxis,
+              probeCss: result.css || result.previewCss,
               replaceCss: usesDrafts && Boolean(result.renderPatches),
               responsiveMedia: result.responsiveMedia,
               patches: composedPatches,
             });
-            if (kind === 'duplicate' || kind === 'delete' || kind === 'wrap') {
-              if (kind === 'delete') {
-                setSelectedLayer(null);
+            bridgePreviewApplied = true;
+            if (kind === 'text-span') await verifyRenderedStyle(actualSelection);
+            if (passRestoreToBridge && activeKey && activePendingStyle) {
+              if (pendingDirectStyleRef.current[activeKey]?.id === activePendingStyle.id) {
+                delete pendingDirectStyleRef.current[activeKey];
               }
-              showToast(result.message || (kind === 'duplicate' ? 'Element duplicated.' : kind === 'delete' ? 'Element deleted.' : 'Element wrapped in container.'));
-              try { await sourceCanvas.current.reload(); } catch { }
+              sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+              pendingRestoredInBridge = true;
             }
             if (usesDrafts && result.renderPatches) {
+              await waitForActiveDragEnd();
+              requireDraftDocument();
               const checked = await sourceCanvas.current.command('check', actualSelection, { patches: composedPatches });
-              if (checked?.renderPatches) { const owned = result.renderPatches; result.renderPatches = checked.renderPatches.filter(patch => owned.some(candidate => candidate.before.path === patch.before.path && candidate.before.line === patch.before.line && candidate.before.column === patch.before.column && candidate.before.elementId === patch.before.elementId)); }
+              if (checked?.renderPatches) { const owned = result.renderPatches; result.renderPatches = checked.renderPatches.filter(patch => owned.some(candidate => candidate.before.path === patch.before.path && candidate.before.line === patch.before.line && candidate.before.column === patch.before.column && candidate.before.elementId === patch.before.elementId && candidate.before.itemIndex === patch.before.itemIndex)); }
+              if (kind === 'list-data' && checked?.path && sourceKey(checked) === activeKey) rendered = checked;
             }
           } catch (error) {
+            bridgeSyncLockRef.current = false;
+            if (!pendingRestoredInBridge) beforeBridgePreview?.();
             if (result.id) await discardEditAPI(result.id);
-            if (!usesDrafts) { sourceCanvas.current?.reload(); setSelectedLayerState(null); }
+            if (usesDrafts && bridgePreviewApplied) {
+              if (!sourceReadyRef.current) {
+                needsDraftReplay.current = Object.keys(draftHeads(reviewRef.current)).length > 0;
+              } else {
+                const replayed = await replaySourceDraft(reviewRef.current, { preferCachedPatches: true });
+                if (replayed === 'failed') {
+                  if (sourceReadyRef.current) {
+                    reloadPreview();
+                    setSelectedLayerState(null);
+                    setSelectedLayers([]);
+                  } else {
+                    needsDraftReplay.current = Object.keys(draftHeads(reviewRef.current)).length > 0;
+                  }
+                }
+              }
+            } else if (!usesDrafts) {
+              reloadPreview(); setSelectedLayerState(null); setSelectedLayers([]);
+            }
             throw error;
+          } finally {
+            bridgeSyncLockRef.current = false;
+            resumeOtherPendingStyles?.();
+            optimisticMeta?.afterBridgePreview?.();
           }
           if (!state) commitVisual?.();
-          if (rendered) {
+          if (rendered && activeKey) {
             sourceSelections.current[activeKey] = rendered;
-            if (selectedLayer === activeKey) sourceSelection.current = rendered;
-            sourceCanvas.current?.updateSelectionRect?.(rendered.rect);
-          }
-          setElements(previous => ({
-            ...previous, [activeKey]: {
-              ...previous[activeKey], ...(rendered ? elementFromSource(rendered) : {}),
-              classes: result.newClassName || previous[activeKey].classes,
-              text: kind === 'text' ? payload.value : previous[activeKey].text,
+            if (activeKey === selectedLayer) {
+              setSelectedTextOverflows(Boolean(rendered.textOverflowsBox));
             }
-          }));
-          if (pendingOverlayResetKeyRef.current === activeKey) {
+            if (sourceSelection.current && sourceKey(sourceSelection.current) === activeKey) {
+              sourceSelection.current = rendered;
+              sourceCanvas.current?.updateSelectionRect?.(rendered.rect);
+            }
+          }
+          const isStaleOptimistic = activeKey ? (optimisticMeta !== undefined && optimisticStyleSeqRef.current[activeKey] !== optimisticMeta.seq) : false;
+          if (kind === 'text-span' && activeKey && typeof result.spanClassName === 'string') {
+            const nextSpanClassName = result.spanClassName;
+            setInlineTextRange(prev => prev && prev.key === activeKey ? { ...prev, spanClassName: nextSpanClassName } : prev);
+          }
+          if (!isStaleOptimistic && activeKey) {
+            setElements(previous => ({
+              ...previous, [activeKey]: {
+                ...previous[activeKey], ...(rendered ? elementFromSource(rendered) : {}),
+                classes: rendered?.className ?? result.newClassName ?? previous[activeKey].classes,
+                text: kind === 'text' ? payload.value : rendered?.textContent ?? previous[activeKey].text,
+              }
+            }));
+          }
+          if (activeKey && pendingOverlayResetKeyRef.current === activeKey) {
             setOverlayResetTick(tick => tick + 1);
           }
           if (usesDrafts && !draftRef.current) storeDraft({ version: 1, frames: [{ elements, order: childOrder, edit: null }], cursor: 0 });
           if (usesDrafts) captureDraftRef.current = true;
-          const touchedKeys = new Set([activeKey, ...(draftRef.current?.frames.slice(1).flatMap(frame => frame.edit ? [frame.edit.layerKey] : []) || [])]);
+          const touchedKeys = new Set([...(activeKey ? [activeKey] : []), ...(draftRef.current?.frames.slice(1).flatMap(frame => frame.edit ? [frame.edit.layerKey] : []) || [])]);
           const draftBase = Object.fromEntries([...touchedKeys].map(key => [key, draftRef.current?.frames[0].elements[key] || elements[key]]).filter(([, value]) => Boolean(value)));
+          if (kind === 'stylesheet-style' && activeKey && result.targetSourcePath) {
+            cssTargetPathsRef.current[activeKey] = result.targetSourcePath;
+          }
           const nextHead: PendingEdit | null = result.draftClean ? null : {
-            ownerPath: result.ownerPath || (owner ? owner.filePath : undefined),
+            ownerPath: result.ownerPath || result.targetSourcePath || (owner ? owner.filePath : undefined),
             renderPatches: result.renderPatches,
             sourceTargets: result.sourceTargets,
             draftBase: usesDrafts ? draftBase : undefined,
             sourceSelection: actualSelection || undefined,
             sourceText: kind === 'text',
-            layerKey: activeKey,
+            layerKey: activeKey || 'root',
             snapshot,
             id: result.id!,
             summary: result.summary || `${payload.property || kind} modified`,
@@ -2357,14 +3597,24 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             filePath: result.filePath,
             line: result.line || targetElem.line,
           };
-          setReview(usesDrafts ? composeDraft(reviewRef.current, targetElem.filePath, nextHead) : nextHead);
+          const nextComposedReview = usesDrafts ? composeDraft(reviewRef.current, composedTargetPath, nextHead) : nextHead;
+          setReview(nextComposedReview);
+          if (usesDrafts) {
+            syncedBridgeStateRef.current = { documentId: currentBridgeDocRef.current, draftSignature: getDraftSignature(nextComposedReview) };
+          }
           return true;
         } else {
+          if (usesDrafts && result.code === 'PREVIEW_EXPIRED' && fileHead?.id === draftHeads(reviewRef.current)[draftFilePath]?.id) {
+            markDraftUnavailable();
+            return false;
+          }
+          if (directDefinition && targetInspectionKey && result.code === 'COMPONENT_OWNERSHIP_UNVERIFIED') setRefusedDefinitionKey(targetInspectionKey);
           showToast(`⚠️ ${result.refusalReason || result.error || 'Edit refused'}`);
         }
       } catch (err: any) {
         showToast(`⚠️ ${err?.message || 'Could not prepare preview'}`);
       } finally {
+        finishDraftCommit?.();
         if (!background) {
           setBusy(false);
           operationRef.current = false;
@@ -2372,6 +3622,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (queuedSelectionRef.current !== undefined) {
           const key = queuedSelectionRef.current; queuedSelectionRef.current = undefined;
           setSelectedLayerState(key);
+          setSelectedLayers(key ? [key] : []);
           if (key && sourceSelections.current[key]) { sourceSelection.current = sourceSelections.current[key]; void sourceCanvas.current?.command('select', sourceSelections.current[key]).catch(() => { }); }
         }
         if (queuedNudgeRef.current !== null) {
@@ -2381,7 +3632,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         }
       }
     },
-    [activeBreakpoint, activeVariant, activeElement, elements, selectedLayer, childOrder, repositoryId, usesDrafts, responsiveScopes, definitionStyleKey]
+    [activeBreakpoint, activeVariant, activeElement, elements, selectedLayer, selectedPage, childOrder, repositoryId, usesDrafts, responsiveScopes, definitionStyleKey, refusedDefinitionKey, inspectionCache, inspectImportedSelection, waitForActiveDragEnd, viteSourceProject, draftUnavailable]
   );
   const triggerBackendPreviewRef = useRef(triggerBackendPreview);
   triggerBackendPreviewRef.current = triggerBackendPreview;
@@ -2409,26 +3660,38 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         accentEl.style.transition = 'none';
       }
       const renderedElem = latestElementsRef.current[gesture.key] || latestActiveElementRef.current;
-      const radii = parseBorderRadius(renderedElem.borderRadius, width, height);
+      const liveCss = gesture.targetEl ? getComputedStyle(gesture.targetEl) : null;
+      const radii = gesture.type !== 'radius' && liveCss
+        ? parseBorderRadius(
+          {
+            topLeft: liveCss.borderTopLeftRadius,
+            topRight: liveCss.borderTopRightRadius,
+            bottomRight: liveCss.borderBottomRightRadius,
+            bottomLeft: liveCss.borderBottomLeftRadius,
+          },
+          width,
+          height
+        )
+        : parseBorderRadius(renderedElem.borderRadius, width, height);
       const fontSizePx =
         fontSizePxOverride ??
-        (parseFloat(gesture.targetEl ? getComputedStyle(gesture.targetEl).fontSize : (sourceSelections.current[gesture.key]?.computed?.fontSize || '16')) || 16);
-      const isTextDrag = previousVariantRef.current[gesture.key] === 'text' || gesture.widthOnlyHeight || gesture.type === 'fontSize';
-      const padDragX = isTextDrag ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
-      const padDragY = isTextDrag ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
-      if (overlayNode) {
-        overlayNode.style.setProperty('--pad-x', `${padDragX}px`);
-        overlayNode.style.setProperty('--pad-y', `${padDragY}px`);
-      }
+        (parseFloat(liveCss ? liveCss.fontSize : (sourceSelections.current[gesture.key]?.computed?.fontSize || '16')) || 16);
+      const hasBoxChrome = Boolean(
+        liveCss &&
+        ((liveCss.backgroundColor && liveCss.backgroundColor !== 'rgba(0, 0, 0, 0)' && liveCss.backgroundColor !== 'transparent') ||
+          parseFloat(liveCss.borderTopWidth || '0') > 0 ||
+          parseFloat(liveCss.borderRightWidth || '0') > 0 ||
+          parseFloat(liveCss.borderBottomWidth || '0') > 0 ||
+          parseFloat(liveCss.borderLeftWidth || '0') > 0)
+      );
+      const isTextDrag = !hasBoxChrome && (previousVariantRef.current[gesture.key] === 'text' || gesture.widthOnlyHeight || gesture.type === 'fontSize');
+      const padDragX = isTextDrag ? Math.max(4, Math.ceil(fontSizePx * 0.06)) : 2;
+      const padDragY = isTextDrag ? Math.max(4, Math.ceil(fontSizePx * 0.1)) : 2;
       if (haloEl && accentEl) {
-        const d = buildRoundedRectPath(-padDragX, -padDragY, width + padDragX * 2, height + padDragY * 2, {
-          tl: radii.tl + (radii.tl > 0 ? 2 : 0),
-          tr: radii.tr + (radii.tr > 0 ? 2 : 0),
-          br: radii.br + (radii.br > 0 ? 2 : 0),
-          bl: radii.bl + (radii.bl > 0 ? 2 : 0),
-        });
-        haloEl.setAttribute('d', d);
-        accentEl.setAttribute('d', d);
+        const outline = roundedSelectionOutline(width, height, radii, padDragX, padDragY);
+        haloEl.setAttribute('d', outline.path);
+        accentEl.setAttribute('d', outline.path);
+        if (overlayNode) positionResizeHandles(overlayNode, outline);
       }
       const arcMap = cornerArcRefs.current[gesture.key];
       if (arcMap) {
@@ -2494,6 +3757,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         };
       }
     };
+    const sendMeasuredGesture = (key: string, styles: Record<string, number | boolean>, selection = sourceSelections.current[key]) => {
+      if (!selection) return;
+      sourceCanvas.current?.sendGesture?.(selection, { ...styles, measureGeometry: true });
+    };
+    const cancelRemoteGesture = (key: string) => {
+      sourceCanvas.current?.cancelGesture(sourceSelections.current[key]);
+    };
 
     const onTick = () => {
       const gesture = directDragRef.current;
@@ -2501,98 +3771,38 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       gesture.rafPending = false;
 
       const p = gesture.latestPointer;
+      const tagTransform = gestureFeedbackTransform(p);
       const overlayNode = elementRefs.current[gesture.key];
 
       if (gesture.type === 'resize' && gesture.handle) {
-        const deltaScreen = { x: p.x - gesture.startX, y: p.y - gesture.startY };
-        if (Math.hypot(deltaScreen.x, deltaScreen.y) >= 3) {
-          gesture.moved = true;
-        }
-
-        let maxAvailableWidth = Infinity;
-        let minAvailableWidth = gesture.widthOnlyHeight ? Math.min(280, Math.max(40, gesture.startWidth)) : 40;
-        const parentEl = gesture.targetEl?.parentElement;
-        if (parentEl) {
-          const pStyle = parentEl.ownerDocument?.defaultView?.getComputedStyle(parentEl);
-          const pPadX = (parseFloat(pStyle?.paddingLeft || '0') || 0) + (parseFloat(pStyle?.paddingRight || '0') || 0);
-          const isFlex = pStyle?.display === 'flex' || pStyle?.display === 'inline-flex';
-          const isRow = isFlex && (pStyle?.flexDirection === 'row' || pStyle?.flexDirection === 'row-reverse');
-          const isWrap = isFlex && (pStyle?.flexWrap === 'wrap' || pStyle?.flexWrap === 'wrap-reverse');
-
-          if (parentEl.clientWidth > 0) {
-            const innerParentWidth = Math.max(0, parentEl.clientWidth - pPadX);
-            if (isRow && !isWrap) {
-              // Flex row (horizontal auto-layout stack without wrap):
-              // Compute available width accounting for sibling items and gap
-              let siblingOccupiedWidth = 0;
-              const gap = parseFloat(pStyle?.gap || pStyle?.columnGap || '0') || 0;
-              let childCount = 0;
-              for (let i = 0; i < parentEl.children.length; i++) {
-                const child = parentEl.children[i] as HTMLElement;
-                if (child !== gesture.targetEl && child.nodeType === 1) {
-                  siblingOccupiedWidth += child.offsetWidth || 0;
-                  childCount++;
-                }
-              }
-              const totalGaps = childCount * gap;
-              maxAvailableWidth = Math.max(minAvailableWidth, innerParentWidth - siblingOccupiedWidth - totalGaps);
-            } else if (gesture.widthOnlyHeight) {
-              // For text elements: allow expanding cleanly up to the container's inner bounds
-              const artboardWidth = parentEl.ownerDocument?.defaultView?.innerWidth || 1440;
-              maxAvailableWidth = Math.max(minAvailableWidth, Math.min(innerParentWidth || 1280, artboardWidth));
-            } else {
-              maxAvailableWidth = Math.max(minAvailableWidth, innerParentWidth);
-            }
-          }
-        }
-
-        const effectiveShift = gesture.lockedAspect ? !p.shiftKey : p.shiftKey;
-        const session = gesture.snapSession ?? createDirectSnapSession(gesture.siblings);
-        gesture.snapSession = session;
-        const fromCenter = p.altKey || Boolean(gesture.isCentered && (gesture.handle ? ['e', 'w', 'ne', 'se', 'nw', 'sw'].includes(gesture.handle) : false));
-
-        const solved = snapResizeInSession(
-          session,
-          {
-            left: gesture.startLeft,
-            top: gesture.startTop,
-            width: gesture.startWidth,
-            height: gesture.startHeight,
-          },
-          gesture.handle,
-          deltaScreen,
-          gesture.elementToScreen,
-          {
-            thresholdScreenPx: 4,
-            zoom: gesture.zoom,
-            disabled: p.ctrlKey || Boolean(gesture.isNonTrivialTransform),
-            fromCenter,
-            aspectRatio: gesture.widthOnlyHeight ? false : effectiveShift,
-            minWidth: minAvailableWidth,
-            maxWidth: maxAvailableWidth,
-            minHeight: 1,
-          }
-        );
-
-        let res = solved.resize.rect;
-        const preserveAutoHeight = Boolean(gesture.widthOnlyHeight && !effectiveShift);
-        gesture.nextWidth = Math.min(maxAvailableWidth, Math.max(minAvailableWidth, res.width));
-        gesture.nextHeight = preserveAutoHeight ? gesture.startHeight : Math.max(1, res.height);
+        const widthStyleProp = gesture.resizeWidthProperty;
+        const heightStyleProp = gesture.resizeHeightProperty;
+        const session = gesture.snapSession ?? (gesture.snapSession = createDirectSnapSession(gesture.siblings));
+        const solved = solveCanvasResize(gesture, p, gesture.handle, session, sourceSelections.current[gesture.key]?.className);
+        if (!solved) return;
+        const { preserveAutoHeight, alignStart, centerHorizontally, cssWidth, cssHeight } = solved;
+        let res = solved.rect;
+        gesture.moved = true;
+        gesture.nextWidth = solved.width;
+        gesture.nextHeight = solved.height;
+        gesture.resizeLimited = solved.limited;
         gesture.nextLeft = res.left;
         gesture.nextTop = preserveAutoHeight ? gesture.startTop : res.top;
+        gesture.nextCssWidth = widthStyleProp ? cssWidth : undefined;
+        gesture.nextCssHeight = heightStyleProp ? cssHeight : undefined;
 
         // Apply continuous dimensions to target element immediately so layout/text reflows smoothly in the iframe at 60fps
-        if (gesture.targetEl && !gesture.outlineOnly) {
-          const widthStyleProp = gesture.resizeWidthProperty === 'width' ? 'width' : 'maxWidth';
-          const heightStyleProp = gesture.resizeHeightProperty || 'minHeight';
-          const applyBoth = !gesture.widthOnlyHeight && (effectiveShift || !['e', 'w', 'n', 's'].includes(gesture.handle));
-          if (applyBoth) {
-            gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
-            gesture.targetEl.style[heightStyleProp] = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
-          } else if (gesture.widthOnlyHeight || gesture.handle === 'e' || gesture.handle === 'w') {
-            gesture.targetEl.style[widthStyleProp] = `${roundValue(gesture.nextWidth, 'nearest', 1)}px`;
-          } else {
-            gesture.targetEl.style[heightStyleProp] = `${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
+        if (gesture.targetEl && !gesture.outlineOnly && !bridgeSyncLockRef.current) {
+          const fitted = gesture.previewResize?.({
+            width: widthStyleProp && { property: widthStyleProp, value: cssWidth },
+            height: heightStyleProp && { property: heightStyleProp, value: cssHeight },
+            alignStart,
+            centerHorizontally,
+          });
+          if (fitted) {
+            gesture.nextCssWidth = fitted.cssWidth;
+            gesture.nextCssHeight = fitted.cssHeight;
+            gesture.resizeLimited ||= fitted.limited;
           }
           // Always measure actual rendered geometry so axis-aligned selection box never decouples from element!
           if (!gesture.isNonTrivialTransform) {
@@ -2630,23 +3840,23 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             }
           } else {
             const liveW = gesture.targetEl.offsetWidth || gesture.nextWidth;
-            const liveH = gesture.widthOnlyHeight ? (gesture.targetEl.offsetHeight || gesture.nextHeight) : gesture.nextHeight;
+            const liveH = gesture.targetEl.offsetHeight || gesture.nextHeight;
             gesture.nextWidth = liveW;
             gesture.nextHeight = liveH;
             res = { ...res, width: liveW, height: liveH, right: res.left + liveW, bottom: res.top + liveH };
           }
-        } else if (sourceCanvas.current && gesture.moved && !gesture.outlineOnly) {
-          const selection = sourceSelections.current[gesture.key];
-          if (selection) {
-            const gPayload =
-              gesture.resizeWidthProperty === 'width'
-                ? { width: roundValue(gesture.nextWidth, 'nearest', 1) }
-                : { maxWidth: roundValue(gesture.nextWidth, 'nearest', 1) };
-            sourceCanvas.current.sendGesture?.(selection, gPayload) ??
-              void sourceCanvas.current.command('gesture', selection, gPayload);
+        } else if (!gesture.targetEl && sourceCanvas.current && !gesture.outlineOnly) {
+          if (gesture.moved) {
+            sendMeasuredGesture(gesture.key, {
+              ...(widthStyleProp ? { [widthStyleProp]: cssWidth } : {}),
+              ...(heightStyleProp ? { [heightStyleProp]: cssHeight } : {}),
+              ...(centerHorizontally ? { centerHorizontally: true } : {}),
+              ...(alignStart ? { alignStart: true } : {}),
+            }, gesture.remoteResizeSelection);
           }
+          // The preview measures the box after layout. Only that box is drawn.
+          return;
         }
-
         // 1. Direct overlay write (transform + width/height for axis-aligned; oriented Quad for rotated/flipped/skewed)
         const haloEl = outlineHaloRef.current[gesture.key];
         const accentEl = outlineAccentRef.current[gesture.key];
@@ -2657,25 +3867,21 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (gesture.isNonTrivialTransform && gesture.elementToArtboard) {
           const wrapperOffX = -(gesture.wrapperLeft ?? 0);
           const wrapperOffY = -(gesture.wrapperTop ?? 0);
+          const artboardQuad = transformRectToQuad(gesture.elementToArtboard, res);
+          const wrapperQuad = transformQuadByOffset(artboardQuad, wrapperOffX, wrapperOffY);
+          const outlineQuad = outsetQuad(wrapperQuad, haloEl && accentEl ? 2 : 0);
           if (haloEl && accentEl) {
-            const artboardQuad = transformRectToQuad(gesture.elementToArtboard, res);
-            const wrapperQuad = transformQuadByOffset(artboardQuad, wrapperOffX, wrapperOffY);
-            const d = buildQuadOutlinePath(wrapperQuad, 2);
+            const d = buildQuadOutlinePath(outlineQuad, 0);
             haloEl.setAttribute('d', d);
             accentEl.setAttribute('d', d);
           }
           const keyRefs = handleButtonRefs.current[gesture.key];
           if (keyRefs) {
-            const dirs: HandleDirection[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
-            for (const dir of dirs) {
-              const btn = keyRefs[dir];
+            for (const [dir, btn] of Object.entries(keyRefs)) {
               if (!btn) continue;
-              const ptArtboard = transformPoint(
-                gesture.elementToArtboard,
-                getHandleLocalPoint(res, dir)
-              );
-              btn.style.left = `${ptArtboard.x + wrapperOffX}px`;
-              btn.style.top = `${ptArtboard.y + wrapperOffY}px`;
+              const point = resizePointOnQuad(outlineQuad, dir as HandleDirection);
+              btn.style.left = `${point.x}px`;
+              btn.style.top = `${point.y}px`;
             }
           }
           const gripBtn = radiusGripRef.current[gesture.key];
@@ -2713,80 +3919,40 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
         // 3. Smart 1px guides transformed into <main> coordinate space (keep hidden for width-only CTA drags)
         applyGuidesToOverlay(
-          preserveAutoHeight ? [] : solved.guides,
+          preserveAutoHeight || gesture.resizeLimited ? [] : solved.guides,
           gesture.artboardToMain,
           gesture.moved
         );
 
         // 4. Live cursor W x H tag
-        if (cursorTagRef.current && gesture.moved) {
-          cursorTagRef.current.style.display = 'block';
-          cursorTagRef.current.textContent = `W: ${roundValue(gesture.nextWidth, 'nearest', 1)}px × H: ${roundValue(gesture.nextHeight, 'nearest', 1)}px`;
-          cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
-        }
+        paintResizeFeedback(cursorTagRef.current, gesture.nextWidth, gesture.nextHeight, Boolean(gesture.resizeLimited), tagTransform);
       } else if (gesture.type === 'move') {
-        const deltaScreen = { x: p.x - gesture.startX, y: p.y - gesture.startY };
-        if (Math.hypot(deltaScreen.x, deltaScreen.y) >= 3) {
-          gesture.moved = true;
-        }
-
-        const localDelta =
-          screenDeltaToElementLocalDelta(deltaScreen, gesture.elementToScreen) ?? {
-            x: deltaScreen.x / gesture.zoom,
-            y: deltaScreen.y / gesture.zoom,
-          };
-
-        let nextX = gesture.baseTranslation.x + localDelta.x;
-        let nextY = gesture.baseTranslation.y + localDelta.y;
-
-        const session = gesture.snapSession ?? createDirectSnapSession(gesture.siblings);
-        gesture.snapSession = session;
-
-        const snap = snapRectInSession(
-          session,
-          {
-            left: gesture.startLeft + nextX - gesture.baseTranslation.x,
-            top: gesture.startTop + nextY - gesture.baseTranslation.y,
-            width: gesture.startWidth,
-            height: gesture.startHeight,
-          },
-          {
-            thresholdScreenPx: 4,
-            zoom: gesture.zoom,
-            disabled: p.ctrlKey,
-          }
-        );
-
-        if (snap.snappedX) nextX += snap.dx;
-        if (snap.snappedY) nextY += snap.dy;
-
-        const roundedPos = roundMoveTranslation(nextX, nextY, snap.snappedX && !p.ctrlKey, snap.snappedY && !p.ctrlKey);
-        const snappedX = Math.max(-2048, Math.min(2048, roundedPos.x));
-        const snappedY = Math.max(-2048, Math.min(2048, roundedPos.y));
+        const session = gesture.snapSession ?? (gesture.snapSession = createDirectSnapSession(gesture.siblings));
+        const { moved, x: snappedX, y: snappedY } = solveCanvasMove(gesture, p, session, gesture.moveMode === 'translate');
+        gesture.moved = moved;
         gesture.nextTranslation = { x: snappedX, y: snappedY };
 
-        const dx = snappedX - gesture.baseTranslation.x;
-        const dy = snappedY - gesture.baseTranslation.y;
-
-        if (gesture.targetEl && !gesture.outlineOnly) {
-          gesture.targetEl.style.translate = `${snappedX}px ${snappedY}px`;
-        }
-        const artboardDelta = (() => {
-          if (!gesture.isNonTrivialTransform || !gesture.elementToArtboard) return { x: dx, y: dy };
-          const originPt = transformPoint(gesture.elementToArtboard, { x: 0, y: 0 });
-          const movedPt = transformPoint(gesture.elementToArtboard, { x: dx, y: dy });
-          return { x: movedPt.x - originPt.x, y: movedPt.y - originPt.y };
-        })();
-        if (sourceCanvas.current?.updateSelectionTransform) {
-          sourceCanvas.current.updateSelectionTransform(artboardDelta.x, artboardDelta.y);
-        } else if (overlayNode) {
-          overlayNode.style.transform = `translate3d(${artboardDelta.x}px, ${artboardDelta.y}px, 0)`;
-        }
-        if (!gesture.targetEl && sourceCanvas.current && gesture.moved && !gesture.outlineOnly) {
-          const selection = sourceSelections.current[gesture.key];
-          if (selection) {
-            sourceCanvas.current.sendGesture?.(selection, { x: snappedX, y: snappedY }) ??
-              void sourceCanvas.current.command('gesture', selection, { x: snappedX, y: snappedY });
+        if (gesture.moveMode === 'translate') {
+          const dx = snappedX - gesture.baseTranslation.x;
+          const dy = snappedY - gesture.baseTranslation.y;
+          const visualBase = gesture.visualBaseTranslation ?? gesture.baseTranslation;
+          if (gesture.targetEl && !gesture.outlineOnly && !bridgeSyncLockRef.current) {
+            gesture.targetEl.style.translate = `${visualBase.x + dx}px ${visualBase.y + dy}px`;
+          }
+          if (!gesture.targetEl && sourceCanvas.current && !gesture.outlineOnly) {
+            if (gesture.moved) sendMeasuredGesture(gesture.key, { x: snappedX, y: snappedY });
+          } else {
+            const artboardDelta = (() => {
+              if (!gesture.isNonTrivialTransform || !gesture.elementToArtboard) return { x: dx, y: dy };
+              const originPt = transformPoint(gesture.elementToArtboard, { x: 0, y: 0 });
+              const movedPt = transformPoint(gesture.elementToArtboard, { x: dx, y: dy });
+              return { x: movedPt.x - originPt.x, y: movedPt.y - originPt.y };
+            })();
+            if (sourceCanvas.current?.updateSelectionTransform) {
+              sourceCanvas.current.updateSelectionTransform(artboardDelta.x, artboardDelta.y);
+            } else if (overlayNode) {
+              overlayNode.style.transform = `translate3d(${artboardDelta.x}px, ${artboardDelta.y}px, 0)`;
+            }
           }
         }
 
@@ -2797,58 +3963,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (gesture.reorderContext && gesture.moved) {
           const ctx = gesture.reorderContext;
           const { siblingsInOrder, selfIndex, isFlexRow, isGrid } = ctx;
-          const deltaX = snappedX - gesture.baseTranslation.x;
-          const deltaY = snappedY - gesture.baseTranslation.y;
-          const totalDistance = Math.hypot(deltaX, deltaY);
-
-          if (totalDistance >= 12) {
-            const dragCenterX = gesture.startLeft + deltaX + gesture.startWidth / 2;
-            const dragCenterY = gesture.startTop + deltaY + gesture.startHeight / 2;
-
-            let prospectiveIndex = selfIndex;
-            if (isGrid) {
-              let minDistance = Infinity;
-              let bestIndex = selfIndex;
-              for (let i = 0; i < siblingsInOrder.length; i++) {
-                const sib = siblingsInOrder[i];
-                if (!sib.rect) continue;
-                const sibMidX = sib.rect.left + sib.rect.width / 2;
-                const sibMidY = sib.rect.top + sib.rect.height / 2;
-                const dist = Math.hypot(dragCenterX - sibMidX, dragCenterY - sibMidY);
-                if (dist < minDistance) {
-                  minDistance = dist;
-                  bestIndex = i;
-                }
-              }
-              prospectiveIndex = bestIndex;
-            } else if (isFlexRow) {
-              for (let i = 0; i < siblingsInOrder.length; i++) {
-                if (i === selfIndex) continue;
-                const sib = siblingsInOrder[i];
-                if (!sib.rect) continue;
-                const sibMid = sib.rect.left + sib.rect.width / 2;
-                if (i < selfIndex && dragCenterX < sibMid) {
-                  prospectiveIndex = Math.min(prospectiveIndex, i);
-                } else if (i > selfIndex && dragCenterX > sibMid) {
-                  prospectiveIndex = Math.max(prospectiveIndex, i);
-                }
-              }
-            } else {
-              for (let i = 0; i < siblingsInOrder.length; i++) {
-                if (i === selfIndex) continue;
-                const sib = siblingsInOrder[i];
-                if (!sib.rect) continue;
-                const sibMid = sib.rect.top + sib.rect.height / 2;
-                if (i < selfIndex && dragCenterY < sibMid) {
-                  prospectiveIndex = Math.min(prospectiveIndex, i);
-                } else if (i > selfIndex && dragCenterY > sibMid) {
-                  prospectiveIndex = Math.max(prospectiveIndex, i);
-                }
-              }
-            }
-
-            ctx.prospectiveDropIndex = prospectiveIndex !== selfIndex ? prospectiveIndex : null;
-
+          ctx.prospectiveDropIndex = canvasDropIndex(gesture, snappedX - gesture.baseTranslation.x, snappedY - gesture.baseTranslation.y, ctx);
+          if (ctx.prospectiveDropIndex !== null) {
             if (dropIndicatorRef.current) {
               if (ctx.prospectiveDropIndex !== null) {
                 const targetSib = siblingsInOrder[ctx.prospectiveDropIndex];
@@ -2908,66 +4024,50 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     const sibName = targetSib.name || targetSib.tagName;
                     cursorTagRef.current.style.display = 'block';
                     cursorTagRef.current.textContent = isInsertingBefore ? `Insert before "${sibName}"` : `Insert after "${sibName}"`;
-                    cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
+                    cursorTagRef.current.style.transform = tagTransform;
                   }
                 }
               } else {
                 dropIndicatorRef.current.style.display = 'none';
               }
             }
-          } else {
-            ctx.prospectiveDropIndex = null;
-            if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
-          }
+          } else if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
         }
 
         if (cursorTagRef.current && gesture.moved && (!gesture.reorderContext || gesture.reorderContext.prospectiveDropIndex === null)) {
           cursorTagRef.current.style.display = 'block';
-          cursorTagRef.current.textContent = `X: ${snappedX}px  Y: ${snappedY}px Snapped`;
-          cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
+          cursorTagRef.current.textContent = gesture.moveMode === 'translate'
+            ? `Free Move · X ${snappedX}px · Y ${snappedY}px`
+            : gesture.reorderContext ? reorderDragInstruction(gesture.reorderContext) : 'Hold Alt or Option before dragging to move freely.';
+          cursorTagRef.current.style.transform = tagTransform;
         }
       } else if (gesture.type === 'radius') {
-        const deltaScreenX = p.x - gesture.startX;
-        const deltaScreenY = p.y - gesture.startY;
-        if (Math.hypot(deltaScreenX, deltaScreenY) >= 2) {
-          gesture.moved = true;
-        }
-
-        const localDelta =
-          screenDeltaToElementLocalDelta({ x: deltaScreenX, y: deltaScreenY }, gesture.elementToScreen) ?? {
-            x: deltaScreenX / gesture.zoom,
-            y: deltaScreenY / gesture.zoom,
-          };
-        const deltaR = (localDelta.x + localDelta.y) / 2;
-        const rawRadius = Math.max(0, Math.min(gesture.maxRadius || 50, (gesture.initialRadius || 0) + deltaR));
-        const snapped = exactRadiusStep(rawRadius, gesture.maxRadius || 50);
+        const { moved, step: snapped, px: targetRadiusPx } = solveCanvasRadius(gesture, p,
+          gesture.initialRadius ?? 0, gesture.maxRadius ?? 50, Boolean(gesture.horizontalRadiusScrub));
+        gesture.moved = moved;
         gesture.nextRadiusStep = snapped;
 
-        const targetRadiusPx = snapped.token === 'rounded-full' ? (gesture.maxRadius || 50) : snapped.px;
-
-        if (gesture.targetEl && !gesture.outlineOnly) {
+        if (gesture.targetEl && !gesture.outlineOnly && !bridgeSyncLockRef.current) {
           gesture.targetEl.style.borderRadius = `${targetRadiusPx}px`;
+        } else if (!gesture.targetEl && gesture.moved && !gesture.outlineOnly) {
+          sendMeasuredGesture(gesture.key, { borderRadius: targetRadiusPx });
         }
 
         const haloEl = outlineHaloRef.current[gesture.key];
         const accentEl = outlineAccentRef.current[gesture.key];
-        if (haloEl && accentEl && !gesture.isNonTrivialTransform) {
+        if (haloEl && accentEl && !gesture.isNonTrivialTransform && (gesture.targetEl || gesture.outlineOnly)) {
           const padX = Number(overlayNode?.getAttribute('data-base-pad-x') || 0);
           const padY = Number(overlayNode?.getAttribute('data-base-pad-y') || 0);
           const r = targetRadiusPx;
-          const d = buildRoundedRectPath(-2 - padX, -2 - padY, gesture.startWidth + padX * 2 + 4, gesture.startHeight + padY * 2 + 4, {
-            tl: r + (r > 0 ? 2 : 0),
-            tr: r + (r > 0 ? 2 : 0),
-            br: r + (r > 0 ? 2 : 0),
-            bl: r + (r > 0 ? 2 : 0),
-          });
-          haloEl.setAttribute('d', d);
-          accentEl.setAttribute('d', d);
+          const outline = roundedSelectionOutline(gesture.startWidth, gesture.startHeight, { tl: r, tr: r, br: r, bl: r }, padX, padY);
+          haloEl.setAttribute('d', outline.path);
+          accentEl.setAttribute('d', outline.path);
+          if (overlayNode) positionResizeHandles(overlayNode, outline);
         }
 
         const gripBtn = radiusGripRef.current[gesture.key];
         if (gripBtn) {
-          const gripInset = Math.max(10, Math.min(24 / Math.max(0.25, gesture.zoom), gesture.maxRadius || 50, targetRadiusPx + 6));
+          const gripInset = defaultRadiusGripInset(targetRadiusPx, Math.min(gesture.startWidth, gesture.startHeight), gesture.zoom);
           if (gesture.isNonTrivialTransform && gesture.elementToArtboard) {
             const gripPt = transformPoint(gesture.elementToArtboard, {
               x: gripInset,
@@ -2993,19 +4093,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             ? `Radius: ${snapped.name} (${targetRadiusPx}px) [Alt per-corner not supported]`
             : `Radius: ${snapped.name} (${targetRadiusPx}px)`;
           cursorTagRef.current.textContent = tagText;
-          cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
+          cursorTagRef.current.style.transform = tagTransform;
         }
       } else if (gesture.type === 'fontSize' && gesture.initialFontSizeStep) {
-        const deltaY = (p.y - gesture.startY) / Math.max(0.25, gesture.zoom);
-        if (Math.abs(p.y - gesture.startY) >= 4) {
+        const { moved, step: exactStep } = solveCanvasFontSize(gesture, p, gesture.initialFontSizeStep);
+        if (moved) {
           gesture.moved = true;
           setIsResizing(true);
         }
-        const scrubbed = calculateScrubbedFontSize(gesture.initialFontSizeStep, deltaY, 14);
-        const exactStep = exactFontSizeStep(scrubbed.rawPx);
         gesture.nextFontSizeStep = exactStep;
 
-        if (gesture.moved && gesture.targetEl && !gesture.outlineOnly) {
+        if (gesture.moved && gesture.targetEl && !gesture.outlineOnly && !bridgeSyncLockRef.current) {
           gesture.targetEl.style.fontSize = `${exactStep.px}px`;
           const elBox = gesture.targetEl.getBoundingClientRect();
           if (elBox && elBox.width > 0 && elBox.height > 0) {
@@ -3030,17 +4128,22 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             }
             syncAxisAlignedOutline(gesture, elBox.width, elBox.height, exactStep.px);
           }
+        } else if (!gesture.targetEl && gesture.moved && !gesture.outlineOnly) {
+          sendMeasuredGesture(gesture.key, { fontSize: exactStep.px });
         }
         if (cursorTagRef.current && gesture.moved) {
           cursorTagRef.current.style.display = 'block';
           cursorTagRef.current.textContent = `Size: ${exactStep.label}`;
-          cursorTagRef.current.style.transform = `translate3d(${p.x + 14}px, ${p.y + 14}px, 0)`;
+          cursorTagRef.current.style.transform = tagTransform;
         }
       }
     };
 
     const cleanupVisuals = (activeGesture?: typeof directDragRef.current) => {
+      for (const control of previewDragLockedControls.current.splice(0)) control.inert = false;
+      window.removeEventListener('pointerrawupdate', onRawPointerUpdate);
       cancelAnimationFrame(animationId);
+      animationId = 0;
       const gesture = activeGesture ?? directDragRef.current;
       if (gesture) {
         const overlayNode = elementRefs.current[gesture.key];
@@ -3056,6 +4159,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         sourceCanvas.current?.updateSelectionTransform?.(0, 0);
       }
       if (typeof window !== 'undefined') (window as any).__slightnudge_gesture_active = false;
+      notifyDragIdle();
       sourceCanvas.current?.syncSelection?.();
       sourceCanvas.current?.measureNow?.();
       if (eventShieldRef.current) eventShieldRef.current.style.display = 'none';
@@ -3079,40 +4183,116 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
     const onPointerMove = (e: PointerEvent) => {
       const gesture = directDragRef.current;
-      if (!gesture || e.pointerId !== gesture.pointerId) return;
+      if (!gesture || gesture.desktop || gesture.resizeFinishing || e.pointerId !== gesture.pointerId) return;
 
-      const events = (e as any).getCoalescedEvents ? (e as any).getCoalescedEvents() : [e];
-      const last = events[events.length - 1];
-      gesture.latestPointer = {
+      const remoteLayout = !gesture.targetEl && !gesture.outlineOnly &&
+        (gesture.type === 'resize' || gesture.type === 'move' && gesture.moveMode === 'translate');
+      const last = e.getCoalescedEvents?.().at(-1) ?? e;
+      const next = {
         x: last.clientX,
         y: last.clientY,
         shiftKey: last.shiftKey,
         altKey: last.altKey,
         ctrlKey: last.ctrlKey || last.metaKey,
       };
+      if (gesture.latestPointerTime !== undefined) {
+        // The regular event can repeat the same sample after the raw event.
+        if (last.timeStamp < gesture.latestPointerTime) return;
+        gesture.latestPointerTime = last.timeStamp;
+        const previous = gesture.latestPointer;
+        if (next.x === previous.x && next.y === previous.y && next.shiftKey === previous.shiftKey &&
+          next.altKey === previous.altKey && next.ctrlKey === previous.ctrlKey) return;
+      }
+      gesture.latestPointer = next;
 
-      if (!gesture.rafPending) {
-        gesture.rafPending = true;
-        animationId = requestAnimationFrame(onTick);
+      // Give the preview the first sample immediately and coalesce the rest.
+      if (remoteLayout && !animationId) onTick();
+      else gesture.rafPending = true;
+      if (!animationId) {
+        animationId = requestAnimationFrame(() => {
+          animationId = 0;
+          if (directDragRef.current?.rafPending) onTick();
+        });
       }
     };
+    const onRawPointerUpdate = (event: Event) => onPointerMove(event as PointerEvent);
 
-    const onPointerUp = (e: PointerEvent) => {
+    const finishGesture = async (event: PointerEvent | DesktopGestureFinish) => {
       const gesture = directDragRef.current;
-      if (!gesture || e.pointerId !== gesture.pointerId) return;
-      gesture.latestPointer = {
-        x: e.clientX,
-        y: e.clientY,
-        shiftKey: e.shiftKey,
-        altKey: e.altKey,
-        ctrlKey: e.ctrlKey || e.metaKey,
-      };
-      if (gesture.rafPending) {
-        if (animationId) {
-          cancelAnimationFrame(animationId);
-          animationId = 0;
+      if (!gesture || gesture.resizeFinishing || event.pointerId !== gesture.pointerId) return;
+      const remoteResize = gesture.remoteResizeSelection;
+      if ('modelId' in event) {
+        if (gesture.desktop?.modelId !== event.modelId || gesture.key !== event.key) return;
+        const result = event.result;
+        gesture.moved = event.moved;
+        if (result?.kind === 'move' && gesture.type === 'move') {
+          gesture.nextTranslation = { x: result.x, y: result.y };
+          if (gesture.reorderContext) {
+            const target = result.dropIndex;
+            gesture.reorderContext.prospectiveDropIndex = typeof target === 'number' &&
+              target < gesture.reorderContext.siblingsInOrder.length && target !== gesture.reorderContext.selfIndex ? target : null;
+          }
+        } else if (result?.kind === 'resize' && gesture.type === 'resize') {
+          gesture.nextCssWidth = result.cssWidth;
+          gesture.nextCssHeight = result.cssHeight;
+          gesture.resizeLimited = result.limited;
+        } else if (result?.kind === 'radius' && gesture.type === 'radius') {
+          gesture.nextRadiusStep = exactRadiusStep(result.px, gesture.maxRadius ?? 50, Boolean(gesture.horizontalRadiusScrub));
+        } else if (result?.kind === 'fontSize' && gesture.type === 'fontSize') {
+          gesture.nextFontSizeStep = exactFontSizeStep(result.px);
+        } else if (event.moved) {
+          cancelDrag();
+          return;
         }
-        onTick();
+      } else {
+        if (gesture.desktop) return;
+        window.removeEventListener('pointerrawupdate', onRawPointerUpdate);
+        const releaseMoved = event.clientX !== gesture.latestPointer.x || event.clientY !== gesture.latestPointer.y;
+        gesture.latestPointer = {
+          x: event.clientX,
+          y: event.clientY,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey || event.metaKey,
+        };
+        if (gesture.rafPending || gesture.type === 'move' && releaseMoved || gesture.type === 'resize' &&
+          (gesture.moved || Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) >= 3)) {
+          if (animationId) {
+            cancelAnimationFrame(animationId);
+            animationId = 0;
+          }
+          onTick();
+        }
+      }
+      if (eventShieldRef.current) eventShieldRef.current.style.display = 'none';
+      if (remoteResize && gesture.moved && !gesture.outlineOnly) {
+        gesture.resizeFinishing = true;
+        gesture.resizeIntentId = ++styleIntentIdRef.current;
+        try {
+          // The iframe processes its final style update before taking this measurement.
+          const measured = await sourceCanvas.current?.command('measure-resize', remoteResize, {
+            current: true, localBox: gesture.isNonTrivialTransform, holdResizeId: gesture.resizeIntentId,
+          });
+          if (directDragRef.current !== gesture) return;
+          const width = measured?.resizedWidth, height = measured?.resizedHeight;
+          if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Could not confirm the resized element. Select it again and retry.');
+          if (!gesture.isNonTrivialTransform || typeof measured.resizeLimited === 'boolean') {
+            gesture.nextWidth = width;
+            gesture.nextHeight = height;
+          }
+          if (measured.resizeLimited) {
+            gesture.resizeLimited = true;
+            gesture.nextCssWidth = measured.resizeCssWidth;
+            gesture.nextCssHeight = measured.resizeCssHeight;
+          } else if (typeof measured.resizeCssHeight === 'number') {
+            gesture.nextCssHeight = measured.resizeCssHeight;
+          }
+        } catch (error) {
+          if (directDragRef.current !== gesture) return;
+          cancelDrag();
+          showToast(error instanceof Error ? error.message : 'Could not confirm the resized element.');
+          return;
+        }
       }
       directDragRef.current = null;
 
@@ -3132,71 +4312,24 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
           const prevEl = latestElementsRef.current[gesture.key];
           const prevElSnapshot = prevEl ? { ...prevEl } : null;
-          const rem = parseFloat(getComputedStyle(gesture.targetEl?.ownerDocument?.documentElement || document.documentElement).fontSize) || 16;
-          const prevMaxWidth = prevEl?.maxWidth;
           const prevClasses = prevEl?.classes || '';
-          const handleDir = gesture.handle || '';
-          const effectiveShift = gesture.lockedAspect ? !gesture.latestPointer.shiftKey : gesture.latestPointer.shiftKey;
-          const hasHorizontalAxis = ['e', 'w', 'nw', 'ne', 'se', 'sw'].includes(handleDir);
-          const hasVerticalAxis = !gesture.widthOnlyHeight && (effectiveShift || ['n', 's', 'nw', 'ne', 'se', 'sw'].includes(handleDir));
-          const widthChanged = gesture.moved && hasHorizontalAxis && Math.abs(gesture.nextWidth - gesture.startWidth) > 0.5;
-          const heightProp = gesture.resizeHeightProperty || 'minHeight';
-          const resizeMutation = resolveHorizontalResizeMutation(prevClasses, gesture.nextWidth, rem, prevMaxWidth);
-          const token = resizeMutation.value;
-          const isWidthProp = resizeMutation.property === 'width';
-
-          // Measure whether vertical drag represents a real height change rather than auto-height content clamping.
-          let heightToken: string | null = null;
-          if (gesture.moved && hasVerticalAxis && Math.abs(gesture.nextHeight - gesture.startHeight) > 0.5) {
-            const requestedH = Math.max(1, Math.round(gesture.nextHeight));
-            if (heightProp === 'height') {
-              heightToken = `h-[${requestedH}px]`;
-            } else if (gesture.targetEl && !gesture.outlineOnly) {
-              if (widthChanged) {
-                gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
-              }
-              gesture.targetEl.style.height = 'auto';
-              gesture.targetEl.style.minHeight = '0px';
-              const naturalH = gesture.targetEl.getBoundingClientRect().height;
-              const hasMinHClass = /(?:^|\s)(?:[^\s:]+:)*min-h-/.test(prevClasses);
-              if (requestedH > naturalH + 1) {
-                heightToken = `min-h-[${requestedH}px]`;
-              } else if (hasMinHClass) {
-                heightToken = 'min-h-0';
-              }
-            } else {
-              heightToken = `min-h-[${requestedH}px]`;
-            }
-          }
-
-          if (widthChanged || heightToken) {
-            if (gesture.outlineOnly) {
-              if (gesture.targetEl) {
-                if (widthChanged) gesture.targetEl.style[resizeMutation.property] = `${Math.round(gesture.nextWidth)}px`;
-                if (heightToken) gesture.targetEl.style[heightProp] = heightToken === 'min-h-0' ? '0px' : `${Math.round(gesture.nextHeight)}px`;
-              } else if (sourceCanvas.current) {
-                const selection = sourceSelections.current[gesture.key];
-                if (selection && widthChanged) {
-                  const gPayload = isWidthProp
-                    ? { width: Math.round(gesture.nextWidth) }
-                    : { maxWidth: Math.round(gesture.nextWidth) };
-                  void sourceCanvas.current.command('gesture', selection, gPayload);
-                }
-              }
-            }
-
-            if (!gesture.outlineOnly && gesture.targetEl) {
-              if (widthChanged) {
-                gesture.targetEl.style[resizeMutation.property] = `${resizeMutation.cssPx}px`;
-              }
-              if (heightToken) {
-                gesture.targetEl.style[heightProp] = heightToken === 'min-h-0' ? '0px' : `${Math.round(gesture.nextHeight)}px`;
-              } else if (heightProp === 'minHeight') {
-                gesture.targetEl.style.height = '';
-                gesture.targetEl.style.minHeight = '';
-              }
-              commitMeasuredSelectionRect(gesture);
-            }
+          const widthProp = gesture.resizeWidthProperty, heightProp = gesture.resizeHeightProperty;
+          const widthEdit = gesture.moved && widthProp && gesture.nextCssWidth !== undefined &&
+            Math.abs(gesture.nextWidth - gesture.startWidth) > 0.5
+            ? { property: widthProp, value: `${sizePrefixes[widthProp]}-[${gesture.nextCssWidth}px]` } : undefined;
+          const heightEdit = gesture.moved && heightProp && gesture.nextCssHeight !== undefined &&
+            Math.abs(gesture.nextHeight - gesture.startHeight) > 0.5
+            ? { property: heightProp, value: `${sizePrefixes[heightProp]}-[${gesture.nextCssHeight}px]` } : undefined;
+          const primary = widthEdit || heightEdit;
+          if (!primary && gesture.resizeLimited) showToast(sharedResizeNotice);
+          if (primary) {
+            const centered = widthEdit && gesture.resizeLayout?.needsAutoMargins && !/\b(mx-auto|m-auto)\b/.test(prevClasses);
+            const changes: Array<{ property: string; value: string }> = [primary];
+            if (centered) changes.push({ property: 'marginInline', value: 'mx-auto' });
+            if (heightEdit && gesture.resizeLayout?.needsStartAlignment) changes.push({ property: 'alignSelf', value: 'self-start' });
+            const resizeScope = resolveEffectiveStyleScopeRef.current(prevClasses, primary.property, activeScope);
+            if (gesture.targetEl && !gesture.outlineOnly) commitMeasuredSelectionRect(gesture);
+            markStyleSettlementPending(gesture.key, 1);
             const pendingStyleId = ++pendingDirectStyleIdRef.current;
             pendingDirectStyleRef.current[gesture.key] = {
               id: pendingStyleId,
@@ -3204,54 +4337,31 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               initialStyle: gesture.initialTargetStyle,
             };
             pendingOverlayResetKeyRef.current = gesture.key;
-            resetOverlayNode(gesture.key);
+            if (gesture.targetEl && !gesture.outlineOnly) resetOverlayNode(gesture.key);
 
-            const primaryProp = widthChanged ? resizeMutation.property : heightProp;
-            const primaryValue = widthChanged ? token : heightToken!;
-            const resizeScope = resolveEffectiveStyleScopeRef.current(prevClasses, primaryProp, activeScope);
-
-            // Optimistic update immediately
             setElements(prev => {
               const currentEl = prev[gesture.key];
               if (!currentEl) return prev;
-              let updatedClasses = currentEl.classes || '';
-              if (widthChanged) {
-                updatedClasses = replaceScopedUtilityToken(
-                  updatedClasses,
-                  resizeScope,
-                  tok =>
-                    isWidthProp
-                      ? /^w-(?:\d+(?:\.\d+)?|px|full|screen|svw|dvw|lvw|min|max|fit|auto|1\/2|1\/3|2\/3|1\/4|3\/4|\[[^\]]+\])$/.test(tok)
-                      : /^max-w-(?:none|xs|sm|md|lg|xl|[2-7]xl|full|min|max|fit|prose|screen-(?:sm|md|lg|xl|2xl)|\[[^\]]+\])$/.test(tok),
-                  token
-                );
-              }
-              if (heightToken) {
-                updatedClasses = replaceScopedUtilityToken(
-                  updatedClasses,
-                  resizeScope,
-                  tok =>
-                    heightProp === 'height'
-                      ? /^h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/.test(tok)
-                      : /^min-h-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])$/.test(tok),
-                  heightToken
-                );
-              }
+              const edits = widthEdit && heightEdit ? [...changes, heightEdit] : changes;
+              const updatedClasses = edits.reduce((classes, edit) => replaceScopedUtilityToken(classes,
+                resizeScope, token => matchPropertyToken(edit.property, token), edit.value), currentEl.classes || '');
               return {
                 ...prev,
                 [gesture.key]: {
                   ...currentEl,
-                  ...(widthChanged ? (isWidthProp ? { width: token } : { maxWidth: token }) : {}),
+                  ...(widthEdit?.property === 'width' ? { width: widthEdit.value } : {}),
+                  ...(widthEdit?.property === 'maxWidth' ? { maxWidth: widthEdit.value } : {}),
                   classes: updatedClasses,
                 },
               };
             });
 
             const previewPayload: Record<string, unknown> = {
-              property: primaryProp,
-              value: primaryValue,
+              ...primary,
               breakpoint: resizeScope,
-              ...(widthChanged && heightToken ? { resizePair: { property: heightProp, value: heightToken } } : {}),
+              resizeAxis: widthEdit ? 'width' : 'height',
+              ...(changes.length > 1 ? { changes } : {}),
+              ...(widthEdit && heightEdit ? { resizePair: heightEdit } : {}),
             };
 
             // Background save via client-side queue (never blocking input)
@@ -3264,7 +4374,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   gesture.key,
                   undefined,
                   true,
-                  () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                  () => restorePendingDirectStyle(gesture.key),
+                  undefined,
+                  gesture.resizeIntentId,
                 );
                 if (!ok) {
                   throw new Error('PREVIEW_REJECTED');
@@ -3274,33 +4386,41 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               {
                 onRollback: () => {
                   restorePendingDirectStyle(gesture.key, pendingStyleId);
-                  if (!gesture.targetEl && sourceCanvas.current) {
-                    const selection = sourceSelections.current[gesture.key];
-                    if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-                  }
+                  if (!gesture.targetEl) cancelRemoteGesture(gesture.key);
                   if (pendingOverlayResetKeyRef.current === gesture.key) {
                     pendingOverlayResetKeyRef.current = null;
                   }
                   resetOverlayNode(gesture.key);
+                  sourceCanvas.current?.syncSelection?.();
                   if (prevElSnapshot) {
-                    setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
+                    setElements(prev => {
+                      const current = prev[gesture.key];
+                      if (!current) return prev;
+                      const text = gesture.inlineTextPending ? current.text : prevElSnapshot.text;
+                      return { ...prev, [gesture.key]: { ...prevElSnapshot, text } };
+                    });
                   }
                 },
               }
-            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Resize Rollback]:', err); });
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Resize Rollback]:', err); })
+             .finally(() => {
+               if (gesture.resizeIntentId) sourceCanvas.current?.sendStyleIntent(gesture.resizeIntentId);
+               markStyleSettlementPending(gesture.key, -1);
+             });
           } else {
+            if (gesture.resizeIntentId) sourceCanvas.current?.sendStyleIntent(gesture.resizeIntentId);
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
               if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
               else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-            } else if (gesture.moved && sourceCanvas.current) {
-              const selection = sourceSelections.current[gesture.key];
-              if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-            }
+            } else if (gesture.moved) cancelRemoteGesture(gesture.key);
             if (pendingOverlayResetKeyRef.current === gesture.key) {
               pendingOverlayResetKeyRef.current = null;
             }
             resetOverlayNode(gesture.key);
+            if (!gesture.moved && gesture.selectThroughPoint) {
+              sourceCanvas.current?.selectAtPoint?.(gesture.selectThroughPoint.x, gesture.selectThroughPoint.y);
+            }
           }
         } else if (gesture.type === 'move') {
           setIsDraggingMove(false);
@@ -3321,8 +4441,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             if (targetIndex !== -1) {
               if (gesture.targetEl) {
                 gesture.targetEl.style.willChange = '';
-                gesture.targetEl.style.removeProperty('translate');
-                gesture.targetEl.style.removeProperty('transition');
+                if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
+                else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
               }
               if (overlayNode) {
                 overlayNode.style.width = '100%';
@@ -3331,6 +4451,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               }
               sourceCanvas.current?.updateSelectionTransform?.(0, 0);
 
+              markStyleSettlementPending(gesture.key, 1);
               const pendingStyleId = ++pendingDirectStyleIdRef.current;
               pendingDirectStyleRef.current[gesture.key] = {
                 id: pendingStyleId,
@@ -3338,7 +4459,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 initialStyle: gesture.initialTargetStyle,
               };
               pendingOverlayResetKeyRef.current = gesture.key;
-              resetOverlayNode(gesture.key);
+              if (gesture.targetEl) resetOverlayNode(gesture.key);
 
               void enqueueFileOperation(
                 gesture.filePath,
@@ -3350,7 +4471,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       gesture.key,
                       undefined,
                       true,
-                      () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                      () => restorePendingDirectStyle(gesture.key)
                     ));
                     if (!ok) {
                       throw new Error('PREVIEW_REJECTED');
@@ -3365,10 +4486,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 {
                   onRollback: () => {
                     restorePendingDirectStyle(gesture.key, pendingStyleId);
-                    if (!gesture.targetEl && sourceCanvas.current) {
-                      const selection = sourceSelections.current[gesture.key];
-                      if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-                    }
+                    if (!gesture.targetEl) cancelRemoteGesture(gesture.key);
                     sourceCanvas.current?.updateSelectionTransform?.(0, 0);
                     if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
                       delete inFlightMoveRef.current[gesture.key];
@@ -3379,25 +4497,23 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     resetOverlayNode(gesture.key);
                   },
                 }
-              ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Reorder Rollback]:', err); });
+              ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Reorder Rollback]:', err); })
+               .finally(() => markStyleSettlementPending(gesture.key, -1));
               return;
             }
           }
 
-          const changed = gesture.moved && (gesture.nextTranslation.x !== gesture.baseTranslation.x || gesture.nextTranslation.y !== gesture.baseTranslation.y);
+          const changed = gesture.moveMode === 'translate' && gesture.moved && (gesture.nextTranslation.x !== gesture.baseTranslation.x || gesture.nextTranslation.y !== gesture.baseTranslation.y);
           if (changed) {
             const prevEl = latestElementsRef.current[gesture.key];
             const prevElSnapshot = prevEl ? { ...prevEl } : null;
-            if (gesture.outlineOnly) {
-              if (gesture.targetEl) {
-                gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
-              } else if (sourceCanvas.current) {
-                const selection = sourceSelections.current[gesture.key];
-                if (selection) {
-                  void sourceCanvas.current.command('gesture', selection, { x: gesture.nextTranslation.x, y: gesture.nextTranslation.y });
-                }
-              }
-            }
+            const visualBase = gesture.visualBaseTranslation ?? gesture.baseTranslation;
+            const moveDx = gesture.nextTranslation.x - gesture.baseTranslation.x;
+            const moveDy = gesture.nextTranslation.y - gesture.baseTranslation.y;
+            const visualTranslateX = visualBase.x + moveDx;
+            const visualTranslateY = visualBase.y + moveDy;
+            const moveIntentId = gesture.targetEl ? undefined : ++styleIntentIdRef.current;
+            const pendingStyleId = gesture.targetEl ? ++pendingDirectStyleIdRef.current : undefined;
             if (overlayNode) {
               overlayNode.style.width = '100%';
               overlayNode.style.height = '100%';
@@ -3405,42 +4521,37 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             }
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
-              gesture.targetEl.style.translate = `${gesture.nextTranslation.x}px ${gesture.nextTranslation.y}px`;
+              gesture.targetEl.style.translate = `${visualTranslateX}px ${visualTranslateY}px`;
               const elBox = gesture.targetEl.getBoundingClientRect();
               if (elBox && elBox.width > 0 && elBox.height > 0) {
                 commitMeasuredSelectionRect(gesture);
               }
               sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+            }
+            if (pendingStyleId !== undefined) {
+              pendingDirectStyleRef.current[gesture.key] = {
+                id: pendingStyleId,
+                targetEl: gesture.targetEl,
+                initialStyle: gesture.initialTargetStyle,
+              };
+              setElements(prev => {
+                const currentEl = prev[gesture.key];
+                if (!currentEl) return prev;
+                try {
+                  const classes = translatedClasses(currentEl.classes || '', gesture.nextTranslation);
+                  return { ...prev, [gesture.key]: { ...currentEl, classes } };
+                } catch { return prev; }
+              });
             } else {
+              sourceCanvas.current?.sendGesture?.(sourceSelections.current[gesture.key], {
+                ...gesture.nextTranslation, holdMoveId: moveIntentId, measureGeometry: true,
+              });
               sourceCanvas.current?.updateSelectionTransform?.(0, 0);
             }
-            const pendingStyleId = ++pendingDirectStyleIdRef.current;
-            pendingDirectStyleRef.current[gesture.key] = {
-              id: pendingStyleId,
-              targetEl: gesture.targetEl,
-              initialStyle: gesture.initialTargetStyle,
-            };
             inFlightMoveRef.current[gesture.key] = gesture.nextTranslation;
+            markStyleSettlementPending(gesture.key, 1);
             pendingOverlayResetKeyRef.current = gesture.key;
-            resetOverlayNode(gesture.key);
-
-            // Optimistically update elements state with the new translate utility classes
-            setElements(prev => {
-              const currentEl = prev[gesture.key];
-              if (!currentEl) return prev;
-              try {
-                const updatedClasses = translatedClasses(currentEl.classes || '', gesture.nextTranslation);
-                return {
-                  ...prev,
-                  [gesture.key]: {
-                    ...currentEl,
-                    classes: updatedClasses,
-                  },
-                };
-              } catch {
-                return prev;
-              }
-            });
+            if (gesture.targetEl) resetOverlayNode(gesture.key);
 
             void enqueueFileOperation(
               gesture.filePath,
@@ -3452,7 +4563,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     gesture.key,
                     undefined,
                     true,
-                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                    pendingStyleId === undefined ? undefined : () => restorePendingDirectStyle(gesture.key, pendingStyleId),
+                    undefined,
+                    moveIntentId
                   ));
                   if (!ok) {
                     throw new Error('PREVIEW_REJECTED');
@@ -3466,12 +4579,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               },
               {
                 onRollback: () => {
-                  restorePendingDirectStyle(gesture.key, pendingStyleId);
-                  if (!gesture.targetEl && sourceCanvas.current) {
-                    const selection = sourceSelections.current[gesture.key];
-                    if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-                  }
-                  sourceCanvas.current?.updateSelectionTransform?.(0, 0);
+                  if (pendingStyleId !== undefined) restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  if (moveIntentId !== undefined) sourceCanvas.current?.sendStyleIntent(moveIntentId);
                   if (inFlightMoveRef.current[gesture.key] === gesture.nextTranslation) {
                     delete inFlightMoveRef.current[gesture.key];
                   }
@@ -3479,31 +4588,32 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     pendingOverlayResetKeyRef.current = null;
                   }
                   resetOverlayNode(gesture.key);
-                  if (prevElSnapshot) {
+                  if (gesture.targetEl && prevElSnapshot) {
                     setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
                   }
                 },
               }
-            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Move Rollback]:', err); });
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Move Rollback]:', err); })
+             .finally(() => markStyleSettlementPending(gesture.key, -1));
           } else {
+            if (gesture.moved && reorderCtx) setMoveOpen(true);
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
               if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
               else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-            } else if (gesture.moved && sourceCanvas.current) {
-              const selection = sourceSelections.current[gesture.key];
-              if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-            }
+            } else if (gesture.moved && gesture.moveMode === 'translate') cancelRemoteGesture(gesture.key);
             sourceCanvas.current?.updateSelectionTransform?.(0, 0);
             delete pendingDirectStyleRef.current[gesture.key];
-            delete inFlightMoveRef.current[gesture.key];
             if (pendingOverlayResetKeyRef.current === gesture.key) {
               pendingOverlayResetKeyRef.current = null;
             }
             resetOverlayNode(gesture.key);
+            if (!gesture.moved && gesture.selectThroughPoint) {
+              sourceCanvas.current?.selectAtPoint?.(gesture.selectThroughPoint.x, gesture.selectThroughPoint.y);
+            }
           }
         } else if (gesture.type === 'radius') {
-          if (gesture.moved && gesture.nextRadiusStep) {
+          if (gesture.moved && gesture.nextRadiusStep && (!gesture.horizontalRadiusScrub || gesture.nextRadiusStep.px !== gesture.initialRadius)) {
             const step = gesture.nextRadiusStep;
             const prevEl = latestElementsRef.current[gesture.key];
             const prevElSnapshot = prevEl ? { ...prevEl } : null;
@@ -3512,6 +4622,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
             }
+            markStyleSettlementPending(gesture.key, 1);
             const pendingStyleId = ++pendingDirectStyleIdRef.current;
             pendingDirectStyleRef.current[gesture.key] = {
               id: pendingStyleId,
@@ -3519,7 +4630,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               initialStyle: gesture.initialTargetStyle,
             };
             pendingOverlayResetKeyRef.current = gesture.key;
-            resetOverlayNode(gesture.key);
 
             // Optimistically update elements state with the new border radius token and classes
             setElements(prev => {
@@ -3540,6 +4650,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 },
               };
             });
+            setOverlayResetTick(tick => tick + 1);
 
             // Non-blocking background save via enqueueFileOperation
             void enqueueFileOperation(
@@ -3556,7 +4667,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     gesture.key,
                     undefined,
                     true,
-                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                    () => restorePendingDirectStyle(gesture.key)
                   )
                 );
                 if (!ok) {
@@ -3567,6 +4678,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               {
                 onRollback: () => {
                   restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  if (!gesture.targetEl) cancelRemoteGesture(gesture.key);
                   if (pendingOverlayResetKeyRef.current === gesture.key) {
                     pendingOverlayResetKeyRef.current = null;
                   }
@@ -3576,13 +4688,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                   }
                 },
               }
-            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Radius Rollback]:', err); });
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Radius Rollback]:', err); })
+             .finally(() => markStyleSettlementPending(gesture.key, -1));
           } else {
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
               if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
               else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-            }
+            } else if (gesture.moved) cancelRemoteGesture(gesture.key);
             if (pendingOverlayResetKeyRef.current === gesture.key) {
               pendingOverlayResetKeyRef.current = null;
             }
@@ -3602,6 +4715,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 commitMeasuredSelectionRect(gesture, `${step.px}px`);
               }
             }
+            markStyleSettlementPending(gesture.key, 1);
             const pendingStyleId = ++pendingDirectStyleIdRef.current;
             pendingDirectStyleRef.current[gesture.key] = {
               id: pendingStyleId,
@@ -3609,7 +4723,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               initialStyle: gesture.initialTargetStyle,
             };
             pendingOverlayResetKeyRef.current = gesture.key;
-            resetOverlayNode(gesture.key);
+            if (gesture.targetEl && !gesture.outlineOnly) resetOverlayNode(gesture.key);
 
             setElements(prev => {
               const el = prev[gesture.key];
@@ -3639,7 +4753,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     gesture.key,
                     undefined,
                     true,
-                    () => restorePendingDirectStyle(gesture.key, pendingStyleId)
+                    () => restorePendingDirectStyle(gesture.key)
                   )
                 );
                 if (!ok) {
@@ -3650,35 +4764,45 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               {
                 onRollback: () => {
                   restorePendingDirectStyle(gesture.key, pendingStyleId);
+                  if (!gesture.targetEl) cancelRemoteGesture(gesture.key);
                   resetOverlayNode(gesture.key);
                   if (prevElSnapshot) {
                     setElements(prev => (prev[gesture.key] ? { ...prev, [gesture.key]: prevElSnapshot } : prev));
                   }
                 },
               }
-            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[FontSize Rollback]:', err); });
+            ).catch((err) => { if (err?.message !== 'PREVIEW_REJECTED') console.warn('[FontSize Rollback]:', err); })
+             .finally(() => markStyleSettlementPending(gesture.key, -1));
           } else {
             if (gesture.targetEl) {
               gesture.targetEl.style.willChange = '';
               if (gesture.initialTargetStyle === null) gesture.targetEl.removeAttribute('style');
               else gesture.targetEl.setAttribute('style', gesture.initialTargetStyle);
-            }
+            } else if (gesture.moved) cancelRemoteGesture(gesture.key);
             if (pendingOverlayResetKeyRef.current === gesture.key) {
               pendingOverlayResetKeyRef.current = null;
             }
             resetOverlayNode(gesture.key);
+            if (!gesture.moved && gesture.selectThroughPoint) {
+              sourceCanvas.current?.selectAtPoint?.(gesture.selectThroughPoint.x, gesture.selectThroughPoint.y);
+            }
           }
         }
       } finally {
+        setIsResizing(false);
+        setResizeHandle(null);
+        setIsDraggingMove(false);
+        setMoveArmed(false);
         cleanupVisuals(gesture);
       }
     };
 
-    const cancelDrag = () => {
+    const cancelDrag = (restoredInPreview = false) => {
       const gesture = directDragRef.current;
       if (!gesture) return;
-      cleanupVisuals(gesture);
       directDragRef.current = null;
+      if (gesture.resizeIntentId) sourceCanvas.current?.sendStyleIntent(gesture.resizeIntentId);
+      cleanupVisuals(gesture);
 
       try {
         if (gesture.capture.hasPointerCapture(gesture.pointerId)) {
@@ -3687,7 +4811,6 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       } catch { }
 
       delete pendingDirectStyleRef.current[gesture.key];
-      delete inFlightMoveRef.current[gesture.key];
       if (pendingOverlayResetKeyRef.current === gesture.key) {
         pendingOverlayResetKeyRef.current = null;
       }
@@ -3699,10 +4822,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (storedSelection?.rect) {
           sourceCanvas.current?.updateSelectionRect?.(storedSelection.rect);
         }
-      } else if (sourceCanvas.current) {
-        const selection = sourceSelections.current[gesture.key];
-        if (selection) void sourceCanvas.current.command('cancel-gesture', selection);
-      }
+      } else if (!restoredInPreview) cancelRemoteGesture(gesture.key);
       sourceCanvas.current?.updateSelectionTransform?.(0, 0);
 
       resetOverlayNode(gesture.key);
@@ -3711,9 +4831,21 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         setIsResizing(false);
         setResizeHandle(null);
       } else if (gesture.type === 'move') {
+        moveClickSuppressed.current = true;
+        setMoveOpen(false);
         setIsDraggingMove(false);
         setMoveArmed(false);
       }
+    };
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (!directDragRef.current?.desktop && event.pointerId === directDragRef.current?.pointerId) cancelDrag();
+    };
+
+    const onLostPointerCapture = (event: PointerEvent) => {
+      const gesture = directDragRef.current;
+      if (!gesture || gesture.resizeFinishing || gesture.pointerId !== event.pointerId) return;
+      if (event.target === gesture.capture || !gesture.capture.isConnected) cancelDrag();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3724,65 +4856,83 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       }
     };
 
+    const onWindowBlur = () => { if (!directDragRef.current?.desktop) cancelDrag(); };
+    const onPointerUp = (event: PointerEvent) => { void finishGesture(event); };
+    finishDesktopGestureRef.current = event => { void finishGesture(event); };
+    cancelDesktopGestureRef.current = () => cancelDrag(true);
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', cancelDrag);
-    window.addEventListener('blur', cancelDrag);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('lostpointercapture', onLostPointerCapture);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('keydown', onKeyDown, true);
     cancelActiveDragRef.current = cancelDrag;
+    startRawPreviewInputRef.current = () => {
+      const gesture = directDragRef.current;
+      if (gesture && window.isSecureContext && 'onpointerrawupdate' in window) {
+        gesture.latestPointerTime = 0;
+        window.addEventListener('pointerrawupdate', onRawPointerUpdate, { passive: true });
+      }
+    };
 
     return () => {
       cancelActiveDragRef.current = null;
+      startRawPreviewInputRef.current = null;
+      finishDesktopGestureRef.current = null;
+      cancelDesktopGestureRef.current = null;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', cancelDrag);
-      window.removeEventListener('blur', cancelDrag);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('lostpointercapture', onLostPointerCapture);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('keydown', onKeyDown, true);
       cleanupVisuals();
     };
   }, []);
 
-  const resizeWithKeyboard = (event: React.KeyboardEvent) => {
+  const resizeWithKeyboard = (event: Pick<React.KeyboardEvent, 'key' | 'shiftKey' | 'repeat' | 'preventDefault' | 'stopPropagation'>, edge?: ResizePlan) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation();
-    if (event.repeat || directDragRef.current || blocksReview() || undoRecoveryRef.current || !selectedLayer) return;
-    const current = elementRefs.current[selectedLayer]?.offsetWidth;
+    if (event.repeat || directDragRef.current || blocksReview() || undoRecoveryRef.current || !selectedLayer || !admittedResize) return;
+    const primary = edge ?? activeCapabilities.handles.plans.e ?? activeCapabilities.handles.plans.w;
+    const plan = event.key === 'ArrowUp' || event.key === 'ArrowDown' ? primary?.secondary ?? primary : primary;
+    const selection = sourceSelections.current[selectedLayer];
+    if (!plan || !selection) return;
+    const current = selection.rect[plan.axis];
     if (!current) return;
-    const iframeDoc = sourceCanvas.current?.getDocument?.();
-    const rem = parseFloat(getComputedStyle(iframeDoc?.documentElement || document.documentElement).fontSize) || 16;
     const step = event.shiftKey ? 10 : 1;
-    const nextWidth = event.key === 'Home'
-      ? 1
-      : event.key === 'End'
-        ? 2048
-        : event.key === 'ArrowRight' || event.key === 'ArrowDown'
-          ? current + step
-          : Math.max(1, current - step);
+    const horizontal = plan.axis === 'width';
+    const alignStart = !horizontal && admittedResize.needsStartAlignment;
+    const min = Math.min(current, horizontal ? admittedResize.minContentWidth ?? admittedResize.textWidth?.min ?? 1 : admittedResize.minContentHeight ?? 1);
+    const max = horizontal ? Math.max(current, Math.min(2048, admittedResize.availableWidth ?? Infinity, admittedResize.textWidth?.max ?? Infinity))
+      : alignStart ? current : Math.max(current, Math.min(4096, admittedResize.maxHeight ?? Infinity));
+    const next = Math.max(min, Math.min(max, event.key === 'Home' ? min : event.key === 'End' ? max : current +
+      (event.key === 'ArrowRight' || event.key === 'ArrowDown' ? step : -step)));
+    if (Math.abs(next - current) < 0.5) return;
+    const inset = horizontal ? admittedResize.widthInset + (plan.property === 'flexBasis' ? admittedResize.basisOffset ?? 0 : 0)
+      : admittedResize.heightInset ?? 0;
+    const value = `${sizePrefixes[plan.property]}-[${Math.max(1, Math.round(next - inset))}px]`;
     const key = selectedLayer;
     const targetElem = elements[key] || activeElement;
     const prevSnapshot = targetElem ? { ...targetElem } : null;
-    const scope = activeBreakpoint || activeVariant || '';
-    const mutation = resolveHorizontalResizeMutation(targetElem?.classes || '', nextWidth, rem, targetElem?.maxWidth);
-    const isWidthProp = mutation.property === 'width';
+    const scope = resolveEffectiveStyleScope(targetElem.classes || '', plan.property, plan.scope);
+    const mutation = { property: plan.property, value };
+    const changes: Array<{ property: string; value: string }> = [mutation];
+    if (horizontal && admittedResize.needsAutoMargins) changes.push({ property: 'marginInline', value: 'mx-auto' });
+    if (alignStart) changes.push({ property: 'alignSelf', value: 'self-start' });
 
     // Optimistic update immediately
     setElements(previous => {
       const el = previous[key];
       if (!el) return previous;
-      const updatedClasses = replaceScopedUtilityToken(
-        el.classes || '',
-        scope,
-        tok =>
-          isWidthProp
-            ? /^w-(?:\d+(?:\.\d+)?|px|full|screen|svw|dvw|lvw|min|max|fit|auto|1\/2|1\/3|2\/3|1\/4|3\/4|\[[^\]]+\])$/.test(tok)
-            : /^max-w-(?:none|xs|sm|md|lg|xl|[2-7]xl|full|min|max|fit|prose|screen-(?:sm|md|lg|xl|2xl)|\[[^\]]+\])$/.test(tok),
-        mutation.value
-      );
+      const updatedClasses = changes.reduce((classes, edit) => replaceScopedUtilityToken(classes,
+        scope, token => matchPropertyToken(edit.property, token), edit.value), el.classes || '');
       return {
         ...previous,
         [key]: {
           ...el,
-          ...(isWidthProp ? { width: mutation.value } : { maxWidth: mutation.value }),
+          ...(plan.property === 'width' ? { width: value } : {}),
+          ...(plan.property === 'maxWidth' ? { maxWidth: value } : {}),
           classes: updatedClasses,
         },
       };
@@ -3795,7 +4945,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         const ok = Boolean(
           await triggerBackendPreview(
             'style',
-            { property: mutation.property, value: mutation.value, breakpoint: scope },
+            { ...mutation, breakpoint: scope, resizeAxis: plan.axis, ...(changes.length > 1 ? { changes } : {}) },
             key,
             undefined,
             true
@@ -3811,17 +4961,34 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           if (prevSnapshot) {
             setElements(previous => (previous[key] ? { ...previous, [key]: prevSnapshot } : previous));
           }
-          showToast('Could not save keyboard resize.');
         },
       }
     ).catch(() => { });
   };
 
-  // Cancel manipulation, navigate up hierarchy or clear selection on Escape key
+  // Cancel manipulation, navigate up hierarchy or clear selection on Escape key; Alt+Cmd/Ctrl+C & V for Copy/Paste Styles
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.altKey && (e.metaKey || e.ctrlKey)) {
+        const lower = e.key.toLowerCase();
+        if ((lower === 'c' || e.code === 'KeyC') && selectedLayer) {
+          e.preventDefault();
+          handleCopyStylesRef.current();
+          return;
+        }
+        if ((lower === 'v' || e.code === 'KeyV') && selectedLayer) {
+          e.preventDefault();
+          void handlePasteStylesRef.current();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
         if (isInlineEditing && inlineSessionRef.current) {
           e.preventDefault();
           cancelInlineText(inlineSessionRef.current);
@@ -3852,11 +5019,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             setSelectedLayer(null);
           }
         }
+      } else if (e.key === 'Enter' && selectedLayer && !isInlineEditing && !isDraggingMove && !isResizing && !contextMenu) {
+        if (e.target instanceof HTMLElement && e.target.closest('button, a, summary, [role="button"], [role="menuitem"], [role="combobox"], [role="option"]')) return;
+        const childLayer = sourceLayers.find(l => l.parentKey === selectedLayer);
+        if (childLayer) {
+          e.preventDefault();
+          setSelectedLayer(childLayer.key);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isInlineEditing, isDraggingMove, isResizing, windowMode, windowPanel, leftDockVisible, leftDockTool, rightDockVisible, rightDockTool, selectedLayer, sourceLayers]);
+  }, [contextMenu, isInlineEditing, isDraggingMove, isResizing, windowMode, windowPanel, leftDockVisible, leftDockTool, rightDockVisible, rightDockTool, selectedLayer, sourceLayers]);
 
   const restoreSnapshot = (edit: PendingEdit) => {
     inlineSessionRef.current = null;
@@ -3870,18 +5044,48 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   const navigateDraft = (direction: -1 | 1) => {
     const current = draftRef.current;
-    if (!usesDrafts || !current || operationRef.current || draftReplayPromise.current || busy || uncertainApplyId || undoRecoveryRef.current || moveGesture.current || resizeGesture.current) return false;
-    const cursor = current.cursor + direction;
+    if (!usesDrafts || !current || operationRef.current || draftReplayPromise.current || busy || uncertainApplyId || undoRecoveryRef.current || directDragRef.current) return false;
+    if (inlineCommittingRef.current || getFileQueueStatus().inFlight) {
+      showToast('Wait for the pending draft updates before changing history.');
+      return true;
+    }
+    let cursor = current.cursor + direction;
     if (cursor < 0 || cursor >= current.frames.length) return true;
-    const frame = current.frames[cursor];
     operationRef.current = true; setBusy(true);
-    void replaySourceDraft(frame.edit).then(success => {
-      if (!success) return;
+    void (async () => {
+      let frame = current.frames[cursor];
+      let result = await replaySourceDraft(frame.edit);
+      while (result === 'missing') {
+        cursor += direction;
+        if (cursor < 0 || cursor >= current.frames.length) {
+          showToast('That draft revision expired. Your current draft is still open.');
+          return;
+        }
+        frame = current.frames[cursor];
+        result = await replaySourceDraft(frame.edit);
+      }
+      if (result !== 'restored') return;
+      setDraftUnavailable(false);
+      setSourceConflict(null);
       inlineSessionRef.current = null;
+      setInlineTextRange(null);
+      for (const [k, el] of Object.entries(frame.elements)) {
+        if (sourceSelections.current[k]) {
+          sourceSelections.current[k] = {
+            ...sourceSelections.current[k],
+            className: el.classes,
+            textContent: el.text ?? sourceSelections.current[k].textContent,
+          };
+        }
+      }
+      if (sourceSelection.current) {
+        const sk = sourceKey(sourceSelection.current);
+        if (sourceSelections.current[sk]) sourceSelection.current = sourceSelections.current[sk];
+      }
       setElements(frame.elements); setChildOrder(frame.order); setReview(frame.edit);
       if (selectedLayer && !frame.elements[selectedLayer]) setSelectedLayerState(null);
       setLiveWidth(null); setIsInlineEditing(false); storeDraft({ ...current, cursor });
-    }).finally(() => { operationRef.current = false; setBusy(false); });
+    })().finally(() => { operationRef.current = false; setBusy(false); });
     return true;
   };
 
@@ -3890,7 +5094,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     try {
       const raw = localStorage.getItem(projectDraftStorageKey);
       if (!raw) return false;
-      const value = JSON.parse(raw) as StudioDraft;
+      const value = parseStudioDraft(raw);
       if (!isStudioDraft(value)) throw new Error('The saved draft could not be restored.');
       const frame = value.frames[value.cursor];
       const viewport = value.viewport;
@@ -3899,8 +5103,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       }
       const file = ((frame.edit || value.frames.find(value => value.edit)?.edit) ? editPath((frame.edit || value.frames.find(value => value.edit)?.edit)!) : undefined);
       const page = defaultPages.find(page => page.id === value.pageId) || defaultPages.find(page => page.file === file);
-      if (!repositoryId && page && page.id !== selectedPage.id) { setSourceReady(false); setSelectedPage(page); }
-      needsDraftReplay.current = true;
+      if (!repositoryId && page && page.id !== selectedPage.id) { sourceReadyRef.current = false; setSourceReady(false); setSelectedPage(page); }
+      needsDraftReplay.current = Object.keys(draftHeads(frame.edit)).length > 0;
       setElements(frame.elements); setChildOrder(frame.order); setReview(frame.edit);
       draftRef.current = value; setDraftState(value);
       operationRef.current = false; setRecoveryBooting(false);
@@ -3910,15 +5114,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           try {
             if (targetEdit.groupTransactionId) {
               const group = await changeSetAPI('status', targetEdit.groupTransactionId, [], repositoryId);
+              if (reviewRef.current !== targetEdit) return;
               if (group.success && ['saved', 'undone'].includes(group.state || '')) { setElements(rebaseDraftElements(frame.elements, targetEdit)); storeDraft(null); setReview(null); }
               else { setUncertainApplyId(targetEdit.id); showToast(group.error || 'This change set needs recovery. Use Resume Save.'); }
               return;
             }
             if (Object.keys(draftHeads(targetEdit)).length > 1) return;
             const outcome = await checkApplyOutcomeAPI(targetEdit.id, repositoryId ? { repositoryId, sourcePath: editPath(targetEdit) } : {});
+            if (reviewRef.current !== targetEdit) return;
             if (outcome.success) { setElements(rebaseDraftElements(frame.elements, targetEdit)); storeDraft(null); setReview(null); }
-            else if (outcome.code === 'SOURCE_CHANGED') showToast('Previous draft restored. Source was updated outside — click Save to re-sync or Discard.');
-            else if (outcome.code !== 'APPLY_NOT_APPLIED') showToast('Your draft is restored. The source needs checking before Save.');
+            else if (outcome.code === 'SOURCE_CHANGED') showToast('The previous draft is preserved. Discard it and reconnect to edit the current source.');
+            else if (outcome.code !== 'APPLY_NOT_APPLIED' && outcome.code !== 'APPLY_UNCERTAIN') showToast('Your draft is restored. The source needs checking before Save.');
           } catch { }
         })();
       }
@@ -3963,7 +5169,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           // older operation must never delete the newer browser draft.
           let newerDraft = false;
           try {
-            const stored = JSON.parse(localStorage.getItem(projectDraftStorageKey) || 'null');
+            const raw = localStorage.getItem(projectDraftStorageKey);
+            const stored = raw ? parseStudioDraft(raw) : null;
             if (stored !== null && !isStudioDraft(stored)) throw new Error('Invalid saved draft');
             newerDraft = Boolean(stored && stored.frames[stored.cursor].edit?.groupTransactionId !== view.edit.groupTransactionId);
           } catch { setRecoveryError('The source operation is confirmed, but the saved draft could not be read. Its browser data has been preserved.'); return; }
@@ -4081,16 +5288,22 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (kind === 'save' && !recovering && !uncertainApplyId && edit.renderPatches?.some(patch => patch.order)) await sourceCanvas.current?.command('restore', null, { patches: [] });
       const result = await changeSetAPI(kind, edit.groupTransactionId!, Object.values(draftHeads(edit)).map(head => ({ previewId: head.id, filePath: editPath(head) })), repositoryId);
       if (!result.success || result.state !== (kind === 'save' ? 'saved' : 'undone')) {
-        if (kind === 'save' && newTransaction && ['GROUP_REFUSED', 'GROUP_AUTH_DENIED'].includes(result.code || '')) {
+        if (kind === 'save' && newTransaction && (['GROUP_REFUSED', 'GROUP_AUTH_DENIED', 'PREVIEW_EXPIRED'].includes(result.code || '') || isEditorBillingDenial(result.code))) {
           const unbound = { ...edit, groupTransactionId: undefined };
-          setReview(unbound); finishOperationRecovery(); setUncertainApplyId(null); setGroupProgress(result);
+          setReview(unbound); finishOperationRecovery(); setUncertainApplyId(null);
+          setGroupProgress(result.code === 'PREVIEW_EXPIRED' ? null : result);
           const current = draftRef.current;
           if (current) storeDraft({ ...current, frames: current.frames.map((frame, index) => index === current.cursor ? { ...frame, edit: unbound } : frame) });
-          showToast(result.error || 'The change set was refused before source writes. Your draft is preserved.'); return;
+          if (result.code === 'PREVIEW_EXPIRED') markDraftUnavailable();
+          else showToast(result.error || 'The change set was refused before source writes. Your draft is preserved.');
+          return;
         }
         if (kind === 'save') { setReview(edit); setUncertainApplyId(edit.id); }
         else { undoRecoveryRef.current = edit; setUncertainUndoId(edit.id); }
         setGroupProgress(result);
+        if (result.code === 'GROUP_RECOVERY_REQUIRED' || /changed outside/i.test(result.error || '')) {
+          setSourceConflict(result.error || 'A source file changed outside this change set.');
+        }
         setRecoveryError(recovering ? result.error || 'This change set still needs recovery.' : '');
         showToast(result.error || 'The change set is incomplete. Check its status or explicitly resume it.');
         return;
@@ -4099,12 +5312,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (kind === 'save') appliedSnapshots.current.push({ ...edit, editId: edit.groupTransactionId });
       else { appliedSnapshots.current = appliedSnapshots.current.filter(value => value.groupTransactionId !== edit.groupTransactionId); restoreSnapshot(edit); }
       setUncertainApplyId(null); setUncertainUndoId(null); undoRecoveryRef.current = null;
+      setSourceConflict(null);
       setReview(null); storeDraft(null); setReviewOpen(false); setSelectedLayerState(null);
       if (kind === 'save') setElements(previous => rebaseDraftElements(previous, edit));
       setRecoveryError(''); setRestoredOperation(null); finishOperationRecovery(true);
-      const expected = kind === 'save' ? edit.renderPatches : edit.renderPatches?.map(patch => ({ ...patch, after: patch.before, icon: patch.icon ? { before: patch.icon.after, after: patch.icon.before, beforeClassName: patch.icon.afterClassName, afterClassName: patch.icon.beforeClassName } : undefined, attributes: patch.beforeAttributes, className: patch.beforeClassName, text: patch.beforeText, orderAfter: patch.beforeOrder, computed: undefined }));
+      const expected = kind === 'save' ? edit.renderPatches : edit.renderPatches?.map(undoRenderPatch);
       if (result.sourceCurrent === false) { showToast('The change set is recorded, but source changed afterward. Reconnect and inspect the current source.'); return; }
-      await sourceCanvas.current?.reload(undefined, undefined, undefined, expected);
+      try {
+        await sourceCanvas.current?.reload(undefined, undefined, undefined, expected);
+      } catch (reloadError) {
+        if (!viteSourceProject) throw reloadError;
+      }
       showToast(kind === 'save' ? 'Change set saved' : 'Change set undone');
     } catch (error) {
       if (committed) showToast('The source operation is recorded. Reconnect the preview to verify its rendered state.');
@@ -4114,7 +5332,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   const applySourceEdit = async () => {
     let edit = reviewRef.current;
-    if (!edit || operationRef.current) return;
+    if (!edit || operationRef.current || draftUnavailable) return;
     if (edit.groupTransactionId || Object.keys(draftHeads(edit)).length > 1) { await runGroupOperation('save', edit); return; }
     let restoredForWrite = false;
     operationRef.current = true;
@@ -4137,16 +5355,27 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         : await applyEditAPI(edit.id, context);
       if (result.success) {
         setUncertainApplyId(null);
+        setSourceConflict(null);
         appliedSnapshots.current.push({ ...edit, editId: result.editId });
         setReview(null);
         if (usesDrafts) {
           const savedEdit = edit;
           setElements(previous => rebaseDraftElements(previous, savedEdit));
           storeDraft(null); setReviewOpen(false);
-          setSelectedLayerState(null); await sourceCanvas.current?.reload(undefined, undefined, undefined, edit.renderPatches);
+          setSelectedLayerState(null);
+        } else {
+          setSelectedLayerState(null);
         }
-        if (!usesDrafts) { setSelectedLayerState(null); await sourceCanvas.current?.reload(edit.sourceSelection, edit.sourceText ? undefined : edit.newClassName, edit.sourceText ? edit.newValue : undefined, edit.renderPatches); }
         finishOperationRecovery(true);
+        try {
+          if (usesDrafts) {
+            await sourceCanvas.current?.reload(undefined, undefined, undefined, edit.renderPatches);
+          } else {
+            await sourceCanvas.current?.reload(edit.sourceSelection, edit.sourceText ? undefined : edit.newClassName, edit.sourceText ? edit.newValue : undefined, edit.renderPatches);
+          }
+        } catch (reloadError) {
+          if (!viteSourceProject) throw reloadError;
+        }
         showToast('Changes saved');
       } else if (result.code === 'APPLY_NOT_APPLIED') {
         finishOperationRecovery(true);
@@ -4155,65 +5384,26 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       } else if (result.code === 'SOURCE_CHANGED' || result.code === 'APPLY_ALREADY_UNDONE' || result.code === 'PREVIEW_EXPIRED') {
         finishOperationRecovery();
         setUncertainApplyId(null);
-        if (usesDrafts && edit && result.code === 'SOURCE_CHANGED') {
-          try {
-            const targetElem = edit.snapshot?.element;
-            if (targetElem) {
-              const rebaseKind = edit.sourceText ? 'text' : 'style';
-              const rebaseProp = edit.summary?.split(' ')[0] || '';
-              const rebaseVal = edit.newValue || edit.newClassName;
-              const supportedStyleRebaseProps = new Set([
-                'width', 'maxWidth', 'height', 'minHeight', 'maxHeight', 'padding', 'fontSize',
-                'fontWeight', 'alignment', 'textColor', 'backgroundColor', 'display', 'flexDirection',
-                'justifyContent', 'alignItems', 'gap', 'borderRadius', 'borderWidth', 'borderColor',
-                'fontFamily', 'fontStyle', 'textDecoration', 'overflow', 'blur',
-              ]);
-              if (!edit.sourceText && (!rebaseProp || !supportedStyleRebaseProps.has(rebaseProp))) {
-                throw new Error('Unsupported rebase property');
-              }
-              const rebasePayload = edit.sourceText
-                ? { value: edit.newValue }
-                : { property: rebaseProp, value: rebaseVal };
-
-              const freshPreview = await previewEditAPI({
-                draft: true,
-                kind: rebaseKind as any,
-                filePath: edit.filePath,
-                line: targetElem.line,
-                column: targetElem.column,
-                elementId: targetElem.id,
-                tagName: targetElem.tag?.split('.')[0],
-                className: targetElem.classes,
-                ...(repositoryId ? { repositoryId, sourcePath: editPath(edit) } : {}),
-                ...rebasePayload,
-              });
-
-              if (freshPreview.success && freshPreview.id) {
-                const freshId = freshPreview.id;
-                const retryApply = await applyEditAPI(freshId, context);
-                if (retryApply.success) {
-                  const updatedPending: PendingEdit = { ...edit, id: freshId, editId: retryApply.editId, layerKey: edit.layerKey || '' };
-                  appliedSnapshots.current.push(updatedPending);
-                  setReview(null);
-                  setElements(previous => rebaseDraftElements(previous, updatedPending));
-                  storeDraft(null);
-                  setReviewOpen(false);
-                  setSelectedLayerState(null);
-                  await sourceCanvas.current?.reload(undefined, undefined, undefined, freshPreview.renderPatches);
-                  finishOperationRecovery(true);
-                  showToast('Draft re-synced with latest source and saved successfully.');
-                  return;
-                }
-              }
-            }
-          } catch { /* Fallback to manual resolution */ }
-
-          setReviewOpen(true);
-          showToast(result.error || 'The source file changed outside this draft. Review changes or discard draft.');
+        if (usesDrafts && result.code === 'PREVIEW_EXPIRED') {
+          markDraftUnavailable();
           return;
         }
-        if (usesDrafts && edit.draftBase) { showToast(result.error || 'Source changed. Your draft is preserved.'); return; }
-        if (repositoryId) sourceCanvas.current?.reload();
+        if (usesDrafts && result.code === 'SOURCE_CHANGED') {
+          const conflictMsg = result.error && /draft is preserved/i.test(result.error)
+            ? result.error
+            : 'The source changed outside this draft. Your draft is preserved; discard it to reload the current source.';
+          setSourceConflict(conflictMsg);
+          setReviewOpen(true);
+          showToast(conflictMsg);
+          return;
+        }
+        if (usesDrafts && edit.draftBase) {
+          const msg = result.error || 'Source changed. Your draft is preserved.';
+          if (/changed outside|outside this draft/i.test(msg)) setSourceConflict(msg);
+          showToast(msg);
+          return;
+        }
+        if (repositoryId) reloadPreview();
         restoreSnapshot(edit);
         setReview(null);
         setSelectedLayerState(null);
@@ -4233,42 +5423,86 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   };
 
   const requestSave = () => {
+    if (draftUnavailable || !uncertainApplyId && needsDraftReplay.current) return;
     if (!usesDrafts || uncertainApplyId) { void applySourceEdit(); return; }
-    if (operationRef.current || moveGesture.current || resizeGesture.current) return;
+    if (operationRef.current || directDragRef.current) return;
     if (inlineSessionRef.current) {
       void sourceCanvas.current?.command('finish-text', sourceSelections.current[inlineSessionRef.current]).then(() => { saveTextRef.current = null; setSaveRequested(true); }).catch(error => showToast(error.message));
       return;
     }
+    if (inlineCommittingRef.current) {
+      saveTextRef.current = null;
+      setSaveRequested(true);
+      return;
+    }
     saveTextRef.current = selectedLayer && typeof activeElement.text === 'string' && draftText !== activeElement.text ? { key: selectedLayer, text: draftText } : null;
     inlineSessionRef.current = null; setIsInlineEditing(false);
-    if (saveTextRef.current) {
+    if (saveTextRef.current && !inlineCommittingRef.current) {
       setInlineCommitKey(saveTextRef.current.key);
       void updateText(saveTextRef.current.text)?.finally(() => setInlineCommitKey(null));
     }
     setSaveRequested(true);
   };
   useEffect(() => {
-    if (!saveRequested || busy || operationRef.current || deferredInlineCommit.current) return;
+    if (!saveRequested || busy || operationRef.current || inlineCommittingRef.current || deferredInlineCommit.current || saveQueueState.activeCount > 0 || saveQueueState.pendingCount > 0) return;
     setSaveRequested(false);
     const text = saveTextRef.current; saveTextRef.current = null;
     if (text && elements[text.key]?.text !== text.text) { showToast('The text could not be added to your draft. Nothing was saved.'); return; }
     void applySourceEdit();
-  }, [saveRequested, busy, elements, pendingEdit, isInlineEditing]);
+  }, [saveRequested, busy, elements, pendingEdit, isInlineEditing, inlineCommitKey, saveQueueState.activeCount, saveQueueState.pendingCount]);
 
-  const discardPendingEdit = async () => {
-    if (usesDrafts && draftRef.current && !uncertainApplyId && !operationRef.current) {
-      inlineSessionRef.current = null; setIsInlineEditing(false);
-      const staleIds = new Set<string>();
-      for (const frame of draftRef.current.frames) {
-        for (const head of Object.values(draftHeads(frame.edit))) {
+  const discardPendingEdit = async (forceClear = false) => {
+    const canDiscardConflict = forceClear || Boolean(sourceConflict);
+    if (usesDrafts && (draftRef.current || canDiscardConflict) && (!uncertainApplyId || canDiscardConflict) && (!operationRef.current || forceClear)) {
+      operationRef.current = true;
+      setIsApplying(true);
+      try {
+        if (!await waitForAllFileOperations() || inlineCommittingRef.current) {
+          showToast('Your draft is still updating. Try discarding again when it finishes.');
+          return;
+        }
+        inlineSessionRef.current = null;
+        setIsInlineEditing(false);
+        const staleIds = new Set<string>();
+        for (const frame of draftRef.current?.frames || []) {
+          for (const head of Object.values(draftHeads(frame.edit))) {
+            if (head.id) staleIds.add(head.id);
+          }
+        }
+        for (const head of Object.values(draftHeads(reviewRef.current))) {
           if (head.id) staleIds.add(head.id);
         }
+        const baseline = draftRef.current?.frames[0];
+        restoreAllPendingDirectStyles();
+        inFlightMoveRef.current = {};
+        pendingOptimisticChangesRef.current = {};
+        if (baseline) {
+          setElements(baseline.elements);
+          setChildOrder(baseline.order);
+        }
+        setUncertainApplyId(null);
+        setGroupProgress(null);
+        setRecoveryError('');
+        setRestoredOperation(null);
+        finishOperationRecovery(true);
+        const resolvedConflict = Boolean(sourceConflict || forceClear);
+        setSourceConflict(null);
+        setDraftUnavailable(false);
+        setReview(null);
+        storeDraft(null);
+        setReviewOpen(false);
+        if (resolvedConflict || await replaySourceDraft(null) !== 'restored') {
+          reloadPreview();
+          setSelectedLayerState(null);
+          setSelectedLayers([]);
+        }
+        void Promise.all([...staleIds].map(id => discardEditAPI(id).catch(() => false)));
+        showToast(resolvedConflict ? 'Draft cleared. Synced with current source.' : 'Draft discarded');
+        return;
+      } finally {
+        operationRef.current = false;
+        setIsApplying(false);
       }
-      const baseline = draftRef.current.frames[0];
-      void replaySourceDraft(null);
-      setElements(baseline.elements); setChildOrder(baseline.order); setReview(null); storeDraft(null); setReviewOpen(false);
-      for (const id of staleIds) void discardEditAPI(id);
-      showToast('Draft discarded'); return;
     }
     const edit = reviewRef.current;
     if (!edit || operationRef.current) return;
@@ -4280,7 +5514,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if (!discarded) { showToast('Could not discard the preview. Please try again.'); return; }
       if (edit.sourceSelection) {
         try { await sourceCanvas.current?.command('discard', edit.sourceSelection); }
-        catch { sourceCanvas.current?.reload(); }
+        catch { reloadPreview(); }
         setSelectedLayerState(null);
       }
       restoreSnapshot(edit);
@@ -4294,8 +5528,9 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   };
 
   const handleUndo = async () => {
-    if (moveGesture.current) { showToast('Release the Move handle or press Escape to cancel.'); return; }
-    if (resizeGesture.current) { showToast('Release the width handle or press Escape to cancel resizing.'); return; }
+    if (directDragRef.current?.type === 'move') { showToast('Release the Move handle or press Escape to cancel.'); return; }
+    if (directDragRef.current) { showToast('Release the resize handle or press Escape to cancel resizing.'); return; }
+    if (inlineCommittingRef.current || getFileQueueStatus().inFlight) { showToast('Finishing pending edit…'); return; }
     if (navigateDraft(-1)) return;
     if (operationRef.current || blocksReview()) { showToast(reviewNotice); return; }
     const last = undoRecoveryRef.current || appliedSnapshots.current.at(-1);
@@ -4319,7 +5554,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         if (!usesDrafts) { setSelectedLayerState(null); await sourceCanvas.current?.reload(result.sourceCurrent === false ? undefined : last.sourceSelection, result.sourceCurrent === false || last.sourceText ? undefined : last.oldClassName, result.sourceCurrent === false ? undefined : last.sourceText ? last.sourceSelection?.textContent : undefined); }
         else {
           setSelectedLayerState(null);
-          const expected = last.renderPatches?.map(patch => ({ ...patch, after: patch.before, icon: patch.icon ? { before: patch.icon.after, after: patch.icon.before, beforeClassName: patch.icon.afterClassName, afterClassName: patch.icon.beforeClassName } : undefined, attributes: patch.beforeAttributes, className: patch.beforeClassName, text: patch.beforeText, orderAfter: patch.beforeOrder, computed: undefined }));
+          const expected = result.sourceCurrent === false ? undefined : last.renderPatches?.map(undoRenderPatch);
           await sourceCanvas.current?.reload(undefined, undefined, undefined, expected);
         }
         finishOperationRecovery(true);
@@ -4340,24 +5575,35 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!(e.target instanceof Element && e.target.closest('dialog[open]'))) requestSave(); }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLElement && e.target.closest('dialog[open], input, textarea, select, [contenteditable="true"]')) return;
+      if (e.defaultPrevented || e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('dialog[open], input, textarea, select'))) return;
       if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
         e.preventDefault(); navigateDraft(1);
-      } else if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
+      } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        if (selectedLayer && !busy && !isApplying) {
+        const dup = activeCapabilitiesRef.current?.move.duplicate;
+        if (selectedLayer && !busy && !isApplying && dup?.enabled) {
           void triggerBackendPreview('duplicate', {});
+        } else if (selectedLayer && dup?.reason) {
+          showToast(dup.reason);
         }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLayer && !isInlineEditing && !busy && !isApplying) {
         e.preventDefault();
-        void triggerBackendPreview('delete', {});
+        const rem = activeCapabilitiesRef.current?.move.remove;
+        if (rem?.enabled) {
+          void triggerBackendPreview('delete', {});
+        } else if (rem?.reason) {
+          showToast(rem.reason);
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g') {
         e.preventDefault();
-        if (selectedLayer && !busy && !isApplying) {
+        const wrapCap = activeCapabilitiesRef.current?.move.wrap;
+        if (selectedLayer && !busy && !isApplying && wrapCap?.enabled) {
           void triggerBackendPreview('wrap', { containerTag: 'div', containerClassName: 'flex flex-col' });
+        } else if (selectedLayer && wrapCap?.reason) {
+          showToast(wrapCap.reason);
         }
       } else if (selectedLayer && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
         // Controls own their arrow keys. The Move handle has its own handler;
@@ -4371,7 +5617,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keydown', handleSave, true);
     return () => { window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keydown', handleSave, true); };
-  }, [activeElement.filePath, selectedLayer, elements, pendingEdit, activeBreakpoint, activeVariant, draft, uncertainApplyId, isApplying, draftText]);
+  }, [activeElement.filePath, selectedLayer, elements, pendingEdit, activeBreakpoint, activeVariant, draft, uncertainApplyId, isApplying, draftText, freeMove, busy, isInlineEditing, saveQueueState.activeCount, saveQueueState.pendingCount, selectedPage.id, repositoryId, draftUnavailable]);
 
   const applyTokenSnapshot = (el: typeof activeElement, property: string, value: string, scope: string) => {
     const propKey = property === 'textAlign' ? 'alignment' : property;
@@ -4414,48 +5660,444 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     return updated;
   };
 
-  // Update property helper
-  const updateStyle = (property: string, value: string) => {
-    if (!selectedLayer) return;
-    const propKey = property === 'textAlign' ? 'alignment' : property;
+  // Update property helper (0ms optimistic visual + serialized background AST/Tailwind queue; supports batch multi-select)
+  const queueStyleChangeForKey = (
+    key: string,
+    changes: Array<{ property: string; value: string }>,
+    payload: Record<string, any>
+  ) => {
+    const prevSnapshot = latestElementsRef.current[key];
+    if (!prevSnapshot) return;
     const explicitScope = activeBreakpoint || activeVariant || '';
-    const curClasses = (latestElementsRef.current[selectedLayer] || activeElement)?.classes || '';
-    const scope = resolveEffectiveStyleScope(curClasses, propKey, explicitScope);
-    const commitVisual = () => setElements((prev) => {
-      const el = prev[selectedLayer];
-      if (!el) return prev;
-      return { ...prev, [selectedLayer]: applyTokenSnapshot(el, propKey, value, scope) };
+    if (activeVariant) {
+      showToast('Edit this state in source. The live canvas cannot verify state changes.');
+      return;
+    }
+    const normalizedChanges = changes.map(c => ({ property: c.property === 'textAlign' ? 'alignment' : c.property, value: c.value }));
+    const checksSharedLayout = normalizedChanges.some(({ property }) => Object.hasOwn(sizePrefixes, property));
+    const scope = resolveEffectiveStyleScope(prevSnapshot.classes, normalizedChanges[0].property, explicitScope);
+
+    if (!['', 'hover', 'focus', 'focus-visible', 'active', 'dark'].includes(scope) && !responsiveScopes.some(s => s.name === scope)) {
+      showToast('This breakpoint cannot yet be previewed precisely. Nothing was changed.');
+      return;
+    }
+    const importedScopeSupported = !scope || (usesDrafts && (
+      responsiveScopes.some(s => s.name === scope) ||
+      ['hover', 'focus', 'focus-visible', 'active', 'dark'].includes(scope)
+    ));
+    if (repositoryId && !importedScopeSupported) {
+      showToast('This live-page operation is not yet visually verified. Nothing was changed.');
+      return;
+    }
+
+    const fontChange = normalizedChanges.find(c => c.property === 'fontFamily');
+    const resolvedFontUrl = payload.fontUrl || (fontChange ? googleFontsStylesheetUrlForUtility(fontChange.value) || undefined : undefined);
+
+    if (usesDrafts && !draftRef.current) {
+      storeDraft({ version: 1, frames: [{ elements: latestElementsRef.current, order: childOrder, edit: null }], cursor: 0 });
+    }
+
+    const seq = (optimisticStyleSeqRef.current[key] || 0) + 1;
+    optimisticStyleSeqRef.current[key] = seq;
+    markStyleSettlementPending(key, 1);
+
+    const selection = sourceSelections.current[key];
+    const canvas = sourceCanvas.current;
+    let styleIntentId: number | undefined;
+    const actionColor = /^(a|button)$/.test(prevSnapshot.tag) &&
+      normalizedChanges.some(({ property }) => property === 'textColor' || property === 'backgroundColor');
+    if (!checksSharedLayout && !actionColor && !scope && repositoryId && usesDrafts && canvas && selection && !directDragRef.current && !inlineSessionRef.current) {
+      const declaration = document.createElement('span');
+      describeOptimisticStyles(declaration, normalizedChanges, true);
+      const style = declaration.style;
+      const previewStyles = new Map(Array.from(style, name => [name, style.getPropertyValue(name)] as const));
+      // CSSOM cannot expand a var() shorthand until it is on the actual page.
+      for (const shorthand of ['padding', 'gap', 'border-color', 'border-radius']) {
+        const value = style.getPropertyValue(shorthand);
+        if (value) previewStyles.set(shorthand, value);
+      }
+      const styles = [...previewStyles].filter(([, value]) => value !== '');
+      if (styles.length) {
+        styleIntentId = ++styleIntentIdRef.current;
+        canvas.sendStyleIntent(styleIntentId, selection, styles);
+      }
+    }
+
+    const usesLocalOptimisticStyle = !checksSharedLayout && !actionColor && !scope && !repositoryId;
+    if (usesLocalOptimisticStyle || styleIntentId !== undefined) {
+      let propMap = pendingOptimisticChangesRef.current[key];
+      if (!propMap) {
+        propMap = new Map();
+        pendingOptimisticChangesRef.current[key] = propMap;
+      }
+      for (const ch of normalizedChanges) {
+        propMap.set(ch.property, {
+          value: ch.value,
+          seq,
+          fontUrl: ch.property === 'fontFamily' ? resolvedFontUrl : undefined,
+        });
+      }
+    }
+    if (usesLocalOptimisticStyle) {
+      setElements((prev) => {
+        let el = prev[key];
+        if (!el) return prev;
+        for (const ch of normalizedChanges) {
+          el = applyTokenSnapshot(el, ch.property, ch.value, scope);
+        }
+        return { ...prev, [key]: el };
+      });
+      applyOptimisticStyleToIframe(key, normalizedChanges, resolvedFontUrl);
+    }
+
+    const flushRemainingOptimistic = (dropUpToSeq: number, removeExactSeq?: number) => {
+      const propMap = pendingOptimisticChangesRef.current[key];
+      if (!propMap) return;
+      const remaining: Array<{ property: string; value: string }> = [];
+      let nextFontUrl: string | undefined;
+      for (const [prop, entry] of propMap.entries()) {
+        if (removeExactSeq !== undefined ? entry.seq === removeExactSeq : entry.seq <= dropUpToSeq) {
+          propMap.delete(prop);
+        } else {
+          remaining.push({ property: prop, value: entry.value });
+          if (entry.fontUrl) nextFontUrl = entry.fontUrl;
+        }
+      }
+      if (propMap.size === 0) {
+        delete pendingOptimisticChangesRef.current[key];
+      } else if (remaining.length > 0 && usesLocalOptimisticStyle) {
+        applyOptimisticStyleToIframe(key, remaining, nextFontUrl);
+      }
+    };
+
+    void enqueueFileOperation(
+      prevSnapshot.filePath,
+      async () => {
+        const keyCaps = key === selectedLayer ? activeCapabilitiesRef.current : null;
+        const inspectedForKey = key === selectedLayer ? sourceInspection?.result : undefined;
+        const mode = keyCaps?.styleMode ?? (inspectedForKey?.cssModuleClass ? 'stylesheet' : (tailwindVerified === false && inspectedForKey?.inlineStyleEditable ? 'inline' : 'tailwind'));
+        const isDirectCss = mode === 'stylesheet' || mode === 'inline';
+        if (isDirectCss) {
+          const cssProp = normalizedChanges[0].property;
+          const cssVal = resolveCssStyleDeclaration(cssProp, normalizedChanges[0].value);
+          if (cssVal === null) {
+            showToast('Choose a value supported by this project’s CSS.');
+            throw new Error('PREVIEW_REJECTED');
+          }
+          const directKind = mode === 'stylesheet' ? 'stylesheet-style' : 'inline-style';
+          const ok = Boolean(
+            await triggerBackendPreviewRef.current(
+              directKind,
+              {
+                property: cssProp,
+                value: cssVal,
+                ...(mode === 'stylesheet' && inspectedForKey?.cssModuleFile ? { stylesheetPath: inspectedForKey.cssModuleFile } : {}),
+                ...(mode === 'stylesheet' && inspectedForKey?.cssModuleClass ? { selector: `.${inspectedForKey.cssModuleClass.replace(/^[^.]+\./, '')}` } : {}),
+                ...(selection?.revision ? { sourceRevision: selection.revision } : {}),
+                ...(resolvedFontUrl ? { fontUrl: resolvedFontUrl } : {}),
+              },
+              key,
+              undefined,
+              true,
+              () => restorePendingDirectStyle(key),
+              {
+                baselineElement: prevSnapshot,
+                seq,
+                afterBridgePreview: repositoryId ? undefined : () => flushRemainingOptimistic(seq),
+              },
+              styleIntentId,
+            )
+          );
+          if (!ok) {
+            throw new Error('PREVIEW_REJECTED');
+          }
+          return true;
+        }
+        const ok = Boolean(
+          await triggerBackendPreviewRef.current(
+            'style',
+            { ...payload, breakpoint: scope, ...(selection?.revision ? { sourceRevision: selection.revision } : {}),
+              ...(resolvedFontUrl ? { fontUrl: resolvedFontUrl } : {}) },
+            key,
+            undefined,
+            true,
+            () => restorePendingDirectStyle(key),
+            {
+              baselineElement: prevSnapshot,
+              seq,
+              afterBridgePreview: repositoryId ? undefined : () => flushRemainingOptimistic(seq),
+            },
+            styleIntentId,
+          )
+        );
+        if (!ok) {
+          throw new Error('PREVIEW_REJECTED');
+        }
+        return true;
+      },
+      {
+        onRollback: () => {
+          restorePendingDirectStyle(key);
+          flushRemainingOptimistic(seq, seq);
+          if (!repositoryId && prevSnapshot && optimisticStyleSeqRef.current[key] === seq) {
+            setElements(prev => (prev[key] ? { ...prev, [key]: prevSnapshot } : prev));
+          }
+        },
+      }
+    ).catch((err) => {
+      if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Style Queue Error]:', err);
+    }).finally(() => {
+      if (styleIntentId !== undefined) {
+        canvas?.sendStyleIntent(styleIntentId);
+        flushRemainingOptimistic(seq, seq);
+      }
+      markStyleSettlementPending(key, -1);
     });
-    void triggerBackendPreview('style', {
-      property: propKey,
-      value,
-      breakpoint: scope,
-    }, undefined, commitVisual);
+  };
+
+  const styleTargetKeys = () => selectedLayersRef.current.length > 1
+    ? [...selectedLayersRef.current]
+    : selectedLayer ? [selectedLayer] : [];
+
+  const queueStyleChange = (
+    changes: Array<{ property: string; value: string }>,
+    payload: Record<string, any>,
+    targetKeys = styleTargetKeys()
+  ) => {
+    if (targetKeys.length === 0 || changes.length === 0) return;
+    if (operationRef.current || draftReplayPromise.current || blocksReview() || undoRecoveryRef.current) {
+      showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice);
+      return;
+    }
+    if (changes.some(change => change.property === 'textColor') &&
+      !targetKeys.every(key => selectionAcceptsTextColor(sourceSelections.current[key], latestElementsRef.current[key]))) {
+      showToast('Select the text you want to recolor. This selection does not control its text color.');
+      return;
+    }
+    for (const key of targetKeys) {
+      queueStyleChangeForKey(key, changes, payload);
+    }
+  };
+
+  const queueInlineTextSpanStyle = (
+    key: string,
+    range: { key: string; start: number; end: number; text: string; spanClassName: string | null },
+    property: string,
+    value: string,
+  ) => {
+    const prevSnapshot = latestElementsRef.current[key] ? { ...latestElementsRef.current[key] } : null;
+    if (!prevSnapshot) return;
+    const selection = sourceSelections.current[key];
+    const scope = resolveEffectiveStyleScope(range.spanClassName || '', property, activeBreakpoint || activeVariant || '');
+    const fontUrl = property === 'fontFamily' ? googleFontsStylesheetUrlForUtility(value) || undefined : undefined;
+    markStyleSettlementPending(key, 1);
+    void enqueueFileOperation(
+      prevSnapshot.filePath,
+      async () => {
+        if (inlineSessionRef.current === key && selection) {
+          const editedText = draftTextRef.current;
+          const baselineText = selection.textContent ?? prevSnapshot.text ?? '';
+          inlineSessionRef.current = null;
+          setIsInlineEditing(false);
+          if (editedText && editedText !== baselineText) {
+            const committed = await sourceCanvas.current?.command('finish-text', selection);
+            const value = committed?.textCommit?.text ?? editedText;
+            const saved = await triggerBackendPreviewRef.current('text', { value, textSegments: committed?.textCommit?.textSegments }, key, () => {
+              setElements(prev => (prev[key] ? { ...prev, [key]: { ...prev[key], text: value } } : prev));
+            }, true);
+            if (!saved) {
+              await sourceCanvas.current?.command('cancel-text', selection).catch(() => {});
+              throw new Error('PREVIEW_REJECTED');
+            }
+          } else {
+            await sourceCanvas.current?.command('cancel-text', selection).catch(() => {});
+          }
+        }
+        const ok = Boolean(
+          await triggerBackendPreviewRef.current(
+            'text-span',
+            {
+              start: range.start,
+              end: range.end,
+              selectedText: range.text,
+              property,
+              value,
+              breakpoint: scope,
+              ...(sourceSelections.current[key]?.revision ? { sourceRevision: sourceSelections.current[key].revision } : {}),
+              ...(fontUrl ? { fontUrl } : {}),
+            },
+            key,
+            undefined,
+            true,
+          )
+        );
+        if (!ok) throw new Error('PREVIEW_REJECTED');
+        return true;
+      },
+    ).catch((err) => {
+      if (err?.message !== 'PREVIEW_REJECTED') console.warn('[TextSpan Style Error]:', err);
+    }).finally(() => markStyleSettlementPending(key, -1));
+  };
+
+  const updateStyle = (property: string, value: string, targetKeys?: string[]) => {
+    const propKey = property === 'textAlign' ? 'alignment' : property;
+    const activeRange = inlineTextRangeRef.current;
+    if (
+      !targetKeys
+      && selectedLayer
+      && activeRange
+      && activeRange.key === selectedLayer
+      && (INLINE_SPAN_STYLE_PROPERTIES as ReadonlySet<string>).has(propKey)
+    ) {
+      queueInlineTextSpanStyle(selectedLayer, activeRange, propKey, value);
+      return;
+    }
+    if (propKey === 'whitespace') {
+      const keys = targetKeys ?? styleTargetKeys();
+      const targetKey = keys[0];
+      const classes = (targetKey ? latestElementsRef.current[targetKey]?.classes : activeElement.classes) || '';
+      const selection = targetKey ? sourceSelections.current[targetKey] : undefined;
+      const parentLayer = selection?.parentKey ? sourceLayers.find(l => l.key === selection.parentKey) : undefined;
+      const scope = resolveEffectiveStyleScope(classes, propKey, activeBreakpoint || activeVariant || '');
+      const changes = buildWhitespaceStyleChanges(classes, value, scope, {
+        display: selection?.computed.display,
+        parentDisplay: selection?.computed.parentDisplay ?? parentLayer?.computed.display,
+        parentFlexDirection: parentLayer?.computed.flexDirection,
+        overflowX: selection?.computed.overflowX || selection?.computed.overflow,
+      });
+      queueStyleChange(changes, {
+        property: propKey,
+        value,
+        ...(changes.length > 1 ? { changes } : {}),
+      }, targetKeys);
+      return;
+    }
+    queueStyleChange([{ property: propKey, value }], { property: propKey, value }, targetKeys);
   };
 
   const applyStylePreset = (preset: { id?: string; label: string; changes: Array<{ property: string; value: string }>; fontUrl?: string }) => {
-    if (!selectedLayer || preset.changes.length === 0) return;
-    const explicitScope = activeBreakpoint || activeVariant || '';
-    const curClasses = (latestElementsRef.current[selectedLayer] || activeElement)?.classes || '';
-    const presetScope = resolveEffectiveStyleScope(curClasses, preset.changes[0].property, explicitScope);
-    const commitVisual = () => setElements((prev) => {
-      let el = prev[selectedLayer];
-      if (!el) return prev;
-      for (const ch of preset.changes) {
-        el = applyTokenSnapshot(el, ch.property, ch.value, presetScope);
-      }
-      return { ...prev, [selectedLayer]: el };
-    });
-    const fontChange = preset.changes.find(c => c.property === 'fontFamily');
-    void triggerBackendPreview('style', {
+    if (preset.changes.length === 0) return;
+    queueStyleChange(preset.changes, {
       property: preset.changes[0].property,
       value: preset.changes[0].value,
       changes: preset.changes,
       summaryLabel: `${preset.label} style`,
-      fontUrl: preset.fontUrl || (fontChange ? googleFontsStylesheetUrlForUtility(fontChange.value) || undefined : undefined),
-      utilities: preset.changes.map(c => ({ property: c.property, utility: c.value })),
-      breakpoint: presetScope,
-    }, undefined, commitVisual);
+      fontUrl: preset.fontUrl,
+    });
+  };
+
+  const handleCopyStyles = () => {
+    if (!selectedLayer) return;
+    const classes = (latestElementsRef.current[selectedLayer]?.classes ?? activeElement.classes ?? '').trim();
+    setCopiedStyles({ classes, label: activeElement.tag });
+    try { void navigator.clipboard?.writeText(classes)?.catch(() => { }); } catch { }
+    showToast('Styles copied');
+  };
+  handleCopyStylesRef.current = handleCopyStyles;
+
+  const handlePasteStyles = async () => {
+    if (!selectedLayer) return;
+    let rawClasses = copiedStyles?.classes ?? '';
+    if (!rawClasses) {
+      try {
+        rawClasses = (await navigator.clipboard?.readText()) || '';
+      } catch {
+        rawClasses = '';
+      }
+    }
+    const includeTypography = selectedLayersRef.current.length > 1
+      ? selectedLayersRef.current.every(k => capabilitiesFor({
+        tag: latestElementsRef.current[k]?.tag || 'div',
+        computed: sourceSelections.current[k]?.computed || {},
+      }).isText)
+      : activeCapabilities.isText;
+    const { changes: copiedChanges, fontUrl } = extractStyleChangesFromClasses(rawClasses, {
+      includeTypography,
+    });
+    const changes = copiedChanges.filter(change => change.property !== 'textColor' || activeCapabilities.inspector.controls.textColor.visible);
+    if (changes.length === 0) {
+      showToast('No copied styles to paste yet. Copy styles from an element first.');
+      return;
+    }
+    queueStyleChange(changes, {
+      property: changes[0].property,
+      value: changes[0].value,
+      changes,
+      summaryLabel: 'Paste styles',
+      ...(fontUrl ? { fontUrl } : {}),
+    });
+    showToast(selectedLayersRef.current.length > 1 ? `Pasted styles to ${selectedLayersRef.current.length} elements` : 'Styles pasted');
+  };
+  handlePasteStylesRef.current = handlePasteStyles;
+
+  const handleInsertAsset = async (presetId: string) => {
+    const preset = INSERTABLE_ELEMENT_PRESETS.find(item => item.id === presetId);
+    if (!preset) return;
+    await triggerBackendPreview('insert', { presetId, presetName: preset.name });
+  };
+
+  const handleClassTokenChange = (operation: 'add' | 'remove', rawToken: string) => {
+    if (!selectedLayer) return;
+    const token = rawToken.trim();
+    if (!token) return;
+    if (operationRef.current || draftReplayPromise.current || blocksReview() || undoRecoveryRef.current) {
+      showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice);
+      return;
+    }
+    const key = selectedLayer;
+    const prevSnapshot = latestElementsRef.current[key] || activeElement;
+    const prevTokens = (prevSnapshot.classes || '').split(/\s+/).filter(Boolean);
+    if (operation === 'add' && prevTokens.includes(token)) {
+      showToast(`'${token}' is already applied.`);
+      return;
+    }
+    if (operation === 'remove' && !prevTokens.includes(token)) return;
+    const nextTokens = operation === 'add'
+      ? [...prevTokens, token]
+      : prevTokens.filter(t => t !== token);
+    const nextClassString = nextTokens.join(' ');
+    const seq = (optimisticStyleSeqRef.current[key] || 0) + 1;
+    optimisticStyleSeqRef.current[key] = seq;
+    markStyleSettlementPending(key, 1);
+
+    if (usesDrafts && !draftRef.current) {
+      storeDraft({ version: 1, frames: [{ elements: latestElementsRef.current, order: childOrder, edit: null }], cursor: 0 });
+    }
+    const nextSnapshot = { ...prevSnapshot, classes: nextClassString };
+    latestElementsRef.current = { ...latestElementsRef.current, [key]: nextSnapshot };
+    setElements(prev => {
+      const el = prev[key];
+      if (!el) return prev;
+      return { ...prev, [key]: { ...el, classes: nextClassString } };
+    });
+
+    void enqueueFileOperation(
+      prevSnapshot.filePath,
+      async () => {
+        const ok = Boolean(
+          await triggerBackendPreviewRef.current(
+            'class-token',
+            { operation, token },
+            key,
+            undefined,
+            true,
+            undefined,
+            { baselineElement: prevSnapshot, seq }
+          )
+        );
+        if (!ok) throw new Error('PREVIEW_REJECTED');
+        return true;
+      },
+      {
+        onRollback: () => {
+          if (prevSnapshot && optimisticStyleSeqRef.current[key] === seq) {
+            setElements(prev => (prev[key] ? { ...prev, [key]: prevSnapshot } : prev));
+          }
+        },
+      }
+    ).catch((err) => {
+      if (err?.message !== 'PREVIEW_REJECTED') console.warn('[Class Token Error]:', err);
+    }).finally(() => markStyleSettlementPending(key, -1));
   };
 
   const updateElementProp = (
@@ -4483,50 +6125,127 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     });
   };
 
-  const beginInlineText = (key: string) => {
-    if (!usesDrafts || operationRef.current || draftReplayPromise.current || busy || blocksReview() || undoRecoveryRef.current) return;
-    const selection = sourceSelections.current[key]; if (!selection || !capabilitiesFor({ tag: selection.tagName, computed: selection.computed }).isText) return;
-
-    // Immediately enter inline text editing mode with zero latency (0ms)
-    inlineSessionRef.current = key;
-    setSelectedLayerState(key);
-    setDraftText(selection.textContent || '');
-    setIsInlineEditing(true);
-    setShowQuickActions(false);
-    inlinePropRef.current = null;
-
-    void sourceCanvas.current?.command('begin-text', selection).catch(error => {
-      inlineSessionRef.current = null;
-      setIsInlineEditing(false);
-      showToast(error.message);
-    });
+  function draftedTextSegments(selection: SourceSelection) {
+    return draftHeads(reviewRef.current)[selection.path]?.renderPatches?.find(patch =>
+      patch.before.path === selection.path && patch.before.line === selection.line && patch.before.column === selection.column && patch.textSegments)?.textSegments;
+  }
+  const beginInlineText = (key: string, range?: CanvasTextRange, started = false) => {
+    const selection = sourceSelections.current[key];
+    if (!selection) return;
+    const refuseStarted = () => {
+      if (started) void sourceCanvas.current?.command('cancel-text', selection).catch(() => {});
+    };
+    if (!usesDrafts || operationRef.current || inlineSessionRef.current || inlineCommittingRef.current || draftReplayPromise.current || busy || blocksReview() || undoRecoveryRef.current) {
+      if (inlineSessionRef.current !== key) refuseStarted();
+      return;
+    }
+    if (activeBreakpoint || activeVariant) {
+      refuseStarted();
+      showToast('Choose All sizes and the Default state to edit text.');
+      return;
+    }
+    const request = ++inlineRequestRef.current;
+    const inspectionKey = sourceInspectionKey(repositoryId, selection);
+    const selectionIsCurrent = () => request === inlineRequestRef.current && sourceSelection.current && sourceKey(sourceSelection.current) === key &&
+      sourceSelection.current.revision === selection.revision;
+    const openLiveField = (item?: InlineListTextTarget) => {
+      inlineSessionRef.current = key;
+      inlineOriginalTextRef.current = selection.textContent || '';
+      inlinePropRef.current = null;
+      inlineListTarget.current = item ?? null;
+      activeInlineInspection.current = null;
+      setInlineTextRange(range ? { key, ...range, spanClassName: range.spanClassName ?? null } : null);
+      setSelectedLayerState(key);
+      draftTextRef.current = selection.textContent || '';
+      setDraftText(selection.textContent || '');
+      setIsInlineEditing(true);
+      setShowQuickActions(false);
+      if (!started) void sourceCanvas.current?.command('begin-text', selection, { range, item }).catch(error => {
+        if (inlineSessionRef.current !== key || request !== inlineRequestRef.current) return;
+        cancelInlineText(key, false);
+        showToast(error.message);
+      });
+    };
+    if (selection.itemIndex !== undefined) {
+      if (!inspectionKey) return;
+      void inspectImportedSelection(selection, inspectionKey).then(inspection => {
+        if (!selectionIsCurrent() || operationRef.current || inlineSessionRef.current || draftReplayPromise.current) return;
+        const value = editableListValue(sourceSelection.current, inspection);
+        if (!value || hasAnotherSourceInstance(selection, sourceLayersRef.current)) {
+          showToast(inspection.reason || 'The item’s text could not be matched to an editable source value.');
+          return;
+        }
+        const { item, textContent, itemIndex, itemVariant } = value;
+        if (!item.numeric && !item.jsxLabel && !item.prefix && !item.suffix && selection.inlineTextEditable && selection.textRangeSelectable) {
+          openLiveField({ itemIndex, itemVariant, expectedText: textContent });
+        } else setEditingItem({ key: inspectionKey, range });
+      }).catch(error => {
+        if (selectionIsCurrent()) showToast(error instanceof Error ? error.message : 'Could not verify this item’s text.');
+      });
+      return;
+    }
+    if (!(selection.inlineTextEditable || selection.formattedTextEditable) || !capabilitiesFor({
+        tag: selection.tagName,
+        classes: selection.className,
+        computed: selection.computed,
+        hasNonTextChildren: selection.hasNonTextChildren,
+        textEditable: true,
+        textContent: selection.textContent,
+      }).isText) {
+      refuseStarted();
+      return;
+    }
 
     if (!textInspectionCache.current[key]) {
       prefetchTextInspection(selection);
     }
     const inspectPromise = textInspectionCache.current[key];
+    const verifiedText = inspectionKey && inspectionCache.peek(inspectionKey)?.directTextEdit;
+    if (!started && selection.instance && definitionStyleKey !== key && !verifiedText && inspectPromise) {
+      void inspectPromise.then(res => {
+        if (!selectionIsCurrent() || operationRef.current || inlineSessionRef.current || directDragRef.current || draftReplayPromise.current) return;
+        if (!res.safe) {
+          if (textInspectionCache.current[key] === inspectPromise) delete textInspectionCache.current[key];
+          if (res.error) showToast(res.error);
+          return;
+        }
+        openLiveField();
+        activeInlineInspection.current = inspectPromise;
+        inlinePropRef.current = res.prop ?? null;
+      });
+      return;
+    }
+
+    openLiveField();
     activeInlineInspection.current = inspectPromise || null;
     if (inspectPromise) {
       void inspectPromise.then(res => {
+        if (inlineSessionRef.current !== key || request !== inlineRequestRef.current) return;
         if (!res.safe) {
-          if (inlineSessionRef.current === key) {
-            cancelInlineText(key);
-            if (res.error) showToast(res.error);
-          }
+          if (textInspectionCache.current[key] === inspectPromise) delete textInspectionCache.current[key];
+          cancelInlineText(key);
+          if (res.error) showToast(res.error);
         } else if (res.prop) {
           inlinePropRef.current = res.prop;
         }
       });
     }
   };
-  const finishInlineText = async (key: string, text: string) => {
+  const finishInlineText = async (key: string, text: string, textSegments?: CanvasTextEdit) => {
     if (inlineSessionRef.current !== key) return;
-    if (['a', 'button'].includes(elements[key]?.tag)) text = text.trim();
+    const trimLabel = ['a', 'button'].includes(elements[key]?.tag);
+    const original = trimLabel ? inlineOriginalTextRef.current.trim() : inlineOriginalTextRef.current;
+    if (trimLabel) text = text.trim();
     if (!text.trim()) { cancelInlineText(key); showToast('Empty text was not applied. The previous wording is restored.'); return; }
-    if (operationRef.current) { deferredInlineCommit.current = { key, text }; return; }
+    if (text !== original && unstagedTextRef.current[key] !== text) {
+      storeUnstagedText({ ...unstagedTextRef.current, [key]: text });
+    }
+    if (operationRef.current) { deferredInlineCommit.current = { key, text, textSegments }; return; }
+    const listTarget = inlineListTarget.current;
+    inlineListTarget.current = null;
     inlineSessionRef.current = null; setIsInlineEditing(false); setDraftText(text);
-    teardownIframeEditable();
-    if (text === elements[key]?.text) {
+    setInlineTextRange(null);
+    if (text === original) {
       if (queuedSelectionRef.current !== undefined) {
         const next = queuedSelectionRef.current;
         queuedSelectionRef.current = undefined;
@@ -4542,19 +6261,61 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       return;
     }
 
-    if (activeInlineInspection.current) {
-      const res = await activeInlineInspection.current;
-      activeInlineInspection.current = null;
-      if (!res.safe) return;
-      if (res.prop) inlinePropRef.current = res.prop;
-    }
-    delete textInspectionCache.current[key];
-
     inlineCommittingRef.current = true; setInlineCommitKey(key);
-    const prop = inlinePropRef.current?.key === key ? inlinePropRef.current : null; inlinePropRef.current = null;
-    void triggerBackendPreview(prop ? 'component' : 'text', { value: text, ...(prop ? { property: prop.property, owner: prop.owner, definition: prop.definition } : {}) }, key, () => setElements(previous => ({ ...previous, [key]: { ...previous[key], text } }))).then(async success => {
-      if (!success) await sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]);
-    }).catch(error => showToast(error.message)).finally(() => {
+    const selection = sourceSelections.current[key];
+    const documentId = currentBridgeDocRef.current;
+    const drag = directDragRef.current;
+    const resize = drag?.desktop && drag.type === 'resize' && drag.key === key ? drag : null;
+    const inspection = activeInlineInspection.current ?? undefined;
+    activeInlineInspection.current = null;
+    const knownProp = inlinePropRef.current?.key === key ? inlinePropRef.current : null;
+    inlinePropRef.current = null;
+    const stageText = async (result: Awaited<typeof inspection>) => {
+      if (!sourceReadyRef.current || currentBridgeDocRef.current !== documentId) {
+        setSaveRequested(false);
+        showToast('The preview reconnected before this text could be staged. Your wording is available in the toolbar.');
+        return;
+      }
+      if (result && !result.safe) {
+        setSaveRequested(false);
+        cancelInlineText(key);
+        if (result.error) showToast(result.error);
+        return;
+      }
+      delete textInspectionCache.current[key];
+
+      const prop = result?.prop ?? knownProp;
+      const success = await triggerBackendPreviewRef.current(listTarget ? 'list-data' : prop ? 'component' : 'text', {
+        value: text, textSegments, breakpoint: '', ...listTarget, ...(prop ? { property: prop.property, owner: prop.owner, definition: prop.definition } : {}),
+      }, key, () => setElements(previous => ({ ...previous, [key]: { ...previous[key], text } })), true);
+      if (!success) {
+        setSaveRequested(false);
+        if (currentBridgeDocRef.current === documentId) await sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]);
+      }
+    };
+    try {
+      if (resize) {
+        // Queue the wording now, but keep all draft writes off the pointer path.
+        resize.inlineTextPending = true;
+        await enqueueFileOperation(resize.filePath, async () => {
+          await waitForActiveDragEnd(key);
+          await stageText(await inspection);
+        });
+      } else {
+        const filePath = selection?.path ?? latestElementsRef.current[key]?.filePath;
+        if (!filePath) throw new Error('Select the source text again before editing.');
+        if (selection?.instance) {
+          const result = await inspection;
+          const ownerFile = (result?.prop ?? knownProp)?.owner?.filePath;
+          await enqueueFileOperation(ownerFile ?? filePath, () => stageText(result));
+        } else {
+          await enqueueFileOperation(filePath, async () => stageText(await inspection));
+        }
+      }
+    } catch (error) {
+      setSaveRequested(false);
+      showToast(error instanceof Error ? error.message : 'Could not stage the text edit.');
+    } finally {
       inlineCommittingRef.current = false; setInlineCommitKey(null);
       if (queuedSelectionRef.current !== undefined) {
         const next = queuedSelectionRef.current;
@@ -4568,29 +6329,73 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           void sourceCanvas.current?.command('select', null).catch(() => { });
         }
       }
-    });
+    }
   };
-  const cancelInlineText = (key: string) => {
+  const cancelInlineText = (key: string, notifyPreview = true) => {
+    inlineRequestRef.current++;
     inlinePropRef.current = null;
+    inlineListTarget.current = null;
     activeInlineInspection.current = null;
     deferredInlineCommit.current = null;
     inlineSessionRef.current = null; setIsInlineEditing(false); setDraftText(elements[key]?.text || '');
-    teardownIframeEditable();
-    void sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]).catch(() => { });
+    setInlineTextRange(null);
+    if (notifyPreview) void sourceCanvas.current?.command('cancel-text', sourceSelections.current[key]).catch(() => { });
   };
   useEffect(() => {
     if (busy || operationRef.current || !deferredInlineCommit.current) return;
     const commit = deferredInlineCommit.current; deferredInlineCommit.current = null;
-    finishInlineText(commit.key, commit.text);
+    finishInlineText(commit.key, commit.text, commit.textSegments);
   }, [busy]);
-  const receiveSourceText = (type: string, selection?: SourceSelection, text?: string, shift?: boolean) => {
-    if (type === 'text-draft') { setDraftText(text || ''); return; }
-    if (type === 'text-commit' && selection) { finishInlineText(sourceKey(selection), text || ''); return; }
-    if (type === 'text-cancel' && selection) { cancelInlineText(sourceKey(selection)); return; }
-    if (type === 'text-request' && selection) { sourceSelections.current[sourceKey(selection)] = selection; receiveSourceSelection(selection); beginInlineText(sourceKey(selection)); return; }
+  const receiveSourceText = (type: string, selection?: SourceSelection, text?: string, shift?: boolean, extra?: any, details?: { started?: boolean; textSegments?: CanvasTextEdit }) => {
+    if (type === 'text-selection' && selection) {
+      const key = sourceKey(selection);
+      if (!extra || typeof extra.start !== 'number' || typeof extra.end !== 'number' || typeof extra.text !== 'string') {
+        if (inlineTextRangeRef.current?.key === key) setInlineTextRange(null);
+        return;
+      }
+      setInlineTextRange({
+        key,
+        start: extra.start,
+        end: extra.end,
+        text: extra.text,
+        spanClassName: typeof extra.spanClassName === 'string' ? extra.spanClassName : null,
+      });
+      return;
+    }
+    if (type === 'text-draft') {
+      setInlineTextRange(null);
+      draftTextRef.current = text || '';
+      setDraftText(text || '');
+      if (selectedLayer) {
+        const liveEl = findSourceElementInDocument(sourceCanvas.current?.getDocument?.(), sourceSelections.current[selectedLayer]);
+        const liveView = liveEl?.ownerDocument?.defaultView;
+        if (liveEl && liveView) {
+          const st = liveView.getComputedStyle(liveEl);
+          const ov = st.overflowWrap === 'normal' && st.wordBreak !== 'break-all' && st.whiteSpace !== 'nowrap' && liveEl.scrollWidth > liveEl.clientWidth + 2;
+          setSelectedTextOverflows(prev => prev === ov ? prev : ov);
+        }
+      }
+      return;
+    }
+    if (type === 'text-commit' && selection) { finishInlineText(sourceKey(selection), text || '', details?.textSegments); return; }
+    if (type === 'text-cancel' && selection) {
+      const key = sourceKey(selection);
+      if (inlineSessionRef.current === key) cancelInlineText(key, false);
+      return;
+    }
+    if (type === 'text-request' && selection) {
+      receiveSourceSelection(selection);
+      const range = extra && Number.isInteger(extra.start) && Number.isInteger(extra.end) && typeof extra.text === 'string'
+        ? { start: extra.start, end: extra.end, text: extra.text } : undefined;
+      beginInlineText(sourceKey(selection), range, details?.started);
+      return;
+    }
     if (type === 'save-request') { saveTextRef.current = null; setSaveRequested(true); return; }
     if (type === 'shortcut') {
+      if (text === 'alt-mod-c') { handleCopyStylesRef.current(); return; }
+      if (text === 'alt-mod-v') { void handlePasteStylesRef.current(); return; }
       if (text === 'Escape') {
+        if (contextMenuRef.current) { setContextMenu(null); return; }
         if (directDragRef.current) { cancelActiveDragRef.current?.(); return; }
         if (destinationSource.current) cancelDestination();
         else if (windowMode && (windowPanel || rightDockTool !== null)) {
@@ -4613,12 +6418,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
   const reorderSibling = (direction: 'earlier' | 'later') => {
     if (!selectedLayer) return;
-    const selection = sourceSelections.current[selectedLayer]; if (!selection?.parentKey) return;
-    const all = sourceLayers.filter(layer => layer.parentKey === selection.parentKey && layer.path === selection.path);
-    const siblings = all.filter(layer => (layer.computed.order || '0') === (selection.computed.order || '0'));
-    const index = siblings.findIndex(layer => layer.key === selectedLayer), next = siblings[index + (direction === 'earlier' ? -1 : 1)];
+    const order = canvasReorderContext(selectedLayer, sourceSelections.current[selectedLayer], sourceLayers);
+    if (!order) return;
+    const next = order.siblingsInOrder[order.selfIndex + (direction === 'earlier' ? -1 : 1)];
     if (!next) return;
-    void triggerBackendPreview('reorder', { targetIndex: all.findIndex(layer => layer.key === next.key) });
+    void triggerBackendPreview('reorder', { targetIndex: order.allSiblings.findIndex(layer => layer.key === next.key) });
   };
 
   const nudgeTranslation = (direction: 'up' | 'down' | 'left' | 'right', step = 4) => {
@@ -4632,15 +6436,29 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     const computed = selectedLayer ? sourceSelections.current[selectedLayer]?.computed : undefined;
     const isOutOfFlow = computed?.position === 'absolute' || computed?.position === 'fixed';
 
-    if (isOutOfFlow) {
-      try {
-        const base = readTranslation(activeElement.classes);
+    if (isOutOfFlow && !freeMove) { showToast('Enable Free Move to change the position of this element.'); return; }
+    if (freeMove) {
+      if (computed?.display === 'inline' && activeElement.tag !== 'img') {
+        showToast('Free Move needs a box. Move the containing element or use flow spacing.');
+        return;
+      }
+      const key = selectedLayer;
+      const documentId = currentBridgeDocRef.current;
+      const nudge = async () => {
+        if (usesDrafts && (!sourceReadyRef.current || currentBridgeDocRef.current !== documentId)) {
+          showToast('The preview reconnected before this edit could be staged. Try the edit again.');
+          return;
+        }
+        const current = sourceSelections.current[key];
+        const base = readTranslation(current?.className ?? activeElement.classes, current?.inlineTranslate);
         const next = vecAdd(base, {
           x: direction === 'left' ? -step : direction === 'right' ? step : 0,
           y: direction === 'up' ? -step : direction === 'down' ? step : 0,
         });
-        void triggerBackendPreview('move', next);
-      } catch (error) { showToast(error instanceof Error ? error.message : 'This element cannot be moved safely.'); }
+        return triggerBackendPreview('move', next, key, undefined, usesDrafts);
+      };
+      const queued = usesDrafts ? enqueueFileOperation(activeElement.filePath, nudge) : nudge();
+      void queued.catch(error => showToast(error instanceof Error ? error.message : 'This element cannot be moved safely.'));
     } else {
       // Swap translate-y out for margin/gap in flow layout so elements push each other instead of overlapping!
       void triggerBackendPreview('nudge', { direction, stepSize: step >= 16 ? 'big' : 'normal' });
@@ -4703,24 +6521,127 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     '9xl': 128,
   };
 
+  const activeFormattingTokens = () => {
+    const range = inlineTextRangeRef.current;
+    if (selectedLayer && range && range.key === selectedLayer) {
+      return (range.spanClassName || '').split(/\s+/).filter(Boolean);
+    }
+    return scopeTokens(activeElement.classes);
+  };
+
+  const pendingFormattingValue = (property: string) => selectedLayer
+    ? pendingOptimisticChangesRef.current[selectedLayer]?.get(property)?.value : undefined;
+
   const toggleBold = () => {
-    const isBold = Number(previewStyleFor(activeElement).fontWeight) >= 700 || (!activeVariant && ['Bold', 'Extra Bold'].includes(activeElement.fontWeight)) || scopeTokens(activeElement.classes).some(token => ['font-bold', 'font-extrabold', 'font-black'].includes(token));
-    const nextVal = isBold ? 'font-normal' : 'font-bold';
-    updateStyle('fontWeight', nextVal);
+    const range = inlineTextRangeRef.current;
+    const isRange = Boolean(selectedLayer && range && range.key === selectedLayer);
+    const active = isRange
+      ? activeFormattingTokens().some(token => ['font-bold', 'font-extrabold', 'font-black'].includes(token))
+      : isBold;
+    updateStyle('fontWeight', active ? 'font-normal' : 'font-bold');
   };
 
   const toggleItalic = () => {
-    const isItalic = scopeTokens(activeElement.classes).includes('italic');
-    const nextVal = isItalic ? 'not-italic' : 'italic';
+    const nextVal = (inlineTextRangeRef.current?.key === selectedLayer ? activeFormattingTokens().includes('italic') : isItalic) ? 'not-italic' : 'italic';
     updateStyle('fontStyle', nextVal);
   };
 
   const toggleUnderline = () => {
-    const isUnderline = scopeTokens(activeElement.classes).includes('underline');
-    const nextVal = isUnderline ? 'no-underline' : 'underline';
+    const nextVal = (inlineTextRangeRef.current?.key === selectedLayer ? activeFormattingTokens().includes('underline') : isUnderline) ? 'no-underline' : 'underline';
     updateStyle('textDecoration', nextVal);
   };
 
+  const selectedParent = sourceLayers.find(layer => layer.key === selectedSource?.parentKey);
+  const selectedSize = selectedSource?.rect;
+  const flexSiblingWidths = selectedParent?.computed.display?.includes('flex') && selectedParent.computed.flexDirection?.startsWith('row')
+    ? sourceLayers.filter(layer => layer.parentKey === selectedParent.key).map(layer => [layer.key, layer.rect.width, layer.computed.marginLeft, layer.computed.marginRight])
+    : undefined;
+  const resizeScopeKey = selectedSource && selectedLayer ? JSON.stringify([
+    selectedLayer, selectedSource.revision, selectedSource.parentKey, selectedSource.computed.display,
+    selectedSource.computed.position, selectedSource.computed.direction, selectedSource.computed.parentDisplay,
+    selectedParent?.computed.flexDirection, actualViewportWidth, activeBreakpoint, activeVariant,
+  ]) : '';
+  const resizeKey = selectedSource && resizeScopeKey ? JSON.stringify([
+    resizeScopeKey, selectedSource.className, selectedSource.textContent, selectedSize?.width, selectedSize?.height,
+    selectedSource.computed.minWidth, selectedSource.computed.maxWidth,
+    selectedSource.computed.minHeight, selectedSource.computed.maxHeight,
+    selectedSource.projected, selectedParent?.rect.width, selectedParent?.rect.height, selectedParent?.className, flexSiblingWidths, pendingEdit?.id,
+  ]) : '';
+  const resizeSourceBlocked = layoutSourceBlocked || tailwindVerified === false && !inlineLayoutEditable || selectionHasAnotherInstance && !editingDefinitionStyles;
+  const canProbeResize = inlineLayoutEditable || tailwindVerified !== false && (!repositoryId || selectedSource?.sourceSizeEditable === true || currentInspection?.safeToEdit === true);
+  const resizeMeasurementReady = selectedSource?.canMeasureResize === true && !selectedSource.projected;
+  const [resizeAdmissions, setResizeAdmissions] = useState(() => new Map<string, { key: string; layout: HorizontalResizeLayout }>());
+  const resizeDocumentRef = useRef(0);
+  // A draft can change the geometry and defer probing while its live edit is held.
+  // Keep the last measurement for this source and layout context across reselection.
+  const admission = resizeAdmissions.get(resizeScopeKey);
+  const resizeMeasured = admission?.key === resizeKey;
+  const admittedResize = sourceReady && !resizeSourceBlocked && selectedLayers.length <= 1 && resizeMeasurementReady
+    ? admission?.layout : undefined;
+  const pendingResizeSettlement = Boolean(
+    selectedLayer && (
+      (pendingStyleSettlements[selectedLayer] ?? 0) > 0 ||
+      pendingDirectStyleRef.current[selectedLayer] ||
+      pendingOptimisticChangesRef.current[selectedLayer]?.size
+    )
+  );
+  useEffect(() => {
+    if (!sourceReady || !selectedLayer || !resizeKey || resizeSourceBlocked || !canProbeResize || !resizeMeasurementReady || resizeMeasured || isResizing || pendingResizeSettlement || directDragRef.current || selectedLayers.length > 1) return;
+    const selection = sourceSelections.current[selectedLayer];
+    if (!selection?.canMeasureResize || selection.projected) return;
+    const display = selection.computed.display;
+    const caps = capabilitiesFor({ tag: selection.tagName, classes: selection.className, computed: selection.computed,
+      textContent: selection.textContent, hasNonTextChildren: selection.hasNonTextChildren,
+      hasInspectableButtonPart: selection.hasInspectableButtonPart });
+    if (!caps.handles.visible.length) return;
+    let cancelled = false;
+    const documentRevision = resizeDocumentRef.current;
+    void (async () => {
+      if (!repositoryId && selection.sourceSizeEditable !== true) {
+        const check = await inspectElementAPI({ filePath: selection.path, line: selection.line,
+          column: selection.column, tagName: selection.tagName, elementId: selection.elementId, includeUndoTarget: false });
+        if (!check.found || !check.safeToEdit || check.line !== selection.line || check.column !== selection.column) return;
+      }
+      if (cancelled || sourceKey(selection) !== selectedLayer) return;
+      const parent = sourceLayersRef.current.find(layer => layer.key === selection.parentKey);
+      const classes = selection.className;
+      const probe = buildResizeProbe({
+        classes,
+        width: selection.rect.width,
+        tag: selection.tagName,
+        archetype: caps.archetype,
+        isMedia: caps.isMedia,
+        isText: caps.archetype === 'text',
+        display,
+        parentDisplay: selection.computed.parentDisplay,
+        parentFlexDirection: parent?.computed.flexDirection,
+        flexBasis: selection.computed.flexBasis,
+        maxHeight: selection.computed.maxHeight,
+      });
+      if (display === 'none' || display === 'contents') return;
+      const measureReply = await sourceCanvas.current?.command('measure-resize', selection, { probe });
+      if (measureReply?.resizeDeferred) {
+        window.setTimeout(() => { if (!cancelled) setResizeProbeRetry(value => value + 1); }, 60);
+        return;
+      }
+      const layout = measureReply?.resizeLayout;
+      if (!cancelled && documentRevision === resizeDocumentRef.current && layout &&
+        !(pendingStyleSettlementRef.current[selectedLayer] > 0) &&
+        !pendingDirectStyleRef.current[selectedLayer] &&
+        !pendingOptimisticChangesRef.current[selectedLayer]?.size) setResizeAdmissions(previous => {
+        const next = new Map(previous);
+        next.delete(resizeScopeKey);
+        next.set(resizeScopeKey, { key: resizeKey, layout });
+        if (next.size > 32) next.delete(next.keys().next().value!);
+        return next;
+      });
+    })().catch(() => {
+      if (!cancelled) window.setTimeout(() => { if (!cancelled) setResizeProbeRetry(value => value + 1); }, 150);
+    });
+    return () => { cancelled = true; };
+  }, [sourceReady, selectedLayer, selectedLayers.length, resizeScopeKey, resizeKey, resizeSourceBlocked, canProbeResize, resizeMeasurementReady, resizeMeasured, isResizing, pendingResizeSettlement, resizeProbeRetry, repositoryId]);
+
+  const aspectLockOverride = selectedLayer ? aspectLockOverrides[selectedLayer] : undefined;
   const activeCapabilities: ElementCapabilities = useMemo(() => {
     const sel = selectedLayer ? sourceSelections.current[selectedLayer] : undefined;
     const parentLayer = sel?.parentKey ? sourceLayers.find(l => l.key === sel.parentKey) : undefined;
@@ -4732,13 +6653,32 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         classes: activeElement.classes || '',
         rect: sel?.rect,
         computed: sel?.computed || {},
-        instance: activeElement.instance,
+        projected: sel?.projected,
+        layoutEditable: !layoutSourceBlocked,
+        resizeMeasurement: admittedResize?.resize,
+        hasInspectableButtonPart: sel?.hasInspectableButtonPart,
+        hasNonTextChildren: sel?.hasNonTextChildren,
+        textEditable: (currentInspection?.textEditable !== false || Boolean(currentInspection?.propSource)) && sel?.inlineTextEditable !== false,
+        textContent: sel?.textContent,
+        textColorEditable: selectedLayers.length > 1
+          ? selectedLayers.every(key => selectionAcceptsTextColor(sourceSelections.current[key], latestElementsRef.current[key]))
+          : sel?.textColorEditable,
+        instance: directDefinitionKey ? undefined : activeElement.instance,
+        safeToEdit: selectionRestriction ? false : (currentInspection?.found && !currentInspection.safeToEdit ? false : undefined),
+        refusalReason: selectionRestriction || (currentInspection?.found && !currentInspection.safeToEdit ? currentInspection.reason : undefined),
+        tailwindAvailable: tailwindVerified,
+        inlineStyleEditable: currentInspection?.inlineStyleEditable,
+        cssModuleClass: currentInspection?.cssModuleClass,
         editingDefinitionStyles: Boolean(editingDefinitionStyles),
         componentInstancesCount: selectedLayer ? sourceLayers.find(l => l.key === selectedLayer)?.instances : undefined,
         parentLayout: parentLayer ? { display: parentLayer.computed?.display, flexDirection: parentLayer.computed?.flexDirection, rect: parentLayer.rect } : undefined,
       },
       {
-        zoom: selectedLayer ? resolveStageScale(selectedLayer) : (typeof canvasZoom === 'number' ? canvasZoom : 1),
+        zoom: canvasScale,
+        touchControls,
+        previewStaticLayout,
+        previewStaticResize,
+        sourceOwnershipPending: awaitingSourceOwnership,
         viewportWidth: (actualViewportWidth > 0 ? actualViewportWidth : null) ?? viewportWidth ?? 1280,
         activeBreakpoint,
         activeVariant,
@@ -4746,45 +6686,69 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         repositoryId,
         inlineEditing: isInlineEditing,
         draggingMove: isDraggingMove,
+        freeMove: freeMove && !isInlineEditing,
         resizing: isResizing,
         busy: busy || isApplying,
         reviewBlocking,
         destinationMode,
         viewportChanging,
         scopeLoading,
-        aspectLockOverride: selectedLayer ? aspectLockOverrides.current[selectedLayer] : undefined,
+        multiSelectedCount: selectedLayers.length,
+        aspectLockOverride,
         currentVariant: selectedLayer ? previousVariantRef.current[selectedLayer] : undefined,
+        requireResizeMeasurement: true,
       }
     );
-  }, [selectedLayer, activeElement, activeBreakpoint, activeVariant, usesDrafts, repositoryId, isInlineEditing, isDraggingMove, isResizing, busy, isApplying, reviewBlocking, destinationMode, viewportChanging, scopeLoading, actualViewportWidth, viewportWidth, canvasZoom, editingDefinitionStyles, sourceLayers]);
+  }, [selectedLayer, selectedLayers, activeElement, activeBreakpoint, activeVariant, usesDrafts, repositoryId, isInlineEditing, isDraggingMove, freeMove, isResizing, busy, isApplying, reviewBlocking, destinationMode, viewportChanging, scopeLoading, actualViewportWidth, viewportWidth, canvasScale, touchControls, previewStaticLayout, previewStaticResize, awaitingSourceOwnership, editingDefinitionStyles, directDefinitionKey, selectionRestriction, layoutSourceBlocked, sourceLayers, admittedResize, currentInspection, tailwindVerified, aspectLockOverride]);
+  activeCapabilitiesRef.current = activeCapabilities;
+  const widthResizeEdge = activeCapabilities.handles.plans.e ? 'e' : activeCapabilities.handles.plans.w ? 'w' : null;
   const openDefinitionStyles = async () => {
     const key = selectedLayer, selection = key ? sourceSelections.current[key] : undefined;
-    if (!key || !selection?.instance || operationRef.current || busy || isApplying || blocksReview() || moveGesture.current || resizeGesture.current) return;
+    if (!key || !selection?.instance || operationRef.current || busy || isApplying || blocksReview() || directDragRef.current) return;
     operationRef.current = true; setBusy(true);
     try {
-      const inspection = await inspectElementAPI({ repositoryId, filePath: selection.path, line: selection.line, column: selection.column, elementId: selection.elementId, tagName: selection.tagName });
-      if (!inspection.found || !inspection.safeToEdit) { showToast(inspection.reason || 'This definition cannot be edited safely. Nothing was changed.'); return; }
-      if (sourceSelection.current && sourceKey(sourceSelection.current) === key) setDefinitionStyleKey(key);
+      const elementId = repositoryId ? undefined : selection.elementId;
+      const inspection = await inspectElementAPI({ repositoryId, filePath: selection.path, line: selection.line, column: selection.column, elementId, tagName: selection.tagName });
+      const exactLocation = Boolean(elementId) || (inspection.line === selection.line && inspection.column === selection.column);
+      if (!inspection.found || !inspection.safeToEdit || !exactLocation || inspection.tagName !== selection.tagName) { showToast(inspection.reason || 'This definition cannot be edited safely. Nothing was changed.'); return; }
+      if (sourceSelection.current && sourceKey(sourceSelection.current) === key) {
+        delete textInspectionCache.current[key];
+        setDefinitionStyleKey(key);
+      }
     } catch (error) { showToast(error instanceof Error ? error.message : 'The definition could not be inspected.'); }
     finally { operationRef.current = false; setBusy(false); }
   };
   const currentGapClass = activeElement.classes.match(/gap-(\d+)/)?.[0] || 'gap-2';
   const currentGapLabel = currentGapClass.replace('gap-', '');
-  const isBold = Number(previewStyleFor(activeElement).fontWeight) >= 700 || (!activeVariant && ['Bold', 'Extra Bold'].includes(activeElement.fontWeight)) || scopeTokens(activeElement.classes).some(token => ['font-bold', 'font-extrabold', 'font-black'].includes(token));
-  const isItalic = scopeTokens(activeElement.classes).includes('italic');
-  const isUnderline = scopeTokens(activeElement.classes).includes('underline');
+  const pendingWeight = pendingFormattingValue('fontWeight');
+  const isBold = pendingWeight ? ['font-bold', 'font-extrabold', 'font-black'].includes(pendingWeight)
+    : Number(previewStyleFor(activeElement).fontWeight) >= 700 || (!activeVariant && ['Bold', 'Extra Bold'].includes(activeElement.fontWeight)) || scopeTokens(activeElement.classes).some(token => ['font-bold', 'font-extrabold', 'font-black'].includes(token));
+  const isItalic = (pendingFormattingValue('fontStyle') ?? selectedSource?.computed.fontStyle ?? scopeTokens(activeElement.classes).find(token => token === 'italic')) === 'italic';
+  const isUnderline = (pendingFormattingValue('textDecoration') ?? selectedSource?.computed.textDecorationLine ?? scopeTokens(activeElement.classes).find(token => token === 'underline'))?.split(/\s+/).includes('underline') ?? false;
 
   // Responsive artboard width
-  const artboardWidth = viewportWidth ? `${viewportWidth}px` : breakpoint === 'mobile' ? '375px' : breakpoint === 'tablet' ? '768px' : '100%';
+  const responsiveWidth = viewportWidth ?? (breakpoint === 'mobile' ? 375 : breakpoint === 'tablet' ? 768 : undefined);
+  const artboardWidth = responsiveWidth ? `${responsiveWidth}px` : '100%';
 
   // Contextual formatting controls share the inspector's neutral surfaces.
-  const renderMoveControl = () => {
+  const renderMoveControl = (previewOwnsMove: boolean) => {
     const supported = activeCapabilities.move.dragEnabled;
     const disabled = busy || isApplying || isResizing || reviewBlocking || Boolean(uncertainUndoId) || !supported;
+    const order = selectedLayer ? canvasReorderContext(selectedLayer, selectedSource, sourceLayers) : undefined;
+    const position = selectedSource?.computed.position;
+    const needsFreeMove = position === 'absolute' || position === 'fixed';
+    const reorderHint = order ? reorderDragInstruction(order) : '';
+    const freeMoveHint = touchControls ? 'Enable Free Move to drag in any direction.'
+      : 'Enable Free Move or hold Alt or Option before dragging. Hold Ctrl or Cmd for 1 px precision.';
+    const dragHint = touchControls ? 'Drag to move freely. Tap for arrow controls.'
+      : 'Drag to move freely. Hold Ctrl or Cmd for 1 px precision. Click for arrow controls.';
+    const hint = !supported ? activeCapabilities.move.dragReason : freeMove
+      ? dragHint
+      : [reorderHint, freeMoveHint].filter(Boolean).join(' ');
     return (
       <div ref={moveControlRef} className={reviewStyles.moveControl} onClick={event => event.stopPropagation()}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setMoveOpen(false); }}>
-        <button type="button" className={reviewStyles.moveTrigger} aria-label="Move element" aria-expanded={moveOpen}
+        {!previewOwnsMove && <button type="button" className={reviewStyles.moveTrigger} aria-label="Move element" aria-expanded={moveOpen} title={hint}
           aria-pressed={moveArmed || Boolean(liveMove)} onPointerDown={event => { if (selectedLayer) startDragMove(selectedLayer, event); }}
           aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight" aria-describedby="selection-move-hint"
           onKeyDown={event => {
@@ -4794,45 +6758,162 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             event.preventDefault(); event.stopPropagation();
             if (!event.repeat && !disabled) { setMoveOpen(false); nudgeTranslation(direction); }
           }}
-          aria-controls="selection-move-controls" disabled={disabled} onClick={() => { if (moveClickSuppressed.current) { moveClickSuppressed.current = false; return; } setMoveOpen(value => !value); }}>
-          <Move size={15} /><span className="sr-only">Move</span>
-        </button>
-        <span id="selection-move-hint" className="sr-only">{!supported ? 'Move is available with All sizes and the Default state' : 'Drag to move this element and its contents. Click for arrow controls. Shift locks an axis. Escape cancels.'}</span>
+          aria-controls="selection-move-controls" disabled={disabled} onClick={event => {
+            const suppress = moveClickSuppressed.current;
+            moveClickSuppressed.current = false;
+            if (!suppress || event.detail === 0) setMoveOpen(value => !value);
+          }}>
+          <span className={reviewStyles.moveTab} aria-hidden="true" />
+          <CanvasControlIcon paths={MOVE_ICON_PATHS} strokeWidth={2} className={reviewStyles.moveIcon} size={MOVE_TAB_FACE.icon} />
+        </button>}
+        <span id="selection-move-hint" className="sr-only">{hint} Escape cancels.</span>
         {moveOpen && <div id="selection-move-controls" className={reviewStyles.movePopover} role="group" aria-label="Move selected element">
-          <div className={reviewStyles.moveHeading}><span>Move element</span><span>4 px steps</span></div>
+          <div className={reviewStyles.moveHeading}><span>Move element</span><span>{freeMove ? '4 px steps' : 'Flow spacing'}</span></div>
+          <button type="button" className={reviewStyles.freeMoveToggle} aria-pressed={freeMove} disabled={disabled} onClick={() => setFreeMove(value => !value)}>Free Move</button>
           <div className={reviewStyles.movePad}>
             {([
               ['up', ArrowUp, 'Move up'], ['left', ArrowLeft, 'Move left'],
               ['down', ArrowDown, 'Move down'], ['right', ArrowRight, 'Move right'],
             ] as const).map(([direction, Icon, label]) => <button type="button" key={direction} aria-label={label}
-              data-direction={direction} disabled={disabled} onClick={() => { setMoveOpen(false); nudgeTranslation(direction); }}><Icon size={16} /></button>)}
+              data-direction={direction} disabled={disabled || needsFreeMove && !freeMove} onClick={() => { setMoveOpen(false); nudgeTranslation(direction); }}><Icon size={16} /></button>)}
           </div>
-          <p>Preview a step. Apply when it feels right.</p>
+          {!freeMove && <p>{hint}</p>}
         </div>}
       </div>
     );
   };
 
+  const forwardPreviewWheel = (event: React.WheelEvent<HTMLElement>) => {
+    if (!sourceWindowMode || directDragRef.current || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof Element && event.target.closest('[data-formatting-details], select, input, textarea')) return;
+    sourceCanvas.current?.scrollViewport?.(event.deltaX, event.deltaY, event.deltaMode);
+  };
+
   const renderHUDBar = () => {
+    const locked = busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || destinationMode || viewportChanging || awaitingSourceOwnership || Boolean(activeBreakpoint) && scopeLoading;
+    const outerCorners = outerCornerLayer && !isInlineEditing && (
+      <button type="button" className={reviewStyles.editTextControl} disabled={locked}
+        title="Select the container that defines the outer corners"
+        onClick={() => {
+          if (operationRef.current || directDragRef.current || inlineSessionRef.current) return;
+          void sourceCanvas.current?.command('select', outerCornerLayer).catch(error => showToast(error.message));
+        }}>Outer corners</button>
+    );
+    const listValue = editableListValue(selectedSource, currentInspection);
+    if (selectedLayer && selectedInspectionKey && selectionRestriction && !selectionHasAnotherInstance && listValue) {
+      if (isInlineEditing && inlineSessionRef.current === selectedLayer) return null;
+      const { item, textContent, itemIndex, itemVariant, value } = listValue;
+      return createPortal(
+        <div ref={attachFormatting} role="toolbar" aria-label="List item data" className={reviewStyles.floatingFormatting} onWheel={forwardPreviewWheel}
+          onClick={event => event.stopPropagation()}>
+          {editingItem?.key === selectedInspectionKey ? (
+            <form key={selectedInspectionKey} className={reviewStyles.formattingBar} onSubmit={event => {
+              event.preventDefault();
+              const value = new FormData(event.currentTarget).get('value');
+              if (typeof value !== 'string') return;
+              void triggerBackendPreview('list-data', { itemIndex, itemVariant, value, expectedText: textContent }, selectedLayer).then(success => {
+                if (success) setEditingItem(null);
+              });
+            }} onKeyDown={event => {
+              if (event.key === 'Escape') { event.stopPropagation(); setEditingItem(null); }
+            }}>
+              {item.numeric && <span className="pl-2 text-xs capitalize text-slate-600">{item.field}</span>}
+              {item.prefix && <span className="pl-1 text-xs text-slate-600">{item.prefix}</span>}
+              <input autoFocus name="value" aria-label={item.numeric ? 'Item amount' : item.jsxLabel ? 'Label text' : 'Item text'} required maxLength={2000}
+                defaultValue={value} inputMode={item.numeric ? 'decimal' : 'text'} disabled={locked}
+                onFocus={event => {
+                  const range = editingItem.range;
+                  if (!range) return;
+                  const start = range.start - item.prefix.length;
+                  const end = range.end - item.prefix.length;
+                  if (start >= 0 && end <= value.length && value.slice(start, end) === range.text) event.currentTarget.setSelectionRange(start, end);
+                }}
+                className={`${item.numeric ? 'w-20' : 'w-48'} rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900`} />
+              {item.suffix && <span className="text-xs text-slate-600">{item.suffix}</span>}
+              <button type="submit" disabled={locked}>Preview</button>
+              <button type="button" onClick={() => setEditingItem(null)} disabled={locked}>Cancel</button>
+            </form>
+          ) : (
+            <div className={reviewStyles.formattingBar}>
+              <button type="button" className={reviewStyles.editTextControl} onMouseDown={event => event.preventDefault()}
+                onClick={() => beginInlineText(selectedLayer, inlineTextRange?.key === selectedLayer ? inlineTextRange : undefined)}
+                disabled={locked}><Pencil size={13} />{item.jsxLabel ? 'Edit label' : item.numeric ? 'Edit item data' : 'Edit text'}</button>
+            </div>
+          )}
+        </div>, document.body);
+    }
+    if (selectedLayer && selectionRestriction) {
+      const item = currentInspection?.listData;
+      const checkingItem = selectedSource?.itemIndex !== undefined && !currentInspection;
+      const hasItemText = currentInspection?.code !== 'SOURCE_CHANGED' && selectionRepeats && sourceLayers.some(layer =>
+        layer.parentKey === selectedLayer && layer.itemIndex !== undefined && layer.itemVariant !== undefined && /^(?:h[1-6]|p)$/.test(layer.tagName));
+      const reason = checkingItem ? 'Checking this item’s text…' : item?.jsxLabel && !selectionHasAnotherInstance && !selectedSource?.itemLabel
+        ? selectedSource?.itemLabel === undefined ? 'Update the project’s editing adapter to edit this label.' : 'The rendered label does not match its source.'
+        : hasItemText ? 'These items share one layout. Select the text inside this item to edit its value.' : selectionRestriction;
+      const location = selectedSource && currentInspection?.code !== 'SOURCE_CHANGED' && `${selectedSource.path}:${selectedSource.line}:${selectedSource.column}`;
+      return createPortal(
+        <div ref={attachFormatting} className={reviewStyles.floatingFormatting} onWheel={forwardPreviewWheel}
+          onClick={event => event.stopPropagation()}>
+          <div className={reviewStyles.formattingBar}>
+            <span role="status" className="px-2 text-xs text-slate-700">{reason}</span>
+            {!checkingItem && location && <button type="button" className={reviewStyles.editTextControl} title={location} onClick={async () => {
+              try { await navigator.clipboard.writeText(location); showToast('Source location copied.'); }
+              catch { showToast(location); }
+            }}><Copy size={13} />Copy source location</button>}
+          </div>
+        </div>, document.body);
+    }
     if (!selectedLayer || !activeCapabilities.toolbar.visible) return null;
-    const locked = busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || destinationMode || viewportChanging || Boolean(activeBreakpoint) && scopeLoading;
-    if (activeCapabilities.ownership === 'shared-instance') return createPortal(<div ref={formattingRef} role="toolbar" aria-label="Selection formatting" className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign} style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }} onClick={event => event.stopPropagation()}><div className={reviewStyles.formattingBar}>
-      {activeCapabilities.toolbar.controls.editText.visible && <button type="button" className={reviewStyles.editTextControl} disabled={locked || !activeCapabilities.toolbar.controls.editText.enabled} title={activeCapabilities.toolbar.controls.editText.reason} onClick={() => beginInlineText(selectedLayer)}><Pencil size={13} /><span>Edit text</span></button>}
+    const selection = sourceSelections.current[selectedLayer];
+    const activeInlineRange = inlineTextRange?.key === selectedLayer ? inlineTextRange : null;
+    const editFormattedText = Boolean(selection?.formattedTextEditable && usesDrafts && !activeBreakpoint && !activeVariant &&
+      (!selection.instance || currentInspection?.directTextEdit || editingDefinitionStyles) &&
+      (draftedTextSegments(selection) ?? currentInspection?.textSegments)?.length);
+    if (activeCapabilities.toolbar.instanceOnlyBanner) return createPortal(<div ref={attachFormatting} role="toolbar" aria-label="Selection formatting" className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign} onWheel={forwardPreviewWheel} onClick={event => event.stopPropagation()}><div className={reviewStyles.formattingBar}>
+      {!isInlineEditing && (activeCapabilities.toolbar.controls.editText.visible || editFormattedText) && <button type="button" className={reviewStyles.editTextControl}
+        disabled={locked || !editFormattedText && !activeCapabilities.toolbar.controls.editText.enabled} title={activeCapabilities.toolbar.controls.editText.reason}
+        onMouseDown={event => event.preventDefault()} onClick={() => beginInlineText(selectedLayer, activeInlineRange ?? undefined)}><Pencil size={13} /><span>Edit text</span></button>}
+      <button type="button" className={reviewStyles.editTextControl} disabled={locked} title="Resize and style the source element. Changes affect every use of this definition." onClick={() => void openDefinitionStyles()}><span>Edit definition</span></button>
       <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => { setWindowPanel('inspector'); setRightDockVisible(true); setRightDockTool('inspect'); requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-label="Component properties"] textarea, [aria-label="Component properties"] select')?.focus()) }}><SlidersHorizontal size={13} /><span>Instance props</span></button>
+      {outerCorners}
     </div></div>, document.body);
-    const parentKey = sourceSelections.current[selectedLayer]?.parentKey;
-    const siblings = parentKey ? sourceLayers.filter(layer => layer.parentKey === parentKey && layer.path === activeElement.filePath && (layer.computed.order || '0') === (sourceSelections.current[selectedLayer]?.computed.order || '0')) : [];
-    const siblingIndex = siblings.findIndex(layer => layer.key === selectedLayer);
-    const canArrange = usesDrafts && !activeElement.instance && !activeVariant && !activeBreakpoint && siblingIndex >= 0 && siblings.length > 1;
+    const isRangeInput = selection?.tagName === 'input' && selection.attributes?.type === 'range';
+    const thumbStyles = isRangeInput && usesDrafts && !activeBreakpoint && !activeVariant
+      && selection.sourceSizeEditable !== false && currentInspection?.safeToEdit !== false && !currentInspection?.partialClassName
+      && (selection.sourceSizeEditable || currentInspection?.safeToEdit)
+      ? sliderThumbStyles(activeElement.classes) : {};
+    const canEditThumb = Boolean(thumbStyles.color || thumbStyles.size);
+    const radiusControl = activeCapabilities.handles.radiusGrip;
+    const toolbarRadius = selection && radiusControl.placement === 'toolbar' && radiusControl.visible && !isInlineEditing ? toolbarRadiusMetrics(selection) : null;
+    const order = canvasReorderContext(selectedLayer, selection, sourceLayers);
+    const siblings = order?.siblingsInOrder ?? [];
+    const siblingIndex = order?.selfIndex ?? -1;
+    const canArrange = usesDrafts && (!activeElement.instance || directDefinitionKey) && !activeVariant && !activeBreakpoint && Boolean(order);
     const tokens = scopeTokens(activeElement.classes);
-    const alignmentToken = tokens.find(token => ['text-left', 'text-center', 'text-right'].includes(token)) || '';
+    const activeTokens = activeInlineRange
+      ? (activeInlineRange.spanClassName || '').split(/\s+/).filter(Boolean)
+      : tokens;
+    const effectiveBold = activeInlineRange
+      ? activeTokens.some(token => ['font-bold', 'font-extrabold', 'font-black'].includes(token))
+      : isBold;
+    const effectiveItalic = activeInlineRange ? activeTokens.includes('italic') : isItalic;
+    const effectiveUnderline = activeInlineRange ? activeTokens.includes('underline') : isUnderline;
+    const alignmentToken = pendingFormattingValue('alignment') ?? tokens.find(token => ['text-left', 'text-center', 'text-right'].includes(token)) ?? '';
     const selectedNode = elementRefs.current[selectedLayer];
     const alignment = alignmentToken.slice(5) || (selectedNode ? getComputedStyle(selectedNode.querySelector('h1, p, button, a') || selectedNode).textAlign : 'left');
     const AlignmentIcon = alignment === 'center' ? AlignCenter : alignment === 'right' || alignment === 'end' ? AlignRight : AlignLeft;
     const sizes = [12, 14, 16, 18, 20, 24, 30, 36, 48, 60, 72, 96, 128];
-    const authoredSize = tokens.find(token => (styleOptions.fontSize as readonly string[]).includes(token));
-    const renderedSize = Number.parseFloat(String(activeElement.previewStyle?.fontSize || ''));
-    const customSize = Number.isFinite(renderedSize) && (!authoredSize || Math.abs(renderedSize - sizes[(styleOptions.fontSize as readonly string[]).indexOf(authoredSize)]) > .1);
+    const pendingSize = activeInlineRange ? undefined : pendingFormattingValue('fontSize');
+    const authoredSize = [pendingSize, ...activeTokens].find(token => token && (styleOptions.fontSize as readonly string[]).includes(token));
+    const wrapToken = pendingFormattingValue('overflowWrap') ?? tokens.find(token => /^(?:break-words|wrap-break-word|wrap-anywhere|break-all)$/.test(token)) ?? selection?.computed.overflowWrap ?? '';
+    const wrapsLongWords = /^(?:break-words|wrap-break-word|wrap-anywhere|break-all|break-word|anywhere)$/.test(wrapToken);
+    const fontFamilyToken = (activeInlineRange ? undefined : pendingFormattingValue('fontFamily')) ?? activeTokens.find(token => isValidFontFamilyUtility(token));
+    const renderedFamily = !activeInlineRange && activeCapabilities.styleMode !== 'tailwind'
+      ? selection?.computed.fontFamily?.split(',')[0].trim().replace(/^["']|["']$/g, '') : undefined;
+    const fontFamilyLabel = fontFamilyToken ? formatFontFamilyLabel(fontFamilyToken) : renderedFamily || formatFontFamilyLabel('');
+    const renderedSize = activeInlineRange ? NaN : Number.parseFloat(String(activeElement.previewStyle?.fontSize || ''));
+    const customSize = (!pendingSize || pendingSize !== authoredSize) && Number.isFinite(renderedSize) &&
+      (!authoredSize || Math.abs(renderedSize - sizes[(styleOptions.fontSize as readonly string[]).indexOf(authoredSize)]) > .1);
     const textColors = [
       ['Charcoal', 'text-slate-900', '#0f172a'], ['Gray', 'text-slate-600', '#475569'],
       ['Green', 'text-emerald-600', '#059669'], ['Blue', 'text-blue-600', '#2563eb'],
@@ -4848,46 +6929,74 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       ...(activeCapabilities.toolbar.controls.textColor.visible ? [{ label: 'Text color', property: 'textColor', colors: textColors }] : []),
       ...(activeCapabilities.toolbar.controls.backgroundColor.visible ? [{ label: 'Fill', property: 'backgroundColor', colors: fills }] : []),
     ];
-    const isActionElement = activeCapabilities.isActionElement;
+    const { editText, fontSize, fontFamily, fontWeight, alignment: alignmentControl } = activeCapabilities.toolbar.controls;
+    const fontSizeControl = fontSize.visible ? (
+      <label className={reviewStyles.fontSizeControl}>
+        <span className="sr-only">Font size</span>
+        <select disabled={locked || !fontSize.enabled} value={customSize ? '__computed' : authoredSize || ''}
+          onChange={event => updateStyle('fontSize', event.target.value)}>
+          <option value="" disabled>Auto</option>
+          {customSize && <option value="__computed" disabled>{Math.round(renderedSize * 10) / 10}</option>}
+          {styleOptions.fontSize.map((value, index) => <option key={value} value={value}>{sizes[index]}</option>)}
+        </select><ChevronDown size={10} aria-hidden="true" />
+      </label>
+    ) : null;
+    const editTextButton = !isInlineEditing && (editText.visible || editFormattedText) ? (
+      <button type="button" className={reviewStyles.editTextControl} disabled={locked || !(editText.enabled || editFormattedText)} onMouseDown={event => event.preventDefault()} onClick={() => {
+        setShowQuickActions(false);
+        if (usesDrafts) beginInlineText(selectedLayer, activeInlineRange ?? undefined);
+        else {
+          setOpenSections(previous => ({ ...previous, text: true }));
+          requestAnimationFrame(() => {
+            const input = document.querySelector<HTMLInputElement>('input[aria-label="Content"]');
+            input?.focus(); input?.select();
+          });
+        }
+      }}><Pencil size={13} strokeWidth={1.7} /><span>Edit text</span></button>
+    ) : null;
+    const selectionTargetBadge = activeInlineRange ? (
+      <span
+        data-sn-selection-chip="true"
+        className="inline-flex items-center gap-1 rounded-[5px] bg-[#ECFDF5] border border-[#A7F3D0] px-1.5 py-0.5 text-[11px] font-medium text-[#065F46] max-w-[148px] shrink-0"
+        title={`Selected text “${activeInlineRange.text}”`}
+      >
+        <span className="truncate">Selection · “{activeInlineRange.text}”</span>
+        <button
+          type="button"
+          aria-label="Clear phrase selection"
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => {
+            setInlineTextRange(null);
+            if (selection) void sourceCanvas.current?.command('clear-text-selection', selection).catch(() => {});
+          }}
+          className="rounded-full p-0.5 hover:bg-[#D1FAE5] text-[#047857] cursor-pointer shrink-0"
+        >
+          <X size={10} />
+        </button>
+      </span>
+    ) : null;
+    const previewOwnsRadius = Boolean(toolbarRadius && desktopControls?.key === selectedLayer &&
+      desktopControls?.controls.includes('toolbarRadius') && (desktopGestures || directDragRef.current?.desktop));
     const hud = (
-      <div ref={formattingRef} role="toolbar" aria-label="Selection formatting" data-sn-toolbar="true"
+      <div ref={attachFormatting} role="toolbar" aria-label="Selection formatting" data-sn-toolbar="true"
+        aria-busy={awaitingSourceOwnership || undefined}
+        data-sn-desktop-radius={previewOwnsRadius || undefined}
         className={reviewStyles.floatingFormatting} data-menu-side={formattingPosition?.menuSide} data-menu-align={formattingPosition?.menuAlign}
-        style={{ position: 'fixed', left: formattingPosition?.left || 0, top: formattingPosition?.top || 0, visibility: formattingPosition?.visible ? 'visible' : 'hidden' }}
+        onWheel={forwardPreviewWheel}
         onClick={event => event.stopPropagation()}
-        onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) { setShowQuickActions(false); setShowFontPicker(false); } }}>
+        onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) { setShowQuickActions(false); setShowFontPicker(false); setShowSliderThumb(false); } }}>
         <div className={reviewStyles.formattingBar}>
-          {isActionElement ? (
-            <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => {
-              setShowQuickActions(false);
-              if (usesDrafts && selectedLayer) beginInlineText(selectedLayer);
-              else {
-                setOpenSections(previous => ({ ...previous, text: true }));
-                requestAnimationFrame(() => {
-                  const input = document.querySelector<HTMLInputElement>('input[aria-label="Content"]');
-                  input?.focus(); input?.select();
-                });
-              }
-            }}><Pencil size={13} strokeWidth={1.7} /><span>Edit text</span></button>
-          ) : activeCapabilities.isText ? <>
-            <button type="button" className={reviewStyles.editTextControl} disabled={locked} onClick={() => {
-              setShowQuickActions(false);
-              if (usesDrafts && selectedLayer) beginInlineText(selectedLayer);
-              else {
-                setOpenSections(previous => ({ ...previous, text: true }));
-                requestAnimationFrame(() => {
-                  const input = document.querySelector<HTMLInputElement>('input[aria-label="Content"]');
-                  input?.focus(); input?.select();
-                });
-              }
-            }}><Pencil size={13} strokeWidth={1.7} /><span>Edit text</span></button>
-            <span className={reviewStyles.formatDivider} aria-hidden="true" />
-            <button
+          {activeCapabilities.isText ? <>
+            {editTextButton && <>{editTextButton}<span className={reviewStyles.formatDivider} aria-hidden="true" /></>}
+            {selectionTargetBadge && <>{selectionTargetBadge}<span className={reviewStyles.formatDivider} aria-hidden="true" /></>}
+            {fontFamily.visible && <button
               type="button"
               aria-label="Typeface"
               aria-haspopup="dialog"
               aria-expanded={showFontPicker}
-              disabled={locked}
-              title={formatFontFamilyLabel(tokens.find(token => isValidFontFamilyUtility(token)) || '')}
+              disabled={locked || !fontFamily.enabled}
+              title={fontFamilyLabel}
+              onMouseDown={e => e.preventDefault()}
               onClick={() => {
                 setShowQuickActions(false);
                 setShowFontPicker(v => !v);
@@ -4895,29 +7004,34 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               className="h-[26px] px-2 rounded-[6px] flex items-center gap-1 text-[11.5px] font-medium text-[#1F2D24] hover:bg-[#F2F5F3] transition cursor-pointer disabled:opacity-40 max-w-[118px]"
             >
               <span className="truncate">
-                {formatFontFamilyLabel(tokens.find(token => isValidFontFamilyUtility(token)) || '') || 'Aa'}
+                {fontFamilyLabel || 'Aa'}
               </span>
               <ChevronDown size={10} className="shrink-0 opacity-70" />
-            </button>
-            <label className={reviewStyles.fontSizeControl}>
-              <span className="sr-only">Font size</span>
-              <select disabled={locked} value={customSize ? '__computed' : authoredSize || ''}
-                onChange={event => updateStyle('fontSize', event.target.value)}>
-                <option value="" disabled>Auto</option>
-                {customSize && <option value="__computed" disabled>{Math.round(renderedSize * 10) / 10}</option>}
-                {styleOptions.fontSize.map((value, index) => <option key={value} value={value}>{sizes[index]}</option>)}
-              </select><ChevronDown size={10} aria-hidden="true" />
-            </label>
-            <button type="button" className={reviewStyles.formatIcon} aria-label="Toggle bold" title="Bold"
-              disabled={locked} aria-pressed={isBold} onClick={toggleBold}><strong>B</strong></button>
-            <label className={reviewStyles.primaryFormatSelect}>
+            </button>}
+            {fontSizeControl}
+            {fontWeight.visible && <button type="button" className={reviewStyles.formatIcon} aria-label="Toggle bold" title="Bold"
+              disabled={locked || !fontWeight.enabled} aria-pressed={effectiveBold} onMouseDown={e => e.preventDefault()} onClick={toggleBold}><strong>B</strong></button>}
+            {alignmentControl.visible && <label className={reviewStyles.primaryFormatSelect}>
               <span aria-hidden="true"><AlignmentIcon size={14} /><ChevronDown size={10} /></span>
-              <select aria-label="Text alignment" disabled={locked} value={alignmentToken} onChange={event => updateStyle('alignment', event.target.value)}>
+              <select aria-label="Text alignment" disabled={locked || !alignmentControl.enabled} value={alignmentToken} onChange={event => updateStyle('alignment', event.target.value)}>
                 <option value="" disabled>Inherited alignment</option><option value="text-left">Align left</option>
                 <option value="text-center">Align center</option><option value="text-right">Align right</option>
               </select>
-            </label>
-          </> : <>
+            </label>}
+            {activeCapabilities.toolbar.controls.overflowWrap.visible && (
+              <button
+                type="button"
+                className={reviewStyles.formatIcon}
+                aria-label="Wrap long words"
+                aria-pressed={wrapsLongWords}
+                title="Wrap long words (break-words)"
+                disabled={locked || !activeCapabilities.toolbar.controls.overflowWrap.enabled}
+                onClick={() => updateStyle('overflowWrap', wrapsLongWords ? 'break-normal' : 'break-words')}
+              >
+                <WrapText size={14} />
+              </button>
+            )}
+          </> : activeCapabilities.isActionElement && editTextButton ? editTextButton : <>
             <span className={reviewStyles.elementTag}>{activeElement.tag}</span>
             <label className={reviewStyles.paddingControl}><span>Padding</span>
               <select aria-label="Padding" disabled={locked} value={tokens.find(token => (styleOptions.padding as readonly string[]).includes(token)) || ''}
@@ -4927,25 +7041,110 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               </select>
             </label>
           </>}
+          {canEditThumb && (
+            <button type="button" ref={sliderThumbRef} className={reviewStyles.editTextControl} disabled={locked}
+              aria-haspopup="dialog" aria-expanded={showSliderThumb} title="Edit the slider knob"
+              onClick={() => { setShowQuickActions(false); setShowFontPicker(false); setShowSliderThumb(open => !open); }}>Thumb</button>
+          )}
+          {activeCapabilities.handles.aspectRatioEditable && (
+            <button type="button" className={reviewStyles.editTextControl} disabled={locked || isResizing}
+              aria-label="Lock aspect ratio" aria-pressed={activeCapabilities.handles.aspectRatioLocked}
+              title={activeCapabilities.handles.aspectRatioLocked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+              onClick={() => setAspectLockOverrides(previous => ({
+                ...previous, [selectedLayer]: !activeCapabilities.handles.aspectRatioLocked,
+              }))}>
+              {activeCapabilities.handles.aspectRatioLocked ? <Lock size={12} /> : <Unlock size={12} />}
+              <span>Ratio</span>
+            </button>
+          )}
+          {toolbarRadius && (
+            <button
+              type="button"
+              role="slider"
+              data-radius-grip="true"
+              data-sn-toolbar-radius="true"
+              aria-hidden={previewOwnsRadius || undefined}
+              tabIndex={previewOwnsRadius ? -1 : undefined}
+              className={reviewStyles.radiusScrubber}
+              aria-label="Adjust corner radius"
+              aria-valuemin={0}
+              aria-valuemax={toolbarRadius.maxRadius}
+              aria-valuenow={toolbarRadius.radius}
+              aria-valuetext={`${toolbarRadius.radius}px`}
+              title="Drag sideways or use the arrow keys to adjust the selected element's corners"
+              disabled={locked || !radiusControl.enabled}
+              onPointerDown={startRadiusDrag}
+              onKeyDown={handleRadiusKeyDown}
+            ><CanvasControlIcon paths={CORNER_RADIUS_ICON_PATHS} size={13} />Radius {toolbarRadius.radius}px</button>
+          )}
+          {outerCorners}
           <span className={reviewStyles.formatDivider} aria-hidden="true" />
           <button ref={formattingMoreRef} type="button" className={reviewStyles.formatIcon} aria-label="More formatting options"
             aria-haspopup="dialog" aria-expanded={showQuickActions} aria-controls={showQuickActions ? 'selection-formatting-details' : undefined}
-            onClick={() => setShowQuickActions(value => !value)}
+            onClick={() => { setShowSliderThumb(false); setShowQuickActions(value => !value); }}
             onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); setShowQuickActions(true); } }}>
             <MoreHorizontal size={16} />
           </button>
+          {awaitingSourceOwnership && <span role="status" title="Checking element" className="mx-1.5 size-3 shrink-0 animate-spin rounded-full border border-[#6B887A] border-t-transparent"><span className="sr-only">Checking element…</span></span>}
         </div>
+        {selectedTextOverflows && !wrapsLongWords && !showFontPicker && !showQuickActions && activeCapabilities.toolbar.controls.overflowWrap.visible && activeCapabilities.toolbar.controls.overflowWrap.enabled && (
+          <button
+            type="button"
+            disabled={locked}
+            onClick={() => updateStyle('overflowWrap', 'break-words')}
+            className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[#C6DFD3] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#156948] shadow-sm hover:bg-[#ECFDF5] hover:border-[#16845B] transition cursor-pointer disabled:opacity-45"
+          >
+            <WrapText size={12} aria-hidden="true" />
+            <span>Text overflows box · Wrap long words</span>
+          </button>
+        )}
+        {canEditThumb && showSliderThumb && (
+          <div role="dialog" aria-label="Slider thumb" data-formatting-details className={reviewStyles.formatDetails}
+            onKeyDown={event => {
+              if (event.key !== 'Escape') return;
+              event.stopPropagation(); setShowSliderThumb(false); sliderThumbRef.current?.focus();
+            }}>
+            <div className={reviewStyles.formatDetailsHeading}><span>Slider thumb</span>
+              <button type="button" aria-label="Close slider thumb controls"
+                onClick={() => { setShowSliderThumb(false); sliderThumbRef.current?.focus(); }}><X size={13} /></button>
+            </div>
+            <form key={selectedLayer} onSubmit={event => {
+              event.preventDefault();
+              const fields = new FormData(event.currentTarget);
+              const color = String(fields.get('color') ?? '').trim();
+              const size = String(fields.get('size') ?? '').trim();
+              const thumbColor = color && color !== thumbStyles.color?.value ? color : undefined;
+              const thumbSize = size && size !== thumbStyles.size?.value ? size : undefined;
+              if (!thumbColor && !thumbSize) return;
+              void triggerBackendPreview('class-token', { operation: 'slider-thumb', thumbColor, thumbSize }, selectedLayer).then(success => {
+                if (success) setShowSliderThumb(false);
+              });
+            }}>
+              {thumbStyles.color && <label className={reviewStyles.formatOptionRow}>Thumb color
+                <input name="color" type={thumbStyles.color.value ? 'color' : 'text'} aria-label="Thumb color"
+                  defaultValue={thumbStyles.color.value ?? ''} placeholder="#2563eb" pattern="#[0-9A-Fa-f]{6}" maxLength={7}
+                  disabled={locked} className="h-7 w-28 rounded border border-slate-200 bg-white px-2" />
+              </label>}
+              {thumbStyles.size && <label className={reviewStyles.formatOptionRow}>Thumb size (px)
+                <input name="size" type="number" aria-label="Thumb size (px)" placeholder="Keep current"
+                  defaultValue={thumbStyles.size.value ?? ''} min={minThumbSize} max={maxThumbSize} step={1}
+                  disabled={locked} className="h-7 w-28 rounded border border-slate-200 bg-white px-2" />
+              </label>}
+              <button type="submit" className={reviewStyles.editTextControl} disabled={locked}>Preview thumb</button>
+            </form>
+          </div>
+        )}
         {showFontPicker && (
           <div
             className="self-start"
             style={
-              typeof window !== 'undefined' && (formattingPosition?.top || 0) > window.innerHeight - 320
+              formattingPosition?.nearBottom
                 ? { position: 'absolute', bottom: 'calc(100% + 6px)', left: 0, zIndex: 90 }
                 : { marginTop: 6, zIndex: 90 }
             }
           >
             <TypographyPicker
-              currentFontUtility={tokens.find(token => isValidFontFamilyUtility(token)) || ''}
+              currentFontUtility={fontFamilyToken || ''}
               disabled={locked}
               onSelectFont={value => updateStyle('fontFamily', value)}
               onSelectPreset={preset => applyStylePreset(preset)}
@@ -4961,13 +7160,14 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             </div>
             {activeCapabilities.toolbar.controls.fontStyle.visible && (
               <div className={reviewStyles.formatOptionRow}><span>Style</span><div className={reviewStyles.formatButtonGroup}>
-                <button type="button" aria-label="Toggle italic" aria-pressed={isItalic} disabled={locked} onClick={toggleItalic}><i>I</i><span>Italic</span></button>
-                <button type="button" aria-label="Toggle underline" aria-pressed={isUnderline} disabled={locked} onClick={toggleUnderline}><u>U</u><span>Underline</span></button>
+                <button type="button" aria-label="Toggle italic" aria-pressed={effectiveItalic} disabled={locked} onMouseDown={e => e.preventDefault()} onClick={toggleItalic}><i>I</i><span>Italic</span></button>
+                <button type="button" aria-label="Toggle underline" aria-pressed={effectiveUnderline} disabled={locked} onMouseDown={e => e.preventDefault()} onClick={toggleUnderline}><u>U</u><span>Underline</span></button>
               </div></div>
             )}
             {colorSections.map(({ label, property, colors }) => {
               const prefix = property === 'textColor' ? 'text' : 'bg';
-              const currentColorTok = [...tokens].reverse().find(tok => matchPropertyToken(property, tok)) || '';
+              const colorLocked = locked || (!activeInlineRange && !(property === 'textColor' ? activeCapabilities.toolbar.controls.textColor : activeCapabilities.toolbar.controls.backgroundColor).enabled);
+              const currentColorTok = [...activeTokens].reverse().find(tok => matchPropertyToken(property, tok)) || '';
               const currentHex = extractHexFromColorToken(currentColorTok);
               return (
                 <div className={reviewStyles.formatColorSection} key={label}>
@@ -4983,7 +7183,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                         width: 26,
                         height: 26,
                         borderRadius: '50%',
-                        cursor: locked ? 'default' : 'pointer',
+                        cursor: colorLocked ? 'default' : 'pointer',
                         flexShrink: 0,
                       }}
                     >
@@ -4998,22 +7198,34 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       />
                       <input
                         type="color"
-                        disabled={locked}
+                        disabled={colorLocked}
                         defaultValue={currentHex}
                         key={`quick-${property}-${currentHex}`}
                         aria-label={`${label}: Custom color`}
                         onChange={(e) => {
                           const nextVal = `${prefix}-[${e.target.value.toLowerCase()}]`;
-                          if (nextVal === currentColorTok) return;
                           if (quickColorTimerRef.current) clearTimeout(quickColorTimerRef.current);
-                          quickColorTimerRef.current = setTimeout(() => updateStyle(property, nextVal), 150);
+                          if (nextVal === currentColorTok) return;
+                          const targetKeys = styleTargetKeys();
+                          const revisions = targetKeys.map(key => sourceSelections.current[key]?.revision);
+                          quickColorTimerRef.current = setTimeout(() => {
+                            quickColorTimerRef.current = null;
+                            if (targetKeys.some((key, index) => !latestElementsRef.current[key] ||
+                              sourceSelections.current[key]?.revision !== revisions[index])) return;
+                            updateStyle(property, nextVal, targetKeys);
+                          }, 150);
                         }}
                         style={{ position: 'absolute', inset: 0, opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
                       />
                     </label>
-                    {colors.slice(0, 7).map(([name, value, color]) => <button type="button" key={value} disabled={locked}
-                      aria-label={`${label}: ${name}`} title={name} aria-pressed={tokens.includes(value)}
-                      onClick={() => updateStyle(property, value)}>
+                    {colors.slice(0, 7).map(([name, value, color]) => <button type="button" key={value} disabled={colorLocked}
+                      aria-label={`${label}: ${name}`} title={name} aria-pressed={activeTokens.includes(value)}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => {
+                        updateStyle(property, value);
+                        setShowQuickActions(false);
+                        formattingMoreRef.current?.focus({ preventScroll: true });
+                      }}>
                       <span style={{ background: color }} className={value === 'bg-transparent' ? reviewStyles.noFill : undefined} />
                     </button>)}
                   </div>
@@ -5066,12 +7278,19 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               <kbd className="text-[10px] text-slate-400 font-mono">Del</kbd>
             </button>
             <div className="my-1 border-t border-slate-100" />
-            <button type="button" onClick={async () => {
-              try { await navigator.clipboard.writeText(activeElement.classes); showToast('Styles copied'); }
-              catch { showToast('Could not copy styles. Check browser clipboard access.'); }
+            <button type="button" onClick={() => {
+              handleCopyStyles();
               setShowQuickActions(false); formattingMoreRef.current?.focus();
             }}>
               <span className="flex items-center gap-2"><Copy size={13} className="text-slate-500" /><span>Copy styles</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Alt+Cmd+C</kbd>
+            </button>
+            <button type="button" disabled={locked} onClick={() => {
+              setShowQuickActions(false);
+              void handlePasteStyles();
+            }}>
+              <span className="flex items-center gap-2"><ClipboardPaste size={13} className="text-slate-500" /><span>Paste styles</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Alt+Cmd+V</kbd>
             </button>
             <button type="button" disabled={locked} onClick={() => { setSelectedLayer(null); setShowQuickActions(false); }}>
               <span className="flex items-center gap-2"><X size={13} className="text-slate-400" /><span>Deselect</span></span>
@@ -5084,41 +7303,198 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     return createPortal(hud, document.body);
   };
 
-  const ALL_8_HANDLES: { dir: HandleDirection; label: string; title: string; styleClass: string }[] = [
-    { dir: 'nw', label: 'Resize width from top left', title: 'Drag corner to resize width', styleClass: reviewStyles.handleNw },
-    { dir: 'n', label: 'Resize width from top', title: 'Drag side to resize width', styleClass: reviewStyles.handleN },
-    { dir: 'ne', label: 'Resize width from top right', title: 'Drag corner to resize width', styleClass: reviewStyles.handleNe },
-    { dir: 'e', label: 'Resize width from right', title: 'Drag side to resize width', styleClass: reviewStyles.handleE },
-    { dir: 'se', label: 'Resize width from bottom right', title: 'Drag corner to resize width', styleClass: reviewStyles.handleSe },
-    { dir: 's', label: 'Resize width from bottom', title: 'Drag side to resize width', styleClass: reviewStyles.handleS },
-    { dir: 'sw', label: 'Resize width from bottom left', title: 'Drag corner to resize width', styleClass: reviewStyles.handleSw },
-    { dir: 'w', label: 'Resize width from left', title: 'Drag side to resize width', styleClass: reviewStyles.handleW },
-  ];
+  const resizeHandlePresentation: Record<ResizeEdge, { label: string; styleClass: string }> = {
+    e: { label: 'Resize width from right', styleClass: reviewStyles.handleE },
+    w: { label: 'Resize width from left', styleClass: reviewStyles.handleW },
+    s: { label: 'Resize height from bottom', styleClass: reviewStyles.handleS },
+    se: { label: 'Resize from bottom right', styleClass: reviewStyles.handleSe },
+    sw: { label: 'Resize from bottom left', styleClass: reviewStyles.handleSw },
+  };
+
+  const buildDesktopGestures = (): Omit<DesktopGestureModel, 'id' | 'clip'> | undefined => {
+    if (!sourceReady || !selectedLayer || !selectedSource || !usesDrafts || selectedLayers.length !== 1 ||
+      browseMode || destinationMode || canvasPan || outlineDrag || busy || isApplying || recoveryChecking ||
+      reviewBlocking || uncertainUndoId || selectedSource.projected || selectedSource.visible === false ||
+      typeof window === 'undefined' || (!touchControls && !window.matchMedia('(pointer:fine) and (hover:hover)').matches) ||
+      new URLSearchParams(window.location.search).get('desktopGestures') === '0') return;
+    const { rect, computed, path, line, column, elementId, instance, revision } = selectedSource;
+    const key = sourceKey(selectedSource);
+    const scale = resolveStageScale(selectedLayer);
+    const textOutline = activeCapabilities.archetype === 'text' && !activeCapabilities.hasVisibleBackgroundOrBorder;
+    const order = canvasReorderContext(selectedLayer, selectedSource, sourceLayers);
+    const canTranslate = computed.display !== 'inline' || selectedSource.tagName === 'img';
+    const moveBase = activeCapabilities.move.dragEnabled && (canTranslate || order)
+      ? inFlightMoveRef.current[selectedLayer] ?? inspectTranslation(activeElement.classes, selectedSource.inlineTranslate).position
+      : undefined;
+    const move = moveBase ? {
+      free: freeMove, canTranslate,
+      base: moveBase,
+      title: touchControls ? freeMove ? 'Drag to move freely. Tap for arrow controls.' :
+        order ? reorderDragInstruction(order) : 'Enable Free Move to drag, or tap for arrow controls.' :
+        freeMove ? 'Drag to move freely. Hold Ctrl or Cmd for 1 px precision.' :
+        order ? reorderDragInstruction(order) : 'Hold Alt or Option before dragging to move freely.',
+      order: order && {
+        selfIndex: order.selfIndex, isGrid: order.isGrid, isFlexRow: order.isFlexRow,
+        siblingsInOrder: order.siblingsInOrder.map(sibling => ({ rect: sibling.rect, name: sibling.name || sibling.tagName })),
+      },
+    } : undefined;
+    const resize = admittedResize?.resize && activeCapabilities.handles.enabled && activeCapabilities.handles.visible.length ? {
+      layout: admittedResize,
+      plans: activeCapabilities.handles.plans,
+      labels: Object.fromEntries(activeCapabilities.handles.visible.map(edge => {
+        const label = resizeHandlePresentation[edge].label;
+        return [edge, edge.length === 2 && activeCapabilities.handles.aspectRatioLocked ? label + ' (aspect ratio locked)' : label];
+      })),
+      lockedAspect: activeCapabilities.handles.aspectRatioLocked,
+    } : undefined;
+    const size = selectedSource.transformChain?.at(-1) ?? rect;
+    const parsed = parseBorderRadius(activeElement.borderRadius || computed.borderRadius, size.width, size.height);
+    const radius = activeCapabilities.handles.radiusGrip.enabled && activeCapabilities.handles.radiusGrip.placement === 'canvas' ? {
+      inset: radiusGripInsetRef.current[selectedLayer] ?? 0, initial: Math.max(parsed.tl, parsed.tr, parsed.bl, parsed.br),
+      max: Math.min(size.width, size.height) / 2,
+    } : undefined;
+    const toolbarRadius = activeCapabilities.handles.radiusGrip.enabled && activeCapabilities.handles.radiusGrip.placement === 'toolbar' &&
+      formattingPosition?.visible ? toolbarRadiusMetrics(selectedSource) : undefined;
+    const computedFont = Math.round(parseFloat(computed.fontSize));
+    const fontSize = activeCapabilities.handles.textSizeScrubber.visible && activeCapabilities.handles.textSizeScrubber.enabled
+      ? Number.isFinite(computedFont) && computedFont > 0 ? exactFontSizeStep(computedFont) : findNearestFontSizeStep(activeElement.classes)
+      : undefined;
+    if (!move && !resize && !radius && !toolbarRadius && !fontSize) return;
+    return { key, selection: { path, line, column, elementId, instance, revision }, scale, siblings: collectSiblingSnapRects(selectedLayer),
+      paddedOutline: !selectedSource.nativeOutline, textOutline, widthOnlyHeight: activeCapabilities.archetype === 'text', move, resize, radius,
+      toolbarRadius: toolbarRadius && { initial: toolbarRadius.radius, max: toolbarRadius.maxRadius }, fontSize,
+      ...(touchControls && { touch: { compact: activeCapabilities.handles.compact, tiny: activeCapabilities.selection.variant === 'tiny' } }) };
+  };
+  const desktopGestures = directDragRef.current?.desktop ? desktopGestureModelRef.current : buildDesktopGestures();
+  desktopGestureModelRef.current = desktopGestures;
+  useLayoutEffect(() => {
+    if (!desktopGestures) {
+      previewHitAreas.current = null;
+      if (desktopControls) setDesktopControls(null);
+    }
+  }, [desktopGestures, desktopControls]);
+
+  const receiveDesktopGesture = (event: DesktopGestureEvent) => {
+    if (event.type === 'controls') {
+      previewHitAreas.current = event;
+      scheduleFormattingPlacement.current?.();
+      setDesktopControls(prev => prev?.key === event.key && prev.controls.join() === event.controls.join() ?
+        prev : { key: event.key, controls: event.controls });
+      return;
+    }
+    if (event.type === 'cancel') {
+      const gesture = directDragRef.current;
+      if (gesture?.desktop?.modelId === event.modelId && gesture.pointerId === event.pointerId && gesture.key === event.key) {
+        cancelDesktopGestureRef.current?.();
+      }
+      return;
+    }
+    if (event.type === 'finish') { finishDesktopGestureRef.current?.(event); return; }
+    const node = event.control === 'toolbarRadius' ? formattingRef.current?.querySelector<HTMLElement>('[data-sn-toolbar-radius]') : elementRefs.current[event.key];
+    if (!node || event.key !== selectedLayer || busy || isApplying || operationRef.current || directDragRef.current ||
+      undoRecoveryRef.current || blocksReview() || !desktopGestures) return false;
+    const preventDefault = () => {};
+    const stopPropagation = () => {};
+    if (event.type === 'activate') {
+      if (event.control === 'move') {
+        const directions = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as const;
+        const direction = event.buttonKey && directions[event.buttonKey as keyof typeof directions];
+        if (direction) { setMoveOpen(false); nudgeTranslation(direction); }
+        else if (!event.buttonKey) setMoveOpen(open => !open);
+      } else if (event.buttonKey) {
+        const key = event.buttonKey;
+        const input = { key, shiftKey: Boolean(event.shiftKey), repeat: false, currentTarget: node, preventDefault, stopPropagation };
+        if (event.control === 'radius' || event.control === 'toolbarRadius') handleRadiusKeyDown(input);
+        else if (event.control === 'fontSize') {
+          if (key === 'ArrowUp' || key === 'ArrowDown') stepFontSize(key === 'ArrowUp' ? 1 : -1);
+        } else {
+          const plan = activeCapabilities.handles.plans[event.control as ResizeEdge];
+          if (plan) resizeWithKeyboard(input, plan);
+        }
+      }
+      return true;
+    }
+    const input: CanvasPointerStart = {
+      button: 0, isPrimary: true, pointerType: event.pointerType ?? 'mouse', pointerId: event.pointerId,
+      clientX: event.pointer.x, clientY: event.pointer.y, currentTarget: node,
+      shiftKey: event.pointer.shiftKey, altKey: event.pointer.altKey, ctrlKey: event.pointer.ctrlKey, metaKey: false,
+      desktop: { modelId: event.modelId, startWidth: event.startWidth, startHeight: event.startHeight },
+      preventDefault, stopPropagation,
+    };
+    if (event.control === 'move') startDragMove(event.key, input);
+    else if (event.control === 'radius' || event.control === 'toolbarRadius') startRadiusDrag(input);
+    else if (event.control === 'fontSize') startFontSizeScrub(input);
+    else {
+      const edge = event.control as ResizeEdge;
+      const plan = activeCapabilities.handles.plans[edge];
+      if (plan) startResize(edge, input, plan);
+    }
+    const started = Boolean(directDragRef.current);
+    if (started && event.pointerType !== 'touch' && (event.control === 'move' || event.control.length <= 2)) {
+      // The preview paints this drag. Lock the surrounding controls without rendering the workspace mid-frame.
+      const workspace = node.closest('[aria-label="Visual editing workspace"]');
+      const controls = Array.from(workspace?.querySelectorAll<HTMLElement>('[aria-label="Editor toolbar"], [data-editor-panel], [data-editor-rail]') ?? []);
+      if (formattingRef.current) controls.push(formattingRef.current);
+      previewDragLockedControls.current = controls.filter(control => !control.inert);
+      for (const control of previewDragLockedControls.current) control.inert = true;
+    }
+    return started;
+  };
 
   const renderSourceSelection = (selection: SourceSelection) => {
     const layerKey = sourceKey(selection);
     if (selectedLayer !== layerKey || !elements[layerKey]) return null;
-    const zoomVal = resolveStageScale(layerKey);
+    const zoomVal = canvasScale;
     const renderedElem = elements[layerKey] || activeElement;
     const activeDrag = directDragRef.current;
     const isActiveBoxDrag = Boolean(
       activeDrag &&
       activeDrag.key === layerKey &&
       activeDrag.moved &&
-      (activeDrag.type === 'resize' || activeDrag.type === 'fontSize')
+      (activeDrag.type === 'fontSize' || activeDrag.type === 'resize') &&
+      (activeDrag.targetEl || activeDrag.outlineOnly)
     );
     const currentW = isActiveBoxDrag ? activeDrag!.nextWidth : selection.rect.width;
     const currentH = isActiveBoxDrag ? activeDrag!.nextHeight : selection.rect.height;
-    const currentRadius = renderedElem.borderRadius || selection.computed.borderRadius || '0px';
-
     const iframeDoc = sourceCanvas.current?.getDocument?.();
     const targetEl = findSourceElementInDocument(iframeDoc, selection);
-    const transformChain = targetEl
+    const liveCss = targetEl && targetEl.isConnected ? targetEl.ownerDocument?.defaultView?.getComputedStyle(targetEl) : null;
+    const currentRadius = liveCss
+      ? {
+        topLeft: liveCss.borderTopLeftRadius,
+        topRight: liveCss.borderTopRightRadius,
+        bottomRight: liveCss.borderBottomRightRadius,
+        bottomLeft: liveCss.borderBottomLeftRadius,
+      }
+      : (selection.computed.borderRadius || renderedElem.borderRadius || '0px');
+    const liveComputed = liveCss
+      ? {
+        ...selection.computed,
+        fontSize: liveCss.fontSize || selection.computed.fontSize,
+        backgroundColor: liveCss.backgroundColor || selection.computed.backgroundColor,
+        backgroundImage: liveCss.backgroundImage || selection.computed.backgroundImage,
+        borderStyle: liveCss.borderStyle || selection.computed.borderStyle,
+        borderWidth: liveCss.borderTopWidth || selection.computed.borderWidth,
+        borderTopWidth: liveCss.borderTopWidth || selection.computed.borderTopWidth,
+        borderRightWidth: liveCss.borderRightWidth || selection.computed.borderRightWidth,
+        borderBottomWidth: liveCss.borderBottomWidth || selection.computed.borderBottomWidth,
+        borderLeftWidth: liveCss.borderLeftWidth || selection.computed.borderLeftWidth,
+        borderTopStyle: liveCss.borderTopStyle || selection.computed.borderTopStyle,
+        borderRightStyle: liveCss.borderRightStyle || selection.computed.borderRightStyle,
+        borderBottomStyle: liveCss.borderBottomStyle || selection.computed.borderBottomStyle,
+        borderLeftStyle: liveCss.borderLeftStyle || selection.computed.borderLeftStyle,
+        overflow: liveCss.overflow || selection.computed.overflow,
+        overflowX: liveCss.overflowX || selection.computed.overflowX,
+        borderRadius: liveCss.borderRadius || selection.computed.borderRadius,
+      }
+      : selection.computed;
+    const transformChain = selection.projected ? [] : targetEl
       ? extractElementTransformChain(targetEl)
       : hydrateSerializedTransformChain(selection.transformChain);
     const lastFrame = transformChain.length > 0 ? transformChain[transformChain.length - 1] : null;
     const boxW = lastFrame && lastFrame.width > 0 ? lastFrame.width : currentW;
     const boxH = lastFrame && lastFrame.height > 0 ? lastFrame.height : currentH;
+    const resizeDrag = activeDrag?.type === 'resize' && activeDrag.key === layerKey ? activeDrag : null;
 
     const parentLayer = selection.parentKey ? sourceLayers.find(l => l.key === selection.parentKey) : undefined;
     const elInfo: CapabilityElementInfo = {
@@ -5127,16 +7503,29 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       elementId: renderedElem.id || selection.elementId,
       classes: renderedElem.classes || selection.className || '',
       role: selection.attributes?.role || undefined,
-      rect: { width: boxW, height: boxH, left: selection.rect.left, top: selection.rect.top },
-      computed: selection.computed,
+      rect: { width: resizeDrag?.startWidth ?? boxW, height: resizeDrag?.startHeight ?? boxH, left: selection.rect.left, top: selection.rect.top },
+      computed: liveComputed,
+      projected: selection.projected,
+      layoutEditable: !layoutSourceBlocked,
+      hasInspectableButtonPart: selection.hasInspectableButtonPart,
       hasNonTextChildren: targetEl ? Array.from(targetEl.children).some(ch => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(ch.tagName)) : selection.hasNonTextChildren,
-      instance: selection.instance,
+      textContent: selection.textContent,
+      resizeMeasurement: (resizeDrag?.resizeLayout ?? admittedResize)?.resize,
+      instance: directDefinitionKey === layerKey ? undefined : selection.instance,
+      safeToEdit: selectionRestriction ? false : (currentInspection?.found && !currentInspection.safeToEdit ? false : undefined),
+      refusalReason: selectionRestriction || (currentInspection?.found && !currentInspection.safeToEdit ? currentInspection.reason : undefined),
+      tailwindAvailable: tailwindVerified,
+      inlineStyleEditable: currentInspection?.inlineStyleEditable,
+      cssModuleClass: currentInspection?.cssModuleClass,
       editingDefinitionStyles: definitionStyleKey === layerKey,
       attributes: selection.attributes,
       parentLayout: parentLayer ? { display: parentLayer.computed?.display, flexDirection: parentLayer.computed?.flexDirection, rect: parentLayer.rect } : undefined,
     };
     const elCaps = capabilitiesFor(elInfo, {
       zoom: zoomVal,
+      touchControls,
+      previewStaticLayout: layerKey === selectedLayer && previewStaticLayout,
+      previewStaticResize: layerKey === selectedLayer && previewStaticResize,
       viewportWidth: actualViewportWidth ?? viewportWidth ?? 1280,
       activeBreakpoint,
       activeVariant,
@@ -5144,14 +7533,17 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       repositoryId,
       inlineEditing: isInlineEditing && inlineSessionRef.current === layerKey,
       draggingMove: isDraggingMove,
+      freeMove,
       resizing: isResizing,
       busy: busy || isApplying,
       reviewBlocking,
       destinationMode,
       viewportChanging,
       scopeLoading,
-      aspectLockOverride: aspectLockOverrides.current[layerKey],
+      multiSelectedCount: selectedLayers.length,
+      aspectLockOverride: aspectLockOverrides[layerKey],
       currentVariant: previousVariantRef.current[layerKey],
+      requireResizeMeasurement: true,
     });
     const aspectLocked = elCaps.handles.aspectRatioLocked;
     const chrome = selectionStyleFor({
@@ -5169,7 +7561,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       currentVariant: previousVariantRef.current[layerKey],
     });
     previousVariantRef.current[layerKey] = elCaps.selection.variant;
-    radiusGripInsetRef.current[layerKey] = chrome.radiusGrip.inset;
+    const radiusGripInset = Math.max(chrome.radiusGrip.inset, elCaps.handles.visible.includes('w') ? (touchControls ? 36 : 24) / zoomVal : 0);
+    radiusGripInsetRef.current[layerKey] = radiusGripInset;
 
     const chromeGeom: SelectionChromeGeometry | null =
       transformChain.length > 0
@@ -5181,47 +7574,50 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         : null;
     const isOriented = Boolean(chromeGeom?.isNonTrivialTransform);
 
-    // SVG outline path offset outside
-    const isTextSelection = elCaps.archetype === 'text';
+    const drawSvgOutline = !selection.projected && (!selection.nativeOutline || activeDrag?.key === layerKey && activeDrag.outlineOnly);
+    const isTextSelection = elCaps.archetype === 'text' && !elCaps.hasVisibleBackgroundOrBorder;
     const liveFontSize =
       isActiveBoxDrag && activeDrag?.type === 'fontSize' && targetEl
         ? getComputedStyle(targetEl).fontSize
-        : selection.computed?.fontSize;
+        : liveComputed?.fontSize;
     const fontSizePx = parseFloat(liveFontSize || '16') || 16;
-    const padX = isTextSelection ? Math.max(4, Math.ceil(fontSizePx * 0.08)) : 2;
-    const padY = isTextSelection ? Math.max(6, Math.ceil(fontSizePx * 0.18)) : 2;
-    const outlinePath =
-      chromeGeom && isOriented
-        ? buildQuadOutlinePath(
-          transformQuadByOffset(chromeGeom.prediction.quad, -selection.rect.left, -selection.rect.top),
-          2
-        )
-        : buildRoundedRectPath(
-          -padX,
-          -padY,
-          currentW + padX * 2,
-          currentH + padY * 2,
-          {
-            tl: chrome.outlineRadii.tl + (chrome.outlineRadii.tl > 0 ? 2 : 0),
-            tr: chrome.outlineRadii.tr + (chrome.outlineRadii.tr > 0 ? 2 : 0),
-            br: chrome.outlineRadii.br + (chrome.outlineRadii.br > 0 ? 2 : 0),
-            bl: chrome.outlineRadii.bl + (chrome.outlineRadii.bl > 0 ? 2 : 0),
-          }
-        );
-
-    const toggleAspectLock = (e: React.MouseEvent) => {
-      e.stopPropagation();
-      aspectLockOverrides.current[layerKey] = !aspectLocked;
-      setElements(prev => ({ ...prev }));
-    };
+    const padX = isTextSelection ? Math.max(4, Math.ceil(fontSizePx * 0.06)) : 2;
+    const padY = isTextSelection ? Math.max(4, Math.ceil(fontSizePx * 0.1)) : 2;
+    const outlineQuad = drawSvgOutline && isOriented && chromeGeom
+      ? outsetQuad(transformQuadByOffset(chromeGeom.prediction.quad, -selection.rect.left, -selection.rect.top), 2)
+      : null;
+    const svgOutline = drawSvgOutline && !outlineQuad
+      ? roundedSelectionOutline(currentW, currentH, chrome.outlineRadii, padX, padY)
+      : null;
+    const radiusCss = liveCss ?? selection.computed;
+    const nativeOutline = !drawSvgOutline && elCaps.handles.visible.length > 0
+      ? nativeSelectionOutline(isOriented ? boxW : currentW, isOriented ? boxH : currentH, {
+        topLeft: radiusCss.borderTopLeftRadius,
+        topRight: radiusCss.borderTopRightRadius,
+        bottomRight: radiusCss.borderBottomRightRadius,
+        bottomLeft: radiusCss.borderBottomLeftRadius,
+      })
+      : null;
+    const outlinePath = outlineQuad ? buildQuadOutlinePath(outlineQuad, 0) : svgOutline?.path;
+    const directFreeMove = freeMove && layerKey === selectedLayer && elCaps.move.dragEnabled && !isInlineEditing && !destinationMode;
+    const ownedControls = (desktopGestures || activeDrag?.desktop) && desktopControls?.key === layerKey ? desktopControls.controls : [];
+    const ownsMove = ownedControls.includes('move');
+    const moveAboveClearance = touchControls ? (elCaps.handles.compact ? 72 : 58) : 42;
 
     return (
       <div
         key={layerKey}
-        ref={element => { elementRefs.current[layerKey] = element; }}
+        ref={element => {
+          elementRefs.current[layerKey] = element;
+          if (element) scheduleFormattingPlacement.current?.();
+        }}
         className={`${reviewStyles.sourceSelection} ${outlineDrag ? reviewStyles.sourceSelectionOutline : ''}`}
         aria-label="Selected source element"
         data-sn-selection-box="true"
+        data-sn-desktop-selection={ownedControls.length ? 'true' : undefined}
+        data-touch-controls={touchControls || undefined}
+        data-free-move={directFreeMove ? 'true' : undefined}
+        data-dragging-move={directFreeMove && isDraggingMove ? 'true' : undefined}
         data-sn-file={selection.path}
         data-sn-line={String(selection.line)}
         data-sn-col={String(selection.column)}
@@ -5230,16 +7626,42 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
         data-sn-instance={selection.instance || undefined}
         data-selection-variant={elCaps.selection.variant}
         data-selection-archetype={elCaps.archetype}
+        data-selection-compact={elCaps.handles.compact ? 'true' : undefined}
+        data-resize-measured={elInfo.resizeMeasurement ? 'true' : undefined}
         data-sn-archetype={elCaps.archetype}
         data-aspect-locked={elCaps.handles.aspectRatioLocked ? 'true' : undefined}
         data-selection-oriented={isOriented ? 'true' : undefined}
+        data-selection-projected={selection.projected ? 'true' : undefined}
+        data-selection-native-outline={selection.nativeOutline ? 'true' : undefined}
         data-base-pad-x={String(padX)}
         data-base-pad-y={String(padY)}
+        onPointerDown={e => {
+          if (e.button !== 0) return;
+          const target = e.target instanceof Element ? e.target : null;
+          if (target?.closest('button, [role="slider"], [data-sn-move-anchor], [data-formatting-details], input, select, textarea')) return;
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            sourceCanvas.current?.selectAtPoint?.(e.clientX, e.clientY);
+            return;
+          }
+          if (!directFreeMove || ownsMove) return;
+          startDragMove(layerKey, e, { selectThroughOnTap: true });
+        }}
         onClick={e => e.stopPropagation()}
+        onWheel={forwardPreviewWheel}
+        onContextMenu={e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (directDragRef.current) return;
+          setContextMenu({ x: e.clientX, y: e.clientY, key: layerKey });
+        }}
         onDoubleClick={e => {
           e.stopPropagation();
-          if (elCaps.isText) {
+          if (elCaps.isText && elCaps.toolbar.controls.editText.enabled) {
             beginInlineText(layerKey);
+          } else if (elCaps.isText && elCaps.toolbar.controls.editText.reason) {
+            showToast(elCaps.toolbar.controls.editText.reason);
           }
         }}
         style={{
@@ -5247,13 +7669,13 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           height: '100%',
           fontSize: selection.computed.fontSize,
           textAlign: selection.computed.textAlign as React.CSSProperties['textAlign'],
-          ['--pad-x' as any]: `${padX}px`,
-          ['--pad-y' as any]: `${padY}px`,
-          pointerEvents: isInlineEditing && inlineSessionRef.current === layerKey ? 'none' : undefined,
+          pointerEvents: isInlineEditing && inlineSessionRef.current === layerKey || directFreeMove && ownsMove
+            ? 'none' : directFreeMove && !ownsMove ? 'auto' : undefined,
+          cursor: directFreeMove ? (isDraggingMove ? 'grabbing' : 'grab') : undefined,
         }}
       >
         {/* SVG Overlay layer with dual-stroke 1.5px accent over 1px white halo */}
-        <svg
+        {drawSvgOutline && !ownedControls.length && <svg
           key={overlayResetTick}
           className={reviewStyles.selectionSvg}
           style={{ inset: 0, width: '100%', height: '100%', overflow: 'visible' }}
@@ -5270,50 +7692,36 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             d={outlinePath}
             className={`${reviewStyles.outlineAccent} ${outlineDrag ? reviewStyles.outlineDashed : ''}`}
           />
-        </svg>
+        </svg>}
 
         {/* Move anchor */}
         {elCaps.move.anchorVisible && (
           <div
             data-sn-move-anchor="true"
-            data-move-placement={(() => {
-              let docScrollY = 0;
-              try {
-                docScrollY = sourceCanvas.current?.getFrame?.()?.contentWindow?.scrollY ?? sourceCanvas.current?.getDocument?.()?.documentElement?.scrollTop ?? 0;
-              } catch {
-                docScrollY = 0;
-              }
-              return (selection.rect.top - docScrollY) * zoomVal < 42 ? 'below' : 'above';
-            })()}
+            data-sn-desktop-move={ownsMove || undefined}
+            data-free-move={freeMove ? 'true' : undefined}
+            data-move-above-clearance={moveAboveClearance}
+            data-move-near-resize={elCaps.handles.visible.includes('s') || undefined}
             className={reviewStyles.moveAnchor}
+            style={{
+              '--move-face-width': `${MOVE_TAB_FACE.width}px`,
+              '--move-face-height': `${touchControls ? MOVE_TAB_FACE.touchHeight : MOVE_TAB_FACE.height}px`,
+              '--move-face-radius': `${MOVE_TAB_FACE.radius}px`,
+              '--move-icon-size': `${touchControls ? MOVE_TAB_FACE.touchIcon : MOVE_TAB_FACE.icon}px`,
+              ...(drawSvgOutline && !outlineQuad ? { '--move-outline-padding': `${padY}px` } : {}),
+            } as React.CSSProperties}
           >
-            {renderMoveControl()}
+            {renderMoveControl(ownsMove)}
           </div>
         )}
 
-        {/* Media Aspect Lock Toggle Badge */}
-        {elCaps.isMedia && !isInlineEditing && !isDraggingMove && (
-          <button
-            type="button"
-            role="button"
-            aria-label={aspectLocked ? 'Aspect ratio locked' : 'Aspect ratio free'}
-            title={aspectLocked ? 'Aspect ratio locked (Click to unlock, or hold Shift while dragging)' : 'Aspect ratio free (Click to lock)'}
-            className={reviewStyles.aspectLockBadge}
-            onClick={toggleAspectLock}
-          >
-            {aspectLocked ? <Lock size={10} strokeWidth={2} /> : <Unlock size={10} strokeWidth={2} />}
-            <span>{aspectLocked ? 'Locked' : 'Free'}</span>
-          </button>
-        )}
-
-        {/* Radius Grip (only rendered when element has visible background or border) */}
-        {elCaps.handles.radiusGrip.visible && !isInlineEditing && !isDraggingMove && (() => {
-          let gripLeft = chrome.radiusGrip.inset;
-          let gripTop = chrome.radiusGrip.inset;
+        {!ownedControls.includes('radius') && elCaps.handles.radiusGrip.visible && elCaps.handles.radiusGrip.placement === 'canvas' && !isInlineEditing && !isDraggingMove && (() => {
+          let gripLeft = radiusGripInset;
+          let gripTop = radiusGripInset;
           if (isOriented && chromeGeom) {
             const gripPt = transformPoint(chromeGeom.prediction.matrix, {
-              x: chrome.radiusGrip.inset,
-              y: chrome.radiusGrip.inset,
+              x: radiusGripInset,
+              y: radiusGripInset,
             });
             gripLeft = gripPt.x - selection.rect.left;
             gripTop = gripPt.y - selection.rect.top;
@@ -5327,11 +7735,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               data-base-left={`${gripLeft}px`}
               data-base-top={`${gripTop}px`}
               aria-label="Adjust corner radius"
-              title="Drag to adjust corner radius (Arrow keys to change step)"
+              aria-description="Drag or use the arrow keys to adjust the corners."
               aria-valuemin={0}
               aria-valuemax={Math.round(Math.min(boxW, boxH) / 2)}
               aria-valuenow={Math.round(chrome.effectiveRadius)}
               aria-valuetext={`${Math.round(chrome.effectiveRadius)}px radius`}
+              disabled={!elCaps.handles.radiusGrip.enabled}
               className={reviewStyles.radiusGrip}
               style={{
                 left: `${gripLeft}px`,
@@ -5341,7 +7750,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
               onKeyDown={handleRadiusKeyDown}
               onClick={e => e.stopPropagation()}
             >
-              <span className={reviewStyles.radiusGripDot} />
+              <CanvasControlIcon paths={CORNER_RADIUS_ICON_PATHS} className={reviewStyles.radiusGripIcon} />
               <span className={reviewStyles.radiusTooltip}>
                 {chrome.effectiveRadius > 0 ? `${Math.round(chrome.effectiveRadius)}px` : 'Radius'}
               </span>
@@ -5349,18 +7758,18 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           );
         })()}
 
-        {/* Vertical Text Size Scrub Zone (press and drag up/down to scale text size) */}
-        {elCaps.handles.textSizeScrubber.visible && usesDrafts && (
+        {!ownedControls.includes('fontSize') && elCaps.handles.textSizeScrubber.visible && elCaps.handles.textSizeScrubber.enabled && usesDrafts && (
           <div
             role="slider"
             tabIndex={0}
             data-scrub-zone="font-size"
             aria-label="Drag vertically to resize text size"
+            aria-description="Use the arrow keys to change font size. Double-click to edit text."
+            aria-orientation="vertical"
             aria-valuemin={12}
             aria-valuemax={128}
             aria-valuenow={Math.round(fontSizePx)}
             aria-valuetext={`${Math.round(fontSizePx)}px font size`}
-            title="Press and drag up or down to resize text · Double-click to edit copy"
             className={reviewStyles.textSizeCenterZone}
             onPointerDown={startFontSizeScrub}
             onClick={e => e.stopPropagation()}
@@ -5375,60 +7784,63 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 stepFontSize(-1);
               }
             }}
-          />
+          ><CanvasControlIcon paths={FONT_SIZE_ICON_PATHS} size={14} /></div>
         )}
 
-        {/* Interactive Resize Handles (rendered strictly from capabilitiesFor with single handle family) */}
-        {elCaps.handles.visible.length > 0 && !isInlineEditing && !isDraggingMove && (
-          <>
-            {ALL_8_HANDLES.map(h => {
-              if (!elCaps.handles.visible.includes(h.dir)) return null;
-              const isCorner = ['nw', 'ne', 'se', 'sw'].includes(h.dir);
+        {!isDraggingMove && elCaps.handles.visible.map(dir => {
+              if (ownedControls.includes(dir)) return null;
+              const plan = elCaps.handles.plans[dir];
+              if (!plan) return null;
+              const handle = resizeHandlePresentation[dir];
+              const isCorner = dir.length > 1;
+              const size = plan.axis === 'height' ? boxH : boxW;
+              const trackLimitsHeight = (plan.axis === 'height' || plan.secondary) && (resizeDrag?.resizeLayout ?? admittedResize)?.needsStartAlignment;
 
-              let customStyle: React.CSSProperties | undefined = undefined;
-              const orientedPt = isOriented ? chromeGeom?.handleScreenPoints[h.dir] : undefined;
-              if (orientedPt) {
-                customStyle = {
-                  left: `${orientedPt.x - selection.rect.left}px`,
-                  top: `${orientedPt.y - selection.rect.top}px`,
-                  transform: 'translate(-50%, -50%)',
-                  cursor: chromeGeom?.edgeCursors[h.dir],
-                };
+              const rectOutline = svgOutline ?? nativeOutline;
+              let position = outlineQuad ? resizePointOnQuad(outlineQuad, dir) : rectOutline && resizePointOnOutline(rectOutline, dir);
+              if (position && nativeOutline && isOriented && chromeGeom) {
+                const point = transformPoint(chromeGeom.prediction.matrix, position);
+                position = { x: point.x - selection.rect.left, y: point.y - selection.rect.top };
               }
+              if (!position) return null;
+              const customStyle = {
+                ...resizeHandleOffsets(position, dir, Boolean(nativeOutline && !isOriented)),
+                cursor: isOriented ? chromeGeom?.edgeCursors[dir] : undefined,
+              };
 
               return (
                 <button
-                  key={h.dir}
-                  data-handle-dir={h.dir}
-                  data-resize-handle={h.dir}
+                  key={dir}
+                  data-handle-dir={dir}
+                  data-resize-handle={dir}
                   data-aspect-locked={isCorner && elCaps.handles.aspectRatioLocked ? 'true' : undefined}
-                  data-base-left={customStyle?.left !== undefined ? String(customStyle.left) : ''}
-                  data-base-top={customStyle?.top !== undefined ? String(customStyle.top) : ''}
+                  data-base-left={customStyle.left}
+                  data-base-top={customStyle.top}
                   ref={el => {
                     if (!handleButtonRefs.current[layerKey]) handleButtonRefs.current[layerKey] = {};
-                    handleButtonRefs.current[layerKey][h.dir] = el;
+                    handleButtonRefs.current[layerKey][dir] = el;
                   }}
                   type="button"
                   role="slider"
-                  aria-label={isCorner && elCaps.handles.aspectRatioLocked ? `${h.label} (aspect ratio locked)` : h.label}
-                  title={isCorner && elCaps.handles.aspectRatioLocked ? `${h.title} (aspect ratio locked; hold Shift for freeform)` : h.title}
+                  aria-label={isCorner && elCaps.handles.aspectRatioLocked ? `${handle.label} (aspect ratio locked)` : handle.label}
+                  aria-description={trackLimitsHeight ? 'Height can shrink within the shared row.' : undefined}
+                  aria-orientation={plan.axis === 'height' ? 'vertical' : 'horizontal'}
                   aria-valuemin={1}
-                  aria-valuemax={2048}
-                  aria-valuenow={Math.round(boxW)}
-                  aria-valuetext={`${Math.round(boxW)} pixels wide`}
-                  aria-pressed={isResizing && resizeHandle === h.dir}
-                  className={`${reviewStyles.resizeHandle} ${h.styleClass} ${isCorner ? reviewStyles.handleCorner : reviewStyles.handleSide}`}
+                  aria-valuemax={plan.axis === 'height' ? trackLimitsHeight ? Math.round(resizeDrag?.startHeight ?? boxH) : 4096 : 2048}
+                  aria-valuenow={Math.round(size)}
+                  aria-valuetext={`${Math.round(size)} pixels ${plan.axis === 'height' ? 'high' : 'wide'}`}
+                  data-resizing={isResizing && resizeHandle === dir || undefined}
+                  disabled={!elCaps.handles.enabled || isInlineEditing}
+                  className={`${reviewStyles.resizeHandle} ${handle.styleClass}`}
                   style={customStyle}
-                  onPointerDown={e => startResize(h.dir, e)}
-                  onKeyDown={resizeWithKeyboard}
+                  onPointerDown={e => startResize(dir, e, plan)}
+                  onKeyDown={event => resizeWithKeyboard(event, plan)}
                   onClick={e => e.stopPropagation()}
                 >
-                  <span className={reviewStyles.handleDot} />
+                  <span className={reviewStyles.handleDot} aria-hidden="true" />
                 </button>
               );
             })}
-          </>
-        )}
       </div>
     );
   };
@@ -5441,13 +7853,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     undoLabel={uncertainUndoId ? undoRecoveryRef.current?.groupTransactionId ? 'Resume Undo' : 'Check Undo status' : 'Undo'}
     showRedo={usesDrafts} onHistory={() => setHistoryOpen(true)} onUndo={handleUndo} onRedo={() => navigateDraft(1)}
   />;
-  const draftStatus = uncertainApplyId
+  const restoringPreview = usesDrafts && !draftUnavailable && (recoveryBooting ||
+    Boolean(pendingEdit && (!sourceReady || needsDraftReplay.current)));
+  const draftStatus = draftUnavailable ? 'Draft revision missing' : uncertainApplyId
     ? draftStatusLabel({ count: draft?.cursor || 0, files: pendingEdit ? Object.keys(draftHeads(pendingEdit)).length : 0, stored: draftStored, saving: isApplying, uncertain: true, feedback: 'error' })
     : isApplying
       ? draftStatusLabel({ count: draft?.cursor || 0, files: pendingEdit ? Object.keys(draftHeads(pendingEdit)).length : 0, stored: draftStored, saving: true })
-      : draftReplaying
-        ? 'Restoring draft…'
-        : busy
+      : restoringPreview || draftReplaying
+        ? draftReplayFailed ? 'Draft restore interrupted' : 'Restoring draft…'
+        : busy || inlineCommitKey || saveQueueState.activeCount > 0 || saveQueueState.pendingCount > 0
           ? 'Updating draft…'
           : selectedLayer && typeof activeElement.text === 'string' && draftText !== activeElement.text
             ? 'Editing text…'
@@ -5459,44 +7873,62 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
   const renderDraftControls = () => {
     const isIdle = draftStatus === 'No pending changes';
     const isTransient = draftStatus === 'Restoring draft…' || draftStatus === 'Updating draft…' || draftStatus === 'Saving…';
+    const recovery = Object.entries(unstagedText).filter(([key]) => key !== inlineCommitKey).at(-1);
 
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
+        {recovery && <div className="inline-flex items-center rounded-md border border-amber-300 bg-amber-50 text-amber-900">
+          <button type="button" className="px-2 py-1 font-medium" onClick={async () => {
+            try { await navigator.clipboard.writeText(recovery[1]); showToast('Unstaged wording copied.'); }
+            catch { showToast('Could not copy the unstaged wording.'); }
+          }}>Copy unstaged text</button>
+          <button type="button" aria-label="Dismiss unstaged text" className="px-1.5 py-1" onClick={() => {
+            const entries = { ...unstagedTextRef.current };
+            delete entries[recovery[0]];
+            storeUnstagedText(entries);
+          }}><X size={12} /></button>
+        </div>}
         {!isIdle ? (
           <span
             role="status"
             aria-label="Draft status"
             aria-live="polite"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 transition-colors ${isTransient
-              ? 'bg-slate-100 text-slate-700 border border-slate-200'
-              : 'bg-emerald-50 text-emerald-800 border border-emerald-200/80'
-              }`}
+            className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[8px] border border-slate-900/[0.09] bg-[#f5f5f7] shadow-[0_1px_2px_rgba(0,0,0,0.03)] text-[12px] font-medium tracking-[-0.012em] text-[#1d1d1f] shrink-0 whitespace-nowrap tabular-nums"
           >
             {isTransient ? (
-              <LoaderCircle size={11} className="animate-spin text-slate-500" />
-            ) : draftStatus.startsWith('Draft saved') ? (
-              <Check size={11} className="text-emerald-600 stroke-[2.5]" />
-            ) : null}
+              <LoaderCircle size={12} className="animate-spin text-[#6e6e73] shrink-0" />
+            ) : draftUnavailable || restoringPreview && draftReplayFailed ? (
+              <CircleAlert size={12} className="text-amber-700 shrink-0" />
+            ) : (
+              <Check size={12} strokeWidth={2.2} className="text-[#3a3a3c] shrink-0" />
+            )}
             <span>{draftStatus}</span>
           </span>
         ) : (
-          <span className="hidden xl:inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 shrink-0">
-            <Check size={11} className="text-emerald-500 stroke-[2.5]" />
+          <span className="hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[8px] border border-slate-900/[0.09] bg-[#f5f5f7] shadow-[0_1px_2px_rgba(0,0,0,0.03)] text-[12px] font-medium tracking-[-0.012em] text-[#3a3a3c] shrink-0 whitespace-nowrap">
+            <Check size={12} strokeWidth={2.2} className="text-[#6e6e73] shrink-0" />
             <span>Saved</span>
           </span>
         )}
         {saveQueueState.status === 'error' && (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 shrink-0" role="alert">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[12px] tracking-[-0.012em] font-medium bg-rose-50 text-rose-700 border border-rose-200/80 shrink-0" role="alert">
             <CircleAlert size={12} />
             <span>{saveQueueState.message || 'Save error'}</span>
           </span>
         )}
+        {isInlineEditing && <button type="button" className="shrink-0 h-7 rounded-[7px] border border-slate-900/12 bg-white px-2.5 text-[12px] tracking-[-0.012em] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors"
+          onClick={() => {
+            const key = inlineSessionRef.current;
+            if (key) void sourceCanvas.current?.command('finish-text', sourceSelections.current[key]).catch(error => showToast(error.message));
+          }}>Done editing text</button>}
+        <span className="hidden sm:inline-block h-3.5 w-px bg-slate-900/10 shrink-0" aria-hidden="true" />
+        <a href={localAccountPath} target="_blank" rel="noreferrer" className="shrink-0 inline-flex items-center h-7 rounded-[7px] px-1.5 text-[12px] font-medium tracking-[-0.012em] text-[#3a3a3c] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors">Account</a>
         {usesDrafts && <EditorDraftControls
           saveLabel={uncertainApplyId ? pendingEdit?.groupTransactionId ? 'Resume Save' : 'Check save' : 'Save changes'}
-          disabled={(!pendingEdit && draftText === activeElement.text) || busy || isApplying || moveArmed || isResizing || destinationMode}
+          disabled={draftUnavailable || restoringPreview && !uncertainApplyId || (!pendingEdit && !saveQueueState.isSaving && !inlineCommitKey && draftText === activeElement.text) || busy || isApplying || moveArmed || isResizing || destinationMode}
           onSave={requestSave}
-          onDiscard={discardPendingEdit}
-          hasDraft={Boolean(pendingEdit)}
+          onDiscard={() => void discardPendingEdit()}
+          hasDraft={Boolean(pendingEdit || sourceConflict)}
         />}
       </div>
     );
@@ -5538,6 +7970,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
     }
     return chain;
   }, [selectedLayer, sourceLayers]);
+
+  const selectedLayerInTree = breadcrumbHierarchy.at(-1);
+  const outerCornerLayer = selectedSource && selectedLayerInTree && !selectionRepeats ? breadcrumbHierarchy.slice(0, -1).findLast(layer => {
+    const { computed } = layer;
+    if ((layer.instances ?? 1) !== 1 || layer.itemIndex !== undefined ||
+      !clipsDescendants(computed.overflow) || !hasVisibleBackgroundOrBorder(computed) ||
+      (repositoryId && hasAnotherSourceInstance(layer, sourceLayers))) return false;
+    // Use the child and parent measurements from the same tree snapshot.
+    if (!selectedSource.projected) return overlapsRoundedClip(selectedLayerInTree.rect, layer);
+    const rounded = [computed.borderTopLeftRadius, computed.borderTopRightRadius, computed.borderBottomLeftRadius, computed.borderBottomRightRadius]
+      .some(value => Number.parseFloat(value || '') > 0);
+    const authoredRadius = layer.className.split(/\s+/).some(token => matchPropertyToken('borderRadius', token.split(':').at(-1) || ''));
+    return rounded || authoredRadius;
+  }) : undefined;
 
   const getBreadcrumbLabel = (layer: CanvasLayer) => {
     const friendly: Record<string, string> = {
@@ -5595,7 +8041,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
       `}</style>
 
       {/* Main Studio Shell: Fullscreen SlightNudge SaaS Environment */}
-      <div aria-label="Visual editing workspace" aria-busy={busy || isApplying || recoveryBooting || recoveryChecking} data-editor-view={unified ? view : undefined} data-editor-legacy={!unified || undefined} data-window-panel={windowPanel || ''} data-focus-mode={!windowMode && focusMode || undefined} data-inspector-collapsed={!windowMode && inspectorCollapsed || undefined} data-selected-source={repositoryId && selectedLayer ? `${activeElement.filePath}:${activeElement.line}:${activeElement.column}:${activeElement.tag}` : undefined} className={`${reviewStyles.studioShell} ${windowMode ? reviewStyles.windowShell : reviewStyles.classicShell} fixed inset-0 z-50 flex flex-col h-screen w-screen bg-[#F8F9FA] select-none text-slate-800 text-xs overflow-hidden`}>
+      <div aria-label="Visual editing workspace" aria-busy={busy || isApplying || recoveryBooting || recoveryChecking || restoringPreview && !draftReplayFailed || saveQueueState.activeCount > 0 || saveQueueState.pendingCount > 0} data-editor-view={unified ? view : undefined} data-editor-legacy={!unified || undefined} data-window-panel={windowPanel || ''} data-focus-mode={!windowMode && focusMode || undefined} data-inspector-collapsed={!windowMode && inspectorCollapsed || undefined} data-selected-source={repositoryId && selectedLayer ? `${activeElement.filePath}:${activeElement.line}:${activeElement.column}:${activeElement.tag}` : undefined} className={`${reviewStyles.studioShell} ${windowMode ? reviewStyles.windowShell : reviewStyles.classicShell} fixed inset-0 z-50 flex flex-col h-screen w-screen bg-[#F8F9FA] select-none text-slate-800 text-xs overflow-hidden`}>
         {historyOpen && createPortal(<ChangeHistory repositoryId={repositoryId} draft={draft?.frames.slice(1).map((frame, index) => ({ summary: frame.edit?.summary || 'Restored original value', state: index < draft.cursor ? 'draft' as const : 'redo' as const })) || []} recovery={Boolean(uncertainApplyId || uncertainUndoId || restoredOperation || recoveryError)} onClose={() => setHistoryOpen(false)} />, document.body)}
         {recoveryBooting && <p role="status" className={reviewStyles.recoveryBootStatus}>Checking your saved draft…</p>}
         {(restoredOperation || recoveryError) && <div className={reviewStyles.recoveryOverlay}>
@@ -5616,7 +8062,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
 
           {/* Toast Notification */}
           {toastMessage && (
-            <div role="status" aria-label="Editor notice" className="fixed top-4 left-1/2 -translate-x-1/2 z-[115] bg-[#14221c]/95 backdrop-blur-md text-slate-50 text-xs font-medium px-4 py-2 rounded-full shadow-2xl flex items-center space-x-2 border border-white/10 animate-fade-in">
+            <div role="status" aria-label="Editor notice" className="fixed top-4 left-1/2 -translate-x-1/2 z-[115] bg-[#14221c]/[0.97] text-slate-50 text-xs font-medium px-4 py-2 rounded-full shadow-2xl flex items-center space-x-2 border border-white/10 animate-fade-in">
               <span>{toastMessage}</span>
             </div>
           )}
@@ -5641,7 +8087,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 sourceLayers={sourceLayers}
                 selectedLayer={selectedLayer}
                 onSelectLayer={setSelectedLayer}
-                pages={pages.filter(page => /^fixture-[1-5]$/.test(page.id))}
+                pages={repositoryId ? [] : pages.filter(page => /^fixture-[1-5]$/.test(page.id))}
                 selectedPage={selectedPage}
                 onSelectPage={(page) => {
                   if (operationRef.current || blocksReview() || undoRecoveryRef.current) {
@@ -5653,6 +8099,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     return;
                   }
                   setSelectedLayerState(null);
+                  sourceReadyRef.current = false;
                   setSourceReady(false);
                   setSourceLayers([]);
                   setSelectedPage(page);
@@ -5662,6 +8109,8 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 repositoryId={repositoryId}
                 uncertainUndoId={uncertainUndoId}
                 onUndo={handleUndo}
+                onInsertAsset={(presetId) => { void handleInsertAsset(presetId); }}
+                insertDisabled={busy || isApplying || Boolean(repositoryId && !sourceReady) || Boolean(blocksReview())}
               />
             ) : (
               <aside data-editor-panel="layers" className="w-60 bg-white border-r border-[#E5E7EB] flex flex-col shrink-0 z-20">
@@ -5736,7 +8185,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                               showToast('Save or discard this page’s draft before switching source files.');
                               return;
                             }
-                            setSelectedLayerState(null); setSourceReady(false); setSourceLayers([]); setSelectedPage(page);
+                            setSelectedLayerState(null); sourceReadyRef.current = false; setSourceReady(false); setSourceLayers([]); setSelectedPage(page);
                             showToast(`Opened ${page.title}`);
                           }}
                           className={`flex items-center justify-between px-2 py-1.5 rounded cursor-pointer transition ${isSelected
@@ -5795,129 +8244,209 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
             {/* ======================================================== */}
             <div className={`${reviewStyles.editorColumn} flex-1 flex flex-col overflow-hidden bg-[#F8F9FA]`}>
               {windowMode && (
-                <header className={`${reviewStyles.editorTopbar} flex items-center justify-between border-b border-slate-200/80 bg-white px-3.5 h-11 shrink-0 z-30 select-none shadow-[0_1px_2px_rgba(0,0,0,0.02)]`} aria-label="Editor toolbar">
-                  {/* Left: Framer-grade Breadcrumbs & Live Source Mapping */}
-                  <div className="flex items-center space-x-1 flex-nowrap overflow-x-auto min-w-0 pr-2">
-                    <Link
-                      href="/workspace"
-                      aria-label="SlightNudge · Back to projects"
-                      className="flex items-center gap-1.5 pr-2 mr-1 border-r border-slate-200/80 text-slate-900 hover:opacity-90 transition-opacity shrink-0"
-                    >
-                      <Image src="/icon.svg" alt="" width={20} height={20} className="rounded-[5px] shrink-0" unoptimized />
-                      <span className="text-[12.5px] font-semibold tracking-tight">SlightNudge</span>
-                    </Link>
+                <header className={`${reviewStyles.editorTopbar} flex items-center justify-between border-b border-slate-900/[0.08] bg-white px-4 h-11 shrink-0 z-30 select-none gap-3`} aria-label="Editor toolbar">
+                  {/* Left: Brand, workspace switcher, breadcrumbs & trailing canvas utilities */}
+                  <div className="flex items-center gap-2 min-w-0 w-full">
+                    <div className="flex items-center gap-1 flex-1 min-w-0 overflow-hidden">
+                      <Link
+                        href="/workspace"
+                        aria-label="SlightNudge · Back to projects"
+                        className="flex items-center gap-1.5 pr-1 text-[#1d1d1f] hover:opacity-80 transition-opacity shrink-0"
+                      >
+                        <Image src="/icon.svg" alt="" width={20} height={20} className="rounded-[5px] shrink-0" unoptimized />
+                        <span className="text-[13px] font-semibold tracking-[-0.02em]">SlightNudge</span>
+                      </Link>
 
-                    <button
-                      type="button"
-                      onClick={(e) => { e.stopPropagation(); setSelectedLayer(null); }}
-                      title="Canvas root · Click to deselect"
-                      className="text-[12px] font-medium text-slate-600 hover:text-slate-900 px-1 py-0.5 rounded transition-colors cursor-pointer shrink-0"
-                    >
-                      Canvas
-                    </button>
+                      <Link
+                        href="/workspace"
+                        title="Switch or import projects"
+                        className="inline-flex items-center gap-1 h-7 px-2 rounded-[7px] border border-slate-900/[0.12] bg-white hover:bg-[#f5f5f7] text-[12px] font-medium tracking-[-0.012em] text-[#1d1d1f] transition-colors shrink-0"
+                      >
+                        <FolderGit2 size={12} className="text-[#6e6e73] shrink-0" />
+                        <span>Projects</span>
+                      </Link>
 
-                    {breadcrumbHierarchy.length > 0 ? (
-                      breadcrumbHierarchy.map((layer, index) => {
-                        const isLast = index === breadcrumbHierarchy.length - 1;
-                        const label = getBreadcrumbLabel(layer);
+                      {breadcrumbHierarchy.length > 0 && (() => {
+                        const activeLayer = breadcrumbHierarchy[breadcrumbHierarchy.length - 1]!;
+                        const parentLayer = breadcrumbHierarchy.length > 1
+                          ? breadcrumbHierarchy[breadcrumbHierarchy.length - 2]!
+                          : null;
+                        const activeLabel = getBreadcrumbLabel(activeLayer);
+                        const parentLabel = parentLayer ? getBreadcrumbLabel(parentLayer) : '';
                         return (
-                          <React.Fragment key={layer.key}>
-                            <ChevronRight size={12} className="text-slate-300 stroke-[2] shrink-0 mx-0.5" />
-                            {isLast ? (
-                              <div className="flex items-center space-x-1 text-emerald-800 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-[5px] text-[11px] font-semibold shrink-0">
-                                <span>{label}</span>
-                                <span className="text-[10px] text-emerald-600/70 font-mono font-normal">({layer.tagName})</span>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); setSelectedLayer(layer.key); }}
-                                title={`Select parent container <${layer.tagName}>`}
-                                className="text-[11px] font-medium text-slate-500 hover:text-slate-800 px-1 py-0.5 rounded transition-colors cursor-pointer shrink-0"
-                              >
-                                <span>{label}</span>
-                              </button>
+                          <>
+                            <span className="h-3.5 w-px bg-slate-900/10 mx-1 shrink-0" aria-hidden="true" />
+                            {parentLayer && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); setSelectedLayer(parentLayer.key); }}
+                                  title={`Select parent container <${parentLayer.tagName}>`}
+                                  className="hidden 2xl:inline-block min-w-0 max-w-[115px] truncate text-[12px] font-medium tracking-[-0.012em] text-[#6e6e73] hover:text-[#1d1d1f] px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.04] transition-colors cursor-pointer"
+                                >
+                                  {parentLabel}
+                                </button>
+                                <ChevronRight size={11} className="hidden 2xl:block text-[#aeaeb2] stroke-[2] shrink-0" />
+                              </>
                             )}
-                          </React.Fragment>
+                            <span
+                              title={`${activeLabel} <${activeLayer.tagName}>`}
+                              className="inline-block min-w-0 max-w-[135px] truncate h-6 leading-6 px-2 rounded-[6px] bg-[#f2f2f7] text-[#1d1d1f] text-[12px] font-medium tracking-[-0.012em] shrink"
+                            >
+                              {activeLabel}
+                            </span>
+                          </>
                         );
-                      })
-                    ) : null}
+                      })()}
 
-                    <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100/80 border border-slate-200/60 text-[10.5px] font-medium text-slate-600 shrink-0 ml-1.5" title={activeElement.filePath ? `${activeElement.filePath}:${activeElement.line}` : 'Live source connected'}>
-                      <span className="relative flex h-1.5 w-1.5">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
-                      </span>
-                      <span>Live</span>
                       {selectedLayer && activeElement.filePath && (
-                        <span className="text-slate-400 font-mono text-[9.5px] pl-1 border-l border-slate-200/80 max-w-[130px] truncate">
+                        <span
+                          title={`${activeElement.filePath}:${activeElement.line}`}
+                          className="hidden 2xl:inline-block min-w-0 max-w-[125px] truncate text-[#86868b] font-mono text-[11px] pl-2 ml-1 border-l border-slate-900/10 shrink"
+                        >
                           {activeElement.filePath.split(/[\\/]/).pop()}:{activeElement.line}
                         </span>
                       )}
                     </div>
-                  </div>
 
-                  {/* Center: Mode switcher + Zoom controls */}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div role="group" aria-label="Page interaction" className="inline-flex items-center h-7 p-0.5 rounded-[7px] bg-slate-100 border border-slate-200/70">
-                      <button
-                        type="button"
-                        aria-pressed={!browseMode}
-                        onClick={() => setBrowseMode(false)}
-                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer ${!browseMode
-                          ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                          : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
-                          }`}
-                      >
-                        <MousePointer2 size={11} className="stroke-[2.2]" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={browseMode}
-                        disabled={busy || isApplying}
-                        onClick={() => {
-                          if (reviewRef.current || inlineSessionRef.current) {
-                            showToast('Save or discard your draft before browsing the page.');
-                            return;
-                          }
-                          setSelectedLayerState(null);
-                          setBrowseMode(true);
-                        }}
-                        className={`h-6 px-2.5 rounded-[5px] text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default ${browseMode
-                          ? 'bg-white text-slate-900 font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                          : 'text-slate-500 hover:text-slate-800 hover:bg-white/50'
-                          }`}
-                      >
-                        <Play size={10} className="stroke-[2.2] fill-current" />
-                        <span>Browse</span>
-                      </button>
-                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {usesDrafts && !browseMode && (activeCapabilities.move.anchorVisible || freeMove) && (
+                        <button type="button" className={reviewStyles.freeMoveToolbar} aria-label="Free Move" aria-pressed={freeMove}
+                          title="Free Move · drag directly on the element or Move tab in any direction"
+                          disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || reviewBlocking || Boolean(uncertainUndoId) || (!freeMove && !activeCapabilities.move.dragEnabled)}
+                          onPointerDown={event => {
+                            freeMoveTap.current = event.pointerType === 'touch' && event.isPrimary
+                              ? { id: event.pointerId, x: event.clientX, y: event.clientY, activated: false } : null;
+                          }}
+                          onPointerCancel={event => {
+                            if (freeMoveTap.current?.id === event.pointerId) freeMoveTap.current = null;
+                          }}
+                          onPointerUp={event => {
+                            const tap = freeMoveTap.current;
+                            if (tap?.id !== event.pointerId || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 8) return;
+                            if (!event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+                            // Touch browsers can suppress a click immediately after a canvas drag.
+                            tap.activated = true;
+                            event.currentTarget.click();
+                          }}
+                          onClick={event => {
+                            if (event.detail > 0 && freeMoveTap.current?.activated) return;
+                            setMoveOpen(false);
+                            setFreeMove(value => !value);
+                          }}>
+                          <Move size={13} aria-hidden="true" />
+                          <span className="hidden sm:inline">Free Move</span>
+                        </button>
+                      )}
 
-                    <div className="relative inline-flex items-center h-7 px-2 rounded-[7px] bg-slate-100 hover:bg-slate-200/60 border border-slate-200/70 text-[11px] font-medium text-slate-700 transition-colors cursor-pointer group">
-                      <span className="flex items-center gap-1.5 pointer-events-none">
-                        <span className="tabular-nums font-medium text-slate-800">
-                          {canvasZoom === 'fit' ? 'Fit' : `${Math.round((canvasZoom || 1) * 100)}%`}
+                      <div className="relative inline-flex items-center h-7 px-2 rounded-[7px] bg-white hover:bg-[#f5f5f7] border border-slate-900/[0.12] focus-within:ring-2 focus-within:ring-slate-900/15 text-[12px] font-medium tracking-[-0.012em] text-[#1d1d1f] transition-colors cursor-pointer group">
+                        <span className="flex items-center gap-1.5 pointer-events-none">
+                          <span className="tabular-nums font-medium text-[#1d1d1f]">
+                            {typeof visibleCanvasZoom === 'number' ? `${Math.round(visibleCanvasZoom * 100)}%`
+                              : visibleCanvasZoom === 'fit' ? 'Fit width' : 'Fit page'}
+                          </span>
+                          <ChevronDown size={11} className="text-[#8e8e93] stroke-[2] group-hover:text-[#1d1d1f] transition-colors" />
                         </span>
-                        <ChevronDown size={11} className="text-slate-400 stroke-[2] group-hover:text-slate-600 transition-colors" />
-                      </span>
-                      <select
-                        aria-label="Canvas zoom"
-                        value={canvasZoom}
-                        disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)}
-                        onChange={event => setCanvasZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}
-                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full text-[11px]"
+                        <select
+                          aria-label="Canvas zoom"
+                          value={visibleCanvasZoom}
+                          disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)}
+                          onChange={event => {
+                            const value = event.target.value;
+                            if (value === 'full') {
+                              setCanvasZoom(1);
+                              changeView('full');
+                            } else if (value === 'fit') {
+                              setCanvasZoom('fit');
+                              if (sourceWindowMode) changeView('fit');
+                              else setCanvasReset(previous => previous + 1);
+                            } else if (value === 'fit-page') {
+                              setCanvasZoom('fit-page');
+                            } else setCanvasZoom(Number(value));
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full text-[12px]"
+                        >
+                          {(unified || !sourceWindowMode) && <option value="fit">Fit width</option>}
+                          {!sourceWindowMode && <option value="fit-page">Fit page</option>}
+                          {unified && !sourceWindowMode && <option value="full">Full view</option>}
+                          {windowZoomPresets.map(v => (
+                            <option key={v} value={v}>{Math.round(v * 100)}%</option>
+                          ))}
+                          {typeof visibleCanvasZoom === 'number' && !windowZoomPresets.includes(visibleCanvasZoom) && (
+                            <option value={visibleCanvasZoom}>{Math.round(visibleCanvasZoom * 100)}%</option>
+                          )}
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Refresh preview"
+                        title="Refresh preview (preserves in-memory drafts)"
+                        disabled={busy || isApplying || isResizing || moveArmed || Boolean(liveMove) || Boolean(uncertainApplyId) || Boolean(uncertainUndoId)}
+                        onClick={() => sourceCanvas.current?.refresh?.()}
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-[7px] bg-white hover:bg-[#f5f5f7] border border-slate-900/[0.12] text-[#3a3a3c] hover:text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-default shrink-0"
                       >
-                        <option value="fit">Fit</option>
-                        {[0.5, 0.75, 1, 1.25, 1.5, 2].map(v => (
-                          <option key={v} value={v}>{Math.round(v * 100)}%</option>
-                        ))}
-                      </select>
+                        <RotateCw size={13} aria-hidden="true" />
+                      </button>
                     </div>
                   </div>
+
+                  {/* Center: True centered mode switcher */}
+                  {(() => {
+                    const enterBrowseMode = () => {
+                      if (inlineSessionRef.current) {
+                        showToast('Finish editing text first.');
+                        return;
+                      }
+                      if (reviewRef.current) {
+                        setSelectedLayer(null);
+                        return;
+                      }
+                      setSelectedLayerState(null);
+                      setBrowseMode(true);
+                    };
+                    const toggleMode = () => {
+                      if (browseMode) setBrowseMode(false);
+                      else enterBrowseMode();
+                    };
+                    return (
+                      <div role="group" aria-label="Page interaction" className={reviewStyles.modeToggleGroup}>
+                        <button
+                          type="button"
+                          aria-pressed={!browseMode}
+                          data-active={!browseMode}
+                          onClick={() => setBrowseMode(false)}
+                          className={reviewStyles.modeToggleLabel}
+                        >
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={browseMode}
+                          aria-label="Toggle between Edit and Browse"
+                          disabled={!browseMode && (busy || isApplying)}
+                          onClick={toggleMode}
+                          className={reviewStyles.modeSliderTrack}
+                        >
+                          <span className={reviewStyles.modeSliderThumb} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={!pendingEdit ? browseMode : undefined}
+                          data-active={browseMode}
+                          title={pendingEdit ? 'Hide selection controls and keep your draft' : undefined}
+                          disabled={busy || isApplying}
+                          onClick={enterBrowseMode}
+                          className={reviewStyles.modeToggleLabel}
+                        >
+                          <span>{pendingEdit ? 'Preview draft' : 'Browse'}</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {/* Right: History controls + Draft save/discard */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
                     {renderHistoryControls()}
                     {renderDraftControls()}
                   </div>
@@ -5932,29 +8461,151 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 onClick={() => setSelectedLayer(null)}
                 className="flex-1 overflow-auto bg-[#F8F9FA] relative flex flex-col justify-between p-6 md:p-12 items-center"
               >
-                {selectedLayer && !browseMode && inspectorActive && !liveMove && !isResizing && !isDraggingMove && !directDragRef.current && renderHUDBar()}
+                {selectedLayer && !browseMode && inspectorActive && !liveMove && !isResizing && !isDraggingMove && renderHUDBar()}
+                {selectedLayers.length > 1 && !browseMode && inspectorActive && !liveMove && !isResizing && !isDraggingMove && !directDragRef.current && (
+                  <div
+                    role="toolbar"
+                    aria-label="Multi-selection batch controls"
+                    data-sn-multi-toolbar="true"
+                    onClick={e => e.stopPropagation()}
+                    className="fixed top-14 left-1/2 -translate-x-1/2 z-[95] h-9 px-2 rounded-xl bg-white/[0.98] border border-slate-200/90 shadow-lg flex items-center gap-1.5 text-xs text-slate-700"
+                  >
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold text-[11px]">
+                      {selectedLayers.length} selected
+                    </span>
+                    <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => { setRightDockVisible(true); setRightDockTool('colors'); }}
+                      className="px-2 py-1 rounded-md hover:bg-slate-100 font-medium text-slate-700 transition cursor-pointer"
+                    >
+                      Colors
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isApplying || reviewBlocking}
+                      onClick={() => void handlePasteStyles()}
+                      className="px-2 py-1 rounded-md hover:bg-slate-100 font-medium text-slate-700 transition cursor-pointer flex items-center gap-1 disabled:opacity-40"
+                    >
+                      <ClipboardPaste size={13} className="text-slate-500" />
+                      <span>Paste styles</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLayer(null)}
+                      className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                      aria-label="Deselect all"
+                      title="Deselect (Esc)"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+                {(draftUnavailable || sourceConflict) && (
+                  <div
+                    role="alert"
+                    aria-label={draftUnavailable ? 'Draft unavailable' : 'Source conflict'}
+                    onClick={event => event.stopPropagation()}
+                    className="fixed top-14 left-1/2 -translate-x-1/2 z-[96] w-max max-w-[calc(100%-1rem)] sm:max-w-xl px-3.5 py-2 rounded-xl bg-amber-50/[0.98] border border-amber-300/80 shadow-lg flex items-center gap-3 text-[12px] text-amber-950"
+                  >
+                    <CircleAlert size={15} className="text-amber-600 shrink-0" />
+                    <span className="leading-snug">{draftUnavailable ? missingDraftMessage : sourceConflict}</span>
+                    <button
+                      type="button"
+                      disabled={isApplying}
+                      onClick={() => void discardPendingEdit(true)}
+                      className="shrink-0 h-7 px-2.5 rounded-lg bg-amber-900 hover:bg-amber-950 text-white font-medium text-[11.5px] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Discard draft &amp; reload
+                    </button>
+                    {!draftUnavailable && <button
+                      type="button"
+                      onClick={() => setSourceConflict(null)}
+                      aria-label="Dismiss source conflict notice"
+                      className="shrink-0 p-1 rounded-md text-amber-700 hover:bg-amber-200/60 transition-colors cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>}
+                  </div>
+                )}
                 {destinationMode && <div className={reviewStyles.destinationBanner} role="status" aria-label="Choose move destination" onClick={event => event.stopPropagation()}><span>Choose a container · Insert at end</span><button type="button" onClick={cancelDestination}>Cancel <kbd>Esc</kbd></button></div>}
-                <EditorSurface mode={mode} view={unified ? view : undefined} width={viewportWidth || (breakpoint === 'mobile' ? 375 : breakpoint === 'tablet' ? 768 : 1200)} zoom={canvasZoom} reset={canvasReset} pan={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onZoom={setCanvasZoom}>
+                <EditorSurface mode={mode} view={unified ? view : undefined} width={responsiveWidth ?? 1200} responsiveWidth={responsiveWidth} zoom={canvasZoom} reset={canvasReset} pan={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onZoom={setCanvasZoom} onRenderedScale={setCanvasScale} onViewportHeight={setCanvasViewportHeight}>
                   <EditorSectionBoundary name="Canvas">
-                    <SourceProjectCanvas ref={sourceCanvas} repositoryId={repositoryId} localPageId={selectedPage.id} width={artboardWidth} windowMode={sourceWindowMode} continuousDraft={Boolean(repositoryId)} browseMode={browseMode} destinationMode={destinationMode}
+                    <SourceProjectCanvas ref={sourceCanvas} repositoryId={repositoryId} localPageId={selectedPage.id} width={artboardWidth} windowMode={sourceWindowMode} canvasViewportHeight={unified ? canvasViewportHeight : undefined} continuousDraft={Boolean(repositoryId)} browseMode={browseMode} destinationMode={destinationMode} onViteProject={setViteSourceProject}
+                      draftRestore={restoringPreview ? {
+                        label: recoveryBooting ? 'Checking your saved draft…' : draftReplayFailed ? 'The draft could not be restored.' : 'Restoring draft…',
+                        retry: draftReplayFailed && sourceReady ? () => void replaySourceDraft(reviewRef.current) : undefined,
+                      } : undefined}
                       onViewport={(width, fontSize) => { setActualViewportWidth(width); if (fontSize) setInitialMediaFontSize(fontSize); }}
-                      onDestination={selection => { const key = destinationSource.current; if (!key) return; cancelDestination(); void triggerBackendPreview('reparent', { destination: { path: selection.path, line: selection.line, column: selection.column, tagName: selection.tagName, elementId: selection.elementId } }, key); }}
+                      onDestination={selection => { const key = destinationSource.current; if (!key) return; cancelDestination(); void triggerBackendPreview('reparent', { destination: { path: selection.path, line: selection.line, column: selection.column, tagName: selection.tagName, elementId: selection.elementId, revision: selection.revision } }, key); }}
                       blocked={busy || isApplying || recoveryChecking || reviewBlocking || Boolean(uncertainUndoId)}
                       onNotice={showToast} onSelect={receiveSourceSelection} onLayers={receiveSourceLayers} onGeometry={receiveSourceGeometry}
-                      onReady={() => { setSourceReady(true); needsDraftReplay.current = Boolean(draftRef.current); if (draftRef.current && !operationRef.current && !recoveryBooting && !recoveryChecking && !isApplying) void replaySourceDraft(reviewRef.current); }}
+                      onContextMenu={(sel, pos) => {
+                        if (operationRef.current || blocksReview() || undoRecoveryRef.current || directDragRef.current || isInlineEditing) return;
+                        const key = sel ? sourceKey(sel) : selectedLayer;
+                        if (sel && key) {
+                          sourceSelections.current[key] = sel;
+                          setElements(prev => ({ ...prev, [key]: elementFromSource(sel) }));
+                          if (!selectedLayersRef.current.includes(key)) {
+                            setSelectedLayers([key]);
+                            setSelectedLayerState(key);
+                            sourceSelection.current = sel;
+                          }
+                        }
+                        setContextMenu(key ? { x: pos.x, y: pos.y, key } : null);
+                      }}
+                      secondarySelections={selectedLayers.filter(k => k !== selectedLayer).map(k => sourceSelections.current[k]).filter((s): s is SourceSelection => Boolean(s))}
+                      onReady={documentId => {
+                        const sameLiveDoc = Boolean(documentId && syncedBridgeStateRef.current?.documentId === documentId);
+                        currentBridgeDocRef.current = documentId;
+                        resizeDocumentRef.current++;
+                        setResizeAdmissions(previous => previous.size ? new Map() : previous);
+                        if (!sameLiveDoc) {
+                          warmedLayoutFilesRef.current.clear();
+                          if (repositoryId) {
+                            inspectionCache.clear();
+                            setRefusedDefinitionKey(undefined);
+                            textInspectionCache.current = {};
+                            setSourceInspection(null);
+                            setInspectionEpoch(value => value + 1);
+                          }
+                        }
+                        sourceReadyRef.current = true;
+                        setSourceReady(true);
+                        const hasActiveDraft = Object.keys(draftHeads(reviewRef.current)).length > 0;
+                        const alreadySynced = sameLiveDoc && syncedBridgeStateRef.current?.draftSignature === getDraftSignature(reviewRef.current);
+                        needsDraftReplay.current = hasActiveDraft && !alreadySynced;
+                        if (hasActiveDraft && !alreadySynced && !draftUnavailable && !operationRef.current && !recoveryBooting && !recoveryChecking && !isApplying) void replaySourceDraft(reviewRef.current);
+                      }}
+                      onDisconnect={() => {
+                        previewHitAreas.current = null;
+                        setDesktopControls(null);
+                        sourceReadyRef.current = false;
+                        setSourceReady(false);
+                        cancelActiveDragRef.current?.();
+                        const editing = inlineSessionRef.current;
+                        if (editing) {
+                          const wording = draftTextRef.current;
+                          if (wording !== inlineOriginalTextRef.current) storeUnstagedText({ ...unstagedTextRef.current, [editing]: wording });
+                          cancelInlineText(editing, false);
+                        }
+                      }}
                       onClearSelection={() => {
                         if (!operationRef.current && !blocksReview()) {
                           if (inlineSessionRef.current) cancelInlineText(inlineSessionRef.current);
-                          teardownIframeEditable();
+                          setInlineTextRange(null);
                           cancelDestination();
                           sourceSelection.current = null;
                           setSelectedLayerState(null);
+                          setSelectedLayers([]);
+                          setContextMenu(null);
                           if (guideVRef.current) guideVRef.current.style.display = 'none';
                           if (guideHRef.current) guideHRef.current.style.display = 'none';
                           if (dropIndicatorRef.current) dropIndicatorRef.current.style.display = 'none';
                           if (cursorTagRef.current) cursorTagRef.current.style.display = 'none';
                         }
                       }}
+                      desktopGestures={desktopGestures} onDesktopGesture={receiveDesktopGesture}
                       onText={receiveSourceText} renderSelection={renderSourceSelection}
                     />
                   </EditorSectionBoundary>
@@ -5968,10 +8619,10 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 <div ref={guideHRef} className={reviewStyles.smartGuideH} style={{ display: 'none' }} />
 
                 {/* Framer-grade spatial drop insertion indicator */}
-                <div ref={dropIndicatorRef} className={reviewStyles.dropInsertionIndicator} style={{ display: 'none' }} />
+                <div ref={dropIndicatorRef} data-sn-reorder-indicator="true" className={reviewStyles.dropInsertionIndicator} style={{ display: 'none' }} />
 
                 {/* Live W x H dimension tag next to cursor */}
-                <div ref={cursorTagRef} className={reviewStyles.cursorTag} style={{ display: 'none' }} />
+                <div ref={cursorTagRef} data-sn-gesture-feedback className={reviewStyles.cursorTag} style={{ display: 'none' }} />
 
               </main>
 
@@ -5981,12 +8632,12 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 {<div className={reviewStyles.canvasViewTools} role="group" aria-label="Canvas navigation">
                   <button type="button" aria-label="Select elements" title="Select elements" aria-pressed={!canvasPan} onClick={() => setCanvasPan(false)}><MousePointer2 size={16} /></button>
                   <button type="button" aria-label="Pan canvas" title="Pan canvas · drag to move the view" aria-pressed={canvasPan} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onClick={() => setCanvasPan(value => !value)}><Hand size={16} /></button>
-                  <select aria-label="Canvas zoom" value={canvasZoom} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onChange={event => setCanvasZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}>
-                    <option value="fit">Fit page</option>
+                  <select aria-label="Canvas zoom" value={canvasZoom} disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onChange={event => setCanvasZoom(event.target.value === 'fit-page' ? 'fit-page' : Number(event.target.value))}>
+                    <option value="fit-page">Fit page</option>
                     {[.1, .25, .5, .75, 1, 1.5, 2].map(value => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
                     {typeof canvasZoom === 'number' && ![.1, .25, .5, .75, 1, 1.5, 2].includes(canvasZoom) && <option value={canvasZoom}>{Math.round(canvasZoom * 100)}%</option>}
                   </select>
-                  <button type="button" aria-label="Fit page to canvas" title="Fit page to canvas" disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onClick={() => { setCanvasZoom('fit'); setCanvasReset(value => value + 1); }}><Scan size={15} /></button>
+                  <button type="button" aria-label="Fit page to canvas" title="Fit page to canvas" disabled={busy || isApplying || isInlineEditing || isResizing || moveArmed || Boolean(liveMove)} onClick={() => { setCanvasZoom('fit-page'); setCanvasReset(value => value + 1); }}><Scan size={15} /></button>
                   <button
                     type="button"
                     aria-label="Toggle lightweight outline drag"
@@ -6041,8 +8692,20 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 onUndo={handleUndo}
                 onRedo={() => navigateDraft(1)}
                 onTriggerBackendPreview={triggerBackendPreview}
+                multiSelectedCount={selectedLayers.length}
+                needsStartAlignment={Boolean(admittedResize?.needsStartAlignment)}
+                onAddClassToken={(tok) => handleClassTokenChange('add', tok)}
+                onRemoveClassToken={(tok) => handleClassTokenChange('remove', tok)}
                 overviewControls={selectedLayer ? (
                   <div className="space-y-2.5">
+                    {activeCapabilities.ownership === 'shared-instance' && !awaitingSourceOwnership && <div className="space-y-2 text-xs">
+                      <p>Resize and typography edits affect every use of this definition.</p>
+                      <button type="button" className="rounded-md border px-2 py-1" disabled={busy || isApplying || reviewBlocking || destinationMode || isResizing} onClick={() => void openDefinitionStyles()}>Edit definition</button>
+                    </div>}
+                    {editingDefinitionStyles && <div className="space-y-2 text-xs">
+                      <p>Editing the shared definition. Changes affect every use.</p>
+                      <button type="button" className="rounded-md border px-2 py-1" onClick={() => { delete textInspectionCache.current[selectedLayer]; setDefinitionStyleKey(null); }}>Return to instance controls</button>
+                    </div>}
                     {activeCapabilities.inspector.sections.componentProps.visible && (
                       <ComponentProps
                         key={`props:${selectedLayer}`}
@@ -6233,7 +8896,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                       </div>
                     </div>
 
-                    {!repositoryId && (
+                    {!repositoryId && widthResizeEdge && (
                       <div className={reviewStyles.resizeBar}>
                         <button
                           type="button"
@@ -6243,7 +8906,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           aria-keyshortcuts="ArrowLeft ArrowRight Home End"
                           onKeyDown={resizeWithKeyboard}
                           disabled={busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                          onPointerDown={event => startResize('ne', event)}
+                          onPointerDown={event => startResize(widthResizeEdge, event)}
                         >
                           <ArrowUpDown size={12} style={{ transform: 'rotate(90deg)' }} />
                           <span>Resize</span>
@@ -6291,7 +8954,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                 {!restoredOperation && renderGroupProgress()}
                 {usesDrafts && draft && <div className={reviewStyles.draftSummary}>
                   <button type="button" aria-label={reviewOpen ? 'Hide changes' : 'Review changes'} onClick={() => { if (!selectedLayer && pendingEdit) setSelectedLayerState(pendingEdit.layerKey); setReviewOpen(value => !value); }} aria-expanded={reviewOpen}>{reviewOpen ? 'Hide changes' : 'Review changes'}<span>{draft.cursor}</span></button>
-                  <button type="button" onClick={() => void discardPendingEdit()} disabled={busy || isApplying || Boolean(uncertainApplyId)}>Discard draft</button>
+                  <button type="button" onClick={() => void discardPendingEdit()} disabled={busy || isApplying || (Boolean(uncertainApplyId) && !sourceConflict)}>Discard draft</button>
                   {reviewOpen && Object.keys(draftHeads(pendingEdit)).length > 1 && <ul aria-label="Change-set files" className={reviewStyles.changeSetFiles}>{Object.values(draftHeads(pendingEdit)).map(head => <li key={head.id}><Code2 size={12} /><span title={editPath(head)}>{editPath(head)}</span></li>)}</ul>}
                   {reviewOpen && <ol aria-label="Draft change history">{draft.frames.slice(1, draft.cursor + 1).map((frame, index) => <li key={index}>{frame.edit?.summary || 'Restored original value'}</li>)}</ol>}
                 </div>}
@@ -6337,7 +9000,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                           <button type="button" onMouseDown={event => event.preventDefault()} onClick={requestSave} disabled={isApplying || busy} className={reviewStyles.apply}>
                             <span>{isApplying ? (uncertainApplyId ? 'Checking…' : 'Saving…') : uncertainApplyId === pendingEdit.id ? 'Check save status' : repositoryId ? 'Apply to code' : 'Save changes'}</span>
                           </button>
-                          <button type="button" onClick={discardPendingEdit} disabled={isApplying || uncertainApplyId === pendingEdit.id}>Discard</button>
+                          <button type="button" onClick={() => void discardPendingEdit()} disabled={isApplying || (uncertainApplyId === pendingEdit.id && !sourceConflict)}>Discard</button>
                         </div>
                       </section>
                     )}
@@ -6371,7 +9034,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                     {/* Inspector Content */}
                     <div className={`${reviewStyles.inspectorControls} flex-1 overflow-y-auto`}>
                       {activeElement.instance && editingDefinitionStyles && <div className="border-b border-[#edf0ed] px-4 py-3 text-xs" role="note" aria-label="Definition style scope"><strong>Shared definition</strong><p className="mt-1 text-[#89938d]">Definition edits affect every use. Props above still change this instance.</p><button type="button" onClick={() => setDefinitionStyleKey(null)} className="mt-2 rounded border border-[#e6eae7] px-2 py-1">Return to instance controls</button></div>}
-                      {activeElement.instance && !editingDefinitionStyles ? (<div className="space-y-3 px-4 py-4 text-xs leading-relaxed text-[#89938d]"><p>Props above change this instance. Layout and typography belong to the shared definition.</p><button type="button" disabled={busy || isApplying || reviewBlocking || destinationMode || moveArmed || isResizing} onClick={() => void openDefinitionStyles()} className="rounded-md border border-[#e6eae7] bg-white px-3 py-2 font-medium text-[#3c4b41] disabled:opacity-50">Edit shared definition</button><p>Definition edits affect every use and must pass the source safety checks.</p></div>) : activeTab === 'design' ? (
+                      {activeCapabilities.ownership === 'shared-instance' && !awaitingSourceOwnership ? (<div className="space-y-3 px-4 py-4 text-xs leading-relaxed text-[#89938d]"><p>Props above change this instance. Layout and typography belong to the shared definition.</p><button type="button" disabled={busy || isApplying || reviewBlocking || destinationMode || moveArmed || isResizing} onClick={() => void openDefinitionStyles()} className="rounded-md border border-[#e6eae7] bg-white px-3 py-2 font-medium text-[#3c4b41] disabled:opacity-50">Edit shared definition</button><p>Definition edits affect every use and must pass the source safety checks.</p></div>) : activeTab === 'design' ? (
                         <div className="p-3.5 space-y-4 text-xs text-slate-700">
 
                           <div className={reviewStyles.states}>
@@ -6388,6 +9051,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                   key={variant.id}
                                   type="button"
                                   disabled={Boolean(activeBreakpoint) && Boolean(variant.id)}
+                                  title={variant.id ? 'Inspect state utilities. Edit them in source.' : undefined}
                                   onClick={() => {
                                     if (operationRef.current || blocksReview() || undoRecoveryRef.current) { showToast(undoRecoveryRef.current ? 'Check Undo status before making another change.' : reviewNotice); return; }
                                     setActiveVariant(variant.id);
@@ -6398,6 +9062,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 </button>
                               ))}
                             </div>
+                            {activeVariant && <p>State styles are read-only in the canvas. Edit them in source.</p>}
                           </div>
 
                           <AppearanceControls key={`${selectedLayer || activeElement.id || activeElement.filePath}:${activeBreakpoint || activeVariant}`} classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} scope={activeBreakpoint || activeVariant} disabled={busy || isApplying || reviewBlocking || destinationMode || viewportChanging} onChange={updateStyle} />
@@ -6424,7 +9089,7 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                     </select>
                                   </label>
                                 ))}
-                                <p>Changes apply to {activeVariant === 'focus-visible' ? 'keyboard focus' : activeVariant === 'active' ? 'the pressed state' : activeVariant || 'the default appearance'}. Your device’s reduced-motion preference is respected in this preview.</p>
+                                <p>Your device’s reduced-motion preference is respected in this preview.</p>
                               </div>
                             )}
                           </section>
@@ -6448,7 +9113,16 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                               </span>
                             </button>
 
-                            {openSections.layout && <LayoutControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} disabled={busy || isApplying || reviewBlocking || destinationMode} scope={activeBreakpoint || activeVariant} capabilities={activeCapabilities} onChange={updateStyle} />}
+                            {openSections.layout && (
+                              <>
+                                <StretchedRowHeightNotice
+                                  visible={Boolean(admittedResize?.needsStartAlignment && activeCapabilities.inspector.controls.alignSelf.visible && activeCapabilities.inspector.controls.alignSelf.enabled && !scopeTokens(activeElement.classes).includes('self-start'))}
+                                  disabled={busy || isApplying || reviewBlocking || destinationMode}
+                                  onDecouple={() => updateStyle('alignSelf', 'self-start')}
+                                />
+                                <LayoutControls classes={activeElement.classes} computed={selectedLayer ? sourceSelections.current[selectedLayer]?.computed || {} : {}} disabled={busy || isApplying || reviewBlocking || destinationMode} scope={activeBreakpoint || activeVariant} capabilities={activeCapabilities} onChange={updateStyle} />
+                              </>
+                            )}
                           </div>
 
                           <hr className="border-[#F1F5F9]" />
@@ -6495,11 +9169,11 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                   </div>
                                 </div>
 
-                                {!repositoryId && selectedLayer && <div className={reviewStyles.resizeBar}>
+                                {!repositoryId && selectedLayer && widthResizeEdge && <div className={reviewStyles.resizeBar}>
                                   <button type="button" aria-label="Drag to resize width" aria-pressed={isResizing}
                                     aria-describedby="selection-width-hint" aria-keyshortcuts="ArrowLeft ArrowRight Home End" onKeyDown={resizeWithKeyboard}
                                     disabled={busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || Boolean(liveMove) || moveArmed}
-                                    onPointerDown={event => startResize('ne', event)}>
+                                    onPointerDown={event => startResize(widthResizeEdge, event)}>
                                     <ArrowUpDown size={12} style={{ transform: 'rotate(90deg)' }} />
                                     <span>Resize</span><span className={reviewStyles.resizeValue}>{liveWidth || elementDimensions[selectedLayer]?.w || 0}px</span>
                                   </button>
@@ -6679,15 +9353,15 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
                                 </div>
 
                                 {/* Color */}
-                                <div className="flex items-center justify-between">
+                                {activeCapabilities.inspector.controls.textColor.visible && <div className="flex items-center justify-between">
                                   <span className={reviewStyles.propertyLabel}>Color</span>
-                                  <select aria-label="Text color" disabled={busy || isApplying || reviewBlocking || destinationMode} value={scopeTokens(activeElement.classes).find(token => ['text-slate-900', 'text-slate-600', 'text-emerald-600', 'text-blue-600', 'text-rose-600', 'text-white', 'text-black'].includes(token)) || ''} onChange={e => updateStyle('textColor', e.target.value)} className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs disabled:opacity-50">
+                                  <select aria-label="Text color" disabled={!activeCapabilities.inspector.controls.textColor.enabled} value={scopeTokens(activeElement.classes).find(token => ['text-slate-900', 'text-slate-600', 'text-emerald-600', 'text-blue-600', 'text-rose-600', 'text-white', 'text-black'].includes(token)) || ''} onChange={e => updateStyle('textColor', e.target.value)} className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs disabled:opacity-50">
                                     <option value="" disabled>Inherited / custom</option>
                                     <option value="text-slate-900">Charcoal</option><option value="text-slate-600">Gray</option>
                                     <option value="text-emerald-600">Green</option><option value="text-blue-600">Blue</option>
                                     <option value="text-rose-600">Rose</option><option value="text-white">White</option><option value="text-black">Black</option>
                                   </select>
-                                </div>
+                                </div>}
 
                                 {/* Content */}
                                 <div className="flex items-center justify-between">
@@ -6915,6 +9589,98 @@ export function EditorWorkspace({ mode, unified = false, view = 'full', projectI
           </div>
         </div>
       </div>
+      {contextMenu && typeof document !== 'undefined' && createPortal((() => {
+        const locked = busy || isApplying || reviewBlocking || Boolean(uncertainUndoId) || destinationMode || viewportChanging || (Boolean(activeBreakpoint) && scopeLoading);
+        const ctxKey = contextMenu.key || selectedLayer;
+        const ctxSel = ctxKey ? sourceSelections.current[ctxKey] : undefined;
+        const ctxEl = ctxKey ? (latestElementsRef.current[ctxKey] || elements[ctxKey] || activeElement) : activeElement;
+        const ctxCaps = capabilitiesFor(
+          {
+            tag: ctxEl.tag || 'div',
+            layerKey: ctxKey || undefined,
+            elementId: ctxEl.id || undefined,
+            classes: ctxEl.classes || '',
+            rect: ctxSel?.rect,
+            computed: ctxSel?.computed || {},
+            instance: ctxEl.instance,
+          },
+          { multiSelectedCount: selectedLayers.length, usesDrafts, repositoryId }
+        );
+        const ctxParentKey = ctxSel?.parentKey;
+        const ctxSiblings = ctxParentKey
+          ? sourceLayers.filter(l => l.parentKey === ctxParentKey && l.path === ctxEl.filePath && (l.computed.order || '0') === (ctxSel?.computed.order || '0'))
+          : [];
+        const ctxSiblingIndex = ctxKey ? ctxSiblings.findIndex(l => l.key === ctxKey) : -1;
+        const canCtxArrange = usesDrafts && !ctxEl.instance && !activeVariant && !activeBreakpoint && ctxSiblingIndex >= 0 && ctxSiblings.length > 1;
+        const isCropped = /\boverflow-(hidden|clip)\b/.test(ctxEl.classes || '');
+        const left = typeof window !== 'undefined' ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - 236)) : contextMenu.x;
+        const top = typeof window !== 'undefined' ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - 360)) : contextMenu.y;
+        const itemCls = 'w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-slate-700 hover:bg-slate-100/90 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between gap-3 transition-colors cursor-pointer';
+        return (
+          <div
+            role="menu"
+            aria-label="Canvas element actions"
+            data-sn-context-menu="true"
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => e.stopPropagation()}
+            onContextMenu={e => e.preventDefault()}
+            style={{ position: 'fixed', left, top, zIndex: 130, width: 224 }}
+            className="p-1.5 rounded-xl bg-white/[0.98] border border-slate-200/90 shadow-xl text-slate-800 select-none"
+          >
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+              <span>{selectedLayers.length > 1 ? `${selectedLayers.length} elements` : `<${(ctxEl.tag || 'element').toLowerCase()}>`}</span>
+              {ctxEl.id ? <span className="font-mono lowercase text-slate-400 truncate max-w-[95px]">#{ctxEl.id}</span> : null}
+            </div>
+            {ctxCaps.isText && ctxKey && selectedLayers.length <= 1 && (
+              <button type="button" role="menuitem" disabled={locked} className={itemCls} onClick={() => {
+                setContextMenu(null);
+                if (usesDrafts) beginInlineText(ctxKey);
+              }}>
+                <span className="flex items-center gap-2"><Pencil size={13} className="text-slate-500" /><span>Edit text</span></span>
+              </button>
+            )}
+            <button type="button" role="menuitem" className={itemCls} onClick={() => { setContextMenu(null); handleCopyStyles(); }}>
+              <span className="flex items-center gap-2"><Copy size={13} className="text-slate-500" /><span>Copy styles</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Alt+Cmd+C</kbd>
+            </button>
+            <button type="button" role="menuitem" disabled={locked} className={itemCls} onClick={() => { setContextMenu(null); void handlePasteStyles(); }}>
+              <span className="flex items-center gap-2"><ClipboardPaste size={13} className="text-slate-500" /><span>Paste styles</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Alt+Cmd+V</kbd>
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button type="button" role="menuitem" disabled={locked || selectedLayers.length > 1} className={itemCls} onClick={() => { setContextMenu(null); void triggerBackendPreview('duplicate', {}, ctxKey || undefined); }}>
+              <span className="flex items-center gap-2"><Copy size={13} className="text-slate-500" /><span>Duplicate</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Cmd+D</kbd>
+            </button>
+            <button type="button" role="menuitem" disabled={locked || selectedLayers.length > 1} className={itemCls} onClick={() => { setContextMenu(null); void triggerBackendPreview('wrap', { containerTag: 'div', containerClassName: 'flex flex-col' }, ctxKey || undefined); }}>
+              <span className="flex items-center gap-2"><Layers2 size={13} className="text-slate-500" /><span>Wrap in container</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Cmd+G</kbd>
+            </button>
+            {canCtxArrange && selectedLayers.length <= 1 && (
+              <>
+                <button type="button" role="menuitem" disabled={locked || ctxSiblingIndex === 0} className={itemCls} onClick={() => { setContextMenu(null); reorderSibling('earlier'); }}>
+                  <span className="flex items-center gap-2"><ArrowUp size={13} className="text-slate-500" /><span>Move earlier</span></span>
+                </button>
+                <button type="button" role="menuitem" disabled={locked || ctxSiblingIndex === ctxSiblings.length - 1} className={itemCls} onClick={() => { setContextMenu(null); reorderSibling('later'); }}>
+                  <span className="flex items-center gap-2"><ArrowDown size={13} className="text-slate-500" /><span>Move later</span></span>
+                </button>
+              </>
+            )}
+            <button type="button" role="menuitem" disabled={locked} className={itemCls} onClick={() => { setContextMenu(null); void updateStyle('overflow', isCropped ? 'overflow-visible' : 'overflow-hidden'); }}>
+              <span className="flex items-center gap-2"><Crop size={13} className={isCropped ? 'text-emerald-600' : 'text-slate-500'} /><span>{isCropped ? 'Uncrop content' : 'Crop content'}</span></span>
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button type="button" role="menuitem" disabled={locked || selectedLayers.length > 1} className={`${itemCls} text-rose-600 hover:bg-rose-50`} onClick={() => { setContextMenu(null); void triggerBackendPreview('delete', {}, ctxKey || undefined); }}>
+              <span className="flex items-center gap-2"><Trash2 size={13} className="text-rose-500" /><span>Delete</span></span>
+              <kbd className="text-[10px] text-rose-400 font-mono">Del</kbd>
+            </button>
+            <button type="button" role="menuitem" className={itemCls} onClick={() => { setContextMenu(null); setSelectedLayer(null); }}>
+              <span className="flex items-center gap-2"><X size={13} className="text-slate-400" /><span>Deselect</span></span>
+              <kbd className="text-[10px] text-slate-400 font-mono">Esc</kbd>
+            </button>
+          </div>
+        );
+      })(), document.body)}
     </>
   );
 }

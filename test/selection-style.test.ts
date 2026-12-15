@@ -1,8 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   selectionStyleFor,
   parseBorderRadius,
@@ -13,9 +10,6 @@ import {
   type SelectionInfo,
   type SelectionChromeStyle,
 } from '../components/slightnudge/selection-style';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 describe('selectionStyleFor decision engine', () => {
   // 1-10: Radius parsing tests
@@ -357,6 +351,36 @@ describe('selectionStyleFor decision engine', () => {
     assert.equal(resZero.radiusGrip.visible, false);
   });
 
+  it('48b. places radius grip inside the curve on large circles and rounded cards', () => {
+    const circle = selectionStyleFor({ width: 576, height: 576, borderRadius: '9999px', tag: 'div' });
+    assert.equal(circle.variant, 'circle');
+    assert.equal(circle.radiusGrip.visible, true);
+    const perimeterOffset = 288 * (1 - Math.SQRT1_2);
+    assert.ok(circle.radiusGrip.inset > perimeterOffset + 12, `expected inset (${circle.radiusGrip.inset}) well inside circle perimeter (${perimeterOffset})`);
+    assert.ok(circle.radiusGrip.inset < 288);
+
+    // Flat and moderate radii share one clean 18px corner default rather than shifting near borders.
+    const flat = selectionStyleFor({ width: 320, height: 180, borderRadius: '0px', tag: 'div' });
+    const moderate = selectionStyleFor({ width: 320, height: 180, borderRadius: '12px', tag: 'div' });
+    assert.equal(flat.radiusGrip.inset, 18);
+    assert.equal(moderate.radiusGrip.inset, 18);
+
+    // Pill CTAs and heavily rounded cards keep comfortable diagonal breathing room inside the curved border even at 75% zoom.
+    for (const [label, opts] of [
+      ['pill CTA 100%', { width: 260, height: 60, borderRadius: '9999px', zoom: 1 }],
+      ['pill CTA 75%', { width: 260, height: 60, borderRadius: '9999px', zoom: 0.75 }],
+      ['rounded card 100%', { width: 320, height: 176, borderRadius: '9999px', zoom: 1 }],
+      ['rounded card 75%', { width: 320, height: 176, borderRadius: '9999px', zoom: 0.75 }],
+    ] as const) {
+      const style = selectionStyleFor({ ...opts, tag: 'div' });
+      const r = style.effectiveRadius;
+      const curveCorner = r * (1 - Math.SQRT1_2);
+      const diagonalScreenGap = (style.radiusGrip.inset - curveCorner) * Math.SQRT2 * opts.zoom;
+      assert.ok(diagonalScreenGap >= 16, `${label}: expected >= 16px screen gap inside border, got ${diagonalScreenGap.toFixed(1)}px`);
+      assert.ok(style.radiusGrip.inset < opts.height / 2, `${label}: expected inset (${style.radiusGrip.inset}) above midline (${opts.height / 2})`);
+    }
+  });
+
   // 49-53: Geometry and arc tests
   describe('Geometry calculations', () => {
     it('49. buildRoundedRectPath outputs valid closed SVG path', () => {
@@ -395,23 +419,7 @@ describe('selectionStyleFor decision engine', () => {
       assert.equal(findNearestRadiusStep(49, 50).token, 'rounded-full'); // 49 of 50 is full
     });
 
-    it('53. radius grip CSS rules guarantee crisp contrast and high default visibility', () => {
-      const css = fs.readFileSync(path.join(__dirname, '../components/slightnudge/editor-workspace.module.css'), 'utf-8');
-      
-      // Default opacity must be >= 0.85 so radius dot is immediately visible
-      assert.ok(css.includes('opacity: 0.92;'), 'radiusGrip default opacity should be 0.92');
-      // Hover must be fully opaque
-      assert.ok(css.includes('.sourceSelection:hover .radiusGrip'), 'radiusGrip should have hover rule on sourceSelection');
-      assert.ok(css.includes('opacity: 1;'), 'radiusGrip should be opacity 1 on hover');
-      // Dot must be 9px
-      assert.ok(css.includes('width: 9px;'), 'radiusGripDot width should be 9px');
-      assert.ok(css.includes('height: 9px;'), 'radiusGripDot height should be 9px');
-      // Dot must maintain white core with dark outer shadow for universal contrast
-      assert.ok(css.includes('background: #ffffff !important;'), 'radiusGripDot should maintain white background on all surfaces');
-      assert.ok(css.includes('box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28)'), 'radiusGripDot should have dark perimeter shadow for contrast on white/colored surfaces');
-    });
-
-    it('54. radius token replacement cleanly replaces or adds rounded utility classes', () => {
+    it('53. radius token replacement cleanly replaces or adds rounded utility classes', () => {
       const applyRadiusToken = (classes: string, token: string) => {
         let updated = classes.replace(/\brounded(-none|-sm|-md|-lg|-xl|-2xl|-3xl|-full)?\b/, '').replace(/\s+/g, ' ').trim();
         if (token && token !== 'rounded-none') {

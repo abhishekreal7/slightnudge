@@ -11,6 +11,7 @@
  */
 
 import {
+  getHandleLocalPoint,
   getHandleScreenPoint,
   matDecompose,
   predictElementScreenRect,
@@ -19,6 +20,7 @@ import {
   type CanvasSpace,
   type ElementTransformFrame,
   type Point2D,
+  type Quad,
   type Rect,
   type ScreenPrediction,
 } from '../../lib/editor/geometry';
@@ -301,12 +303,14 @@ export function findNearestRadiusStep(px: number, maxRadius: number): NamedRadiu
  * Returns an exact pixel radius step when between named Tailwind steps so
  * direct corner-radius dragging preserves exact visual parity on commit.
  */
-export function exactRadiusStep(px: number, maxRadius: number): NamedRadiusStep {
+export function exactRadiusStep(px: number, maxRadius: number, usePixelUtility = false): NamedRadiusStep {
   const clamped = Math.max(0, Math.min(maxRadius, Math.round(px)));
   if (clamped <= 0) return RADIUS_SCALE_STEPS[0];
-  if (clamped >= maxRadius - 1) return RADIUS_SCALE_STEPS[RADIUS_SCALE_STEPS.length - 1];
-  const exact = RADIUS_SCALE_STEPS.find(s => s.px === clamped);
-  if (exact) return exact;
+  if (!usePixelUtility) {
+    if (clamped >= maxRadius - 1) return RADIUS_SCALE_STEPS[RADIUS_SCALE_STEPS.length - 1];
+    const exact = RADIUS_SCALE_STEPS.find(s => s.px === clamped);
+    if (exact) return exact;
+  }
   return { token: `rounded-[${clamped}px]`, name: `${clamped}px`, px: clamped };
 }
 
@@ -377,6 +381,96 @@ export function buildRoundedRectPath(
     (tl > 0 ? `A ${tl} ${tl} 0 0 1 ${x + tl} ${y} ` : `L ${x} ${y} `) +
     `Z`
   );
+}
+
+type OutlineCorner = 'nw' | 'ne' | 'se' | 'sw';
+type OutlineCorners = Record<OutlineCorner, Point2D>;
+interface ResizeOutline {
+  rect: Rect;
+  corners: OutlineCorners;
+}
+
+export function roundedSelectionOutline(width: number, height: number, radii: CornerRadii, padX: number, padY: number) {
+  const rect = { left: -padX, top: -padY, width: width + padX * 2, height: height + padY * 2 };
+  const radius = (value: number) => Math.min(value > 0 ? value + 2 : 0, Math.min(rect.width, rect.height) / 2);
+  const tl = radius(radii.tl), tr = radius(radii.tr), br = radius(radii.br), bl = radius(radii.bl);
+  return {
+    rect,
+    corners: { nw: { x: tl, y: tl }, ne: { x: tr, y: tr }, se: { x: br, y: br }, sw: { x: bl, y: bl } },
+    path: buildRoundedRectPath(rect.left, rect.top, rect.width, rect.height, { tl, tr, br, bl }),
+  };
+}
+
+const nativeOutlineInset = 1;
+
+export function nativeSelectionOutline(width: number, height: number, radii: CornerRadiiInput): ResizeOutline {
+  // The preview paints a 2px CSS outline at outline-offset: -2px.
+  const inset = nativeOutlineInset;
+  const length = (value: string, axis: number) => Math.max(0, (parseFloat(value) || 0) * (value.endsWith('%') ? axis / 100 : 1));
+  const parse = (value: number | string | undefined) => {
+    const [x, y = x] = String(value ?? 0).trim().split(/\s+/);
+    return { x: length(x, width), y: length(y, height) };
+  };
+  const nw = parse(radii.topLeft), ne = parse(radii.topRight), se = parse(radii.bottomRight), sw = parse(radii.bottomLeft);
+  // CSS reduces all corner radii proportionally when opposing arcs overlap.
+  const scale = Math.min(1, width / (nw.x + ne.x || 1), width / (sw.x + se.x || 1),
+    height / (nw.y + sw.y || 1), height / (ne.y + se.y || 1));
+  const inner = ({ x, y }: Point2D) => ({ x: Math.max(0, x * scale - inset), y: Math.max(0, y * scale - inset) });
+  return {
+    rect: { left: inset, top: inset, width: Math.max(0, width - 2 * inset), height: Math.max(0, height - 2 * inset) },
+    corners: { nw: inner(nw), ne: inner(ne), se: inner(se), sw: inner(sw) },
+  };
+}
+
+export function resizePointOnOutline({ rect, corners }: ResizeOutline, direction: HandleDirection): Point2D {
+  const point = getHandleLocalPoint(rect, direction);
+  if (direction.length === 2) {
+    const radius = corners[direction as OutlineCorner];
+    const arcInset = 1 - Math.SQRT1_2;
+    return {
+      x: point.x + radius.x * arcInset * (direction.endsWith('w') ? 1 : -1),
+      y: point.y + radius.y * arcInset * (direction.startsWith('n') ? 1 : -1),
+    };
+  }
+  const clamp = (value: number, start: number, end: number) => Math.max(start, Math.min(value, end));
+  switch (direction) {
+    case 'e': return { ...point, y: clamp(point.y, rect.top + corners.ne.y, rect.top + rect.height - corners.se.y) };
+    case 'w': return { ...point, y: clamp(point.y, rect.top + corners.nw.y, rect.top + rect.height - corners.sw.y) };
+    case 's': return { ...point, x: clamp(point.x, rect.left + corners.sw.x, rect.left + rect.width - corners.se.x) };
+    case 'n': return { ...point, x: clamp(point.x, rect.left + corners.nw.x, rect.left + rect.width - corners.ne.x) };
+    default: return point;
+  }
+}
+
+const outlineSides = { n: ['nw', 'ne'], e: ['ne', 'se'], s: ['se', 'sw'], w: ['sw', 'nw'] } as const;
+
+export function resizePointOnQuad(quad: Quad, direction: HandleDirection): Point2D {
+  if (direction.length === 2) return quad[direction as OutlineCorner];
+  const [a, b] = outlineSides[direction as keyof typeof outlineSides];
+  return { x: (quad[a].x + quad[b].x) / 2, y: (quad[a].y + quad[b].y) / 2 };
+}
+
+export function resizeHandleOffsets(point: Point2D, direction: HandleDirection, native = false) {
+  // Cardinal handles can follow the painted edge immediately when the wrapper
+  // changes size, even between a geometry message and a React render.
+  const farEdge = `max(${nativeOutlineInset}px, calc(100% - ${nativeOutlineInset}px))`;
+  return {
+    left: native && direction === 'e' ? farEdge : `${point.x}px`,
+    top: native && direction === 's' ? farEdge : `${point.y}px`,
+  };
+}
+
+export function positionResizeHandles(box: HTMLElement, outline: ResizeOutline, updateBase = false, native = false) {
+  for (const handle of box.querySelectorAll<HTMLElement>('[data-resize-handle]')) {
+    const direction = handle.dataset.resizeHandle as HandleDirection;
+    const { left, top } = resizeHandleOffsets(resizePointOnOutline(outline, direction), direction, native);
+    if (handle.style.left !== left) handle.style.left = left;
+    if (handle.style.top !== top) handle.style.top = top;
+    if (updateBase) {
+      if (handle.dataset.baseLeft !== left) handle.dataset.baseLeft = left;
+      if (handle.dataset.baseTop !== top) handle.dataset.baseTop = top;
+    }
+  }
 }
 
 /**
@@ -470,6 +564,35 @@ export function buildCircleArcPath(
   return buildCornerArcPath(corner, diameter, diameter, radii, zoom);
 }
 
+export const DEFAULT_RADIUS_GRIP_SCREEN_INSET = 18;
+export const CURVE_RADIUS_GRIP_SCREEN_CLEARANCE = 14;
+
+/** Keeps the corner-radius dot comfortably inside corners and large curves, never hugging borders. */
+export function radiusGripInsetForCurve(
+  effectiveRadius: number,
+  baseInset: number,
+  shorterSide: number,
+  zoom: number = 1
+): number {
+  const safeZoom = Math.max(0.25, zoom);
+  const cornerGap = Math.max(0, effectiveRadius) * (1 - Math.SQRT1_2);
+  const innerMargin = CURVE_RADIUS_GRIP_SCREEN_CLEARANCE / safeZoom;
+  const maxSafeInset = shorterSide > 0
+    ? Math.max(8, shorterSide / 2 - Math.min(4, shorterSide * 0.08))
+    : Number.POSITIVE_INFINITY;
+  return roundValue(Math.min(maxSafeInset, Math.max(baseInset, cornerGap + innerMargin)), 'nearest', 1);
+}
+
+/** Resolves the single clean resting corner inset across all shapes, zoom levels, and border radii. */
+export function defaultRadiusGripInset(
+  effectiveRadius: number,
+  shorterSide: number,
+  zoom: number = 1
+): number {
+  const safeZoom = Math.max(0.25, zoom);
+  return radiusGripInsetForCurve(effectiveRadius, DEFAULT_RADIUS_GRIP_SCREEN_INSET / safeZoom, shorterSide, safeZoom);
+}
+
 /**
  * Pure function: Given an element's geometry and styles, resolve selection variant,
  * outline radii, visible handles, aspect lock, and radius grip configuration.
@@ -501,6 +624,8 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
   const shorterScreenSide = Math.min(screenW, screenH);
 
   const defaultMinSizes = { minWidth: 1, minHeight: 1 };
+
+  const radiusInset = defaultRadiusGripInset(effectiveRadius, shorterSide, zoom);
 
   // 1. Degenerate cases: zero/negative size or non-rendered display
   if (width <= 0 || height <= 0 || display === 'contents' || display === 'none') {
@@ -541,6 +666,9 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
   if (isTextElement) {
     const handles: HandleDirection[] = ['nw', 'ne', 'se', 'sw'];
     if (screenW >= 40) handles.push('w', 'e');
+    const textRadiusInset = effectiveRadius > 0
+      ? Math.max(12, Math.min(24, roundValue(effectiveRadius * 0.6 + 6, 'nearest', 1)))
+      : 14;
     return {
       variant: 'text',
       outlineRadii,
@@ -548,7 +676,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
       visibleHandles: handles,
       lockedAspect: false,
       minimumSizes: defaultMinSizes,
-      radiusGrip: { visible: false, inset: 0, currentRadius: 0 },
+      radiusGrip: { visible: false, inset: textRadiusInset, currentRadius: effectiveRadius },
     };
   }
 
@@ -572,7 +700,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
       minimumSizes: defaultMinSizes,
       radiusGrip: {
         visible: effectiveRadius > 0,
-        inset: Math.max(12, Math.min(24, roundValue(effectiveRadius + 6, 'nearest', 1))),
+        inset: radiusInset,
         currentRadius: effectiveRadius,
       },
     };
@@ -606,7 +734,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
       minimumSizes: defaultMinSizes,
       radiusGrip: {
         visible: true,
-        inset: Math.max(12, Math.min(24, roundValue(effectiveRadius * 0.35 + 8, 'nearest', 1))),
+        inset: radiusInset,
         currentRadius: effectiveRadius,
       },
     };
@@ -626,7 +754,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
       minimumSizes: defaultMinSizes,
       radiusGrip: {
         visible: true,
-        inset: Math.max(12, Math.min(24, roundValue(effectiveRadius + 6, 'nearest', 1))),
+        inset: radiusInset,
         currentRadius: effectiveRadius,
       },
     };
@@ -648,7 +776,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
       minimumSizes: defaultMinSizes,
       radiusGrip: {
         visible: true,
-        inset: Math.max(12, Math.min(24, roundValue(effectiveRadius + 6, 'nearest', 1))),
+        inset: radiusInset,
         currentRadius: effectiveRadius,
       },
     };
@@ -669,7 +797,7 @@ export function selectionStyleFor(info: SelectionInfo): SelectionChromeStyle {
     minimumSizes: defaultMinSizes,
     radiusGrip: {
       visible: true,
-      inset: Math.max(12, Math.min(20, roundValue(effectiveRadius + 6, 'nearest', 1))),
+      inset: radiusInset,
       currentRadius: effectiveRadius,
     },
   };

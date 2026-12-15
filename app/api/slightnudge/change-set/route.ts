@@ -1,4 +1,5 @@
 import { withPerfRequest } from '@/lib/slightnudge/perf-stages';
+import { requireSaveEntitlement } from '@/lib/slightnudge/save-entitlement';
 import { NextResponse } from 'next/server';
 import { validateMutatingRequest } from '@/lib/slightnudge/auth';
 import { corsHeaders, handleCorsPreflight } from '@/lib/slightnudge/cors';
@@ -32,6 +33,8 @@ async function measuredPost(request: Request) {
                 const filePath = repositoryId ? (await resolveRepositorySourcePath(repositoryId, member.filePath)).filePath : resolveWorkspaceSourcePath(member.filePath);
                 members.push({ previewId: member.previewId, filePath, sourcePath: repositoryId ? member.filePath : undefined });
             }
+            const denial = await requireSaveEntitlement(request);
+            if (denial) return denial;
             result = await saveSourceGroup(body.transactionId, members, scope);
         }
         return NextResponse.json(result, { status: result.success ? 200 : 409, headers });

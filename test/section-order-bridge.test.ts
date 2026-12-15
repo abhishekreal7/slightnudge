@@ -26,6 +26,12 @@ try {
   assert.equal((await command('check')).success, true); assert.equal((await command('verify-batch')).success, true);
   assert.equal((await command('restore', { patches: [] })).success, true); assert.deepEqual(await order(), ['2', '3']);
   assert.equal((await command('verify-batch')).success, false);
+  const after = (line: number) => ({ ...loc(line), revision: 'a'.repeat(64) });
+  await frame.locator('[data-source-file]').evaluateAll(elements => {
+    for (const element of elements) element.setAttribute('data-slightnudge-revision', 'b'.repeat(64));
+  });
+  const staleSlots = { ...patch, after: after(1), orderAfter: [after(2), after(3)] };
+  assert.equal((await command('verify-batch', { patches: [staleSlots] })).success, false, 'Matching slots on stale source must not verify');
   await frame.locator('section').first().evaluate(element => { (element as HTMLElement).style.order = '-1'; });
   assert.equal((await command('preview')).success, false); assert.deepEqual(await order(), ['2', '3']);
   await frame.locator('section').first().evaluate(element => element.removeAttribute('style'));

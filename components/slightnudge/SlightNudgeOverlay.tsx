@@ -1,4 +1,5 @@
 'use client';
+import { useRouter } from 'next/navigation';
 import { readApiJson } from '@/lib/slightnudge/api-response';
 
 
@@ -6,7 +7,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronsDown, ChevronsUp, CircleAlert, Code2, Columns2, GripVertical, Laptop2, LayoutGrid, Layers, LoaderCircle, MoreHorizontal, MousePointer2, Pencil, Play, RotateCcw, Sparkles, Trash2, Type, Undo2, X } from 'lucide-react';
 import { getClientSessionToken, undoEditAPI, type UndoContext } from '@/lib/slightnudge/client';
 import { capabilitiesFor } from '@/lib/editor/capabilities';
-import { classifyOverlayFlowIntent } from './direct-manipulation-engine';
+import {
+  captureResizePeers,
+  createResizePreview,
+  measureHorizontalResizeLayout,
+  sharedResizeNotice,
+  type HorizontalResizeLayout,
+} from '@/lib/editor/geometry/resize-measurement';
+import { sizePrefixes, type ResizeEdge, type ResizePlan } from '@/lib/editor/geometry/resize-plan';
+import { solveResize } from '@/lib/editor/geometry';
+import { buildResizeProbe, buildWhitespaceStyleChanges, classifyOverlayFlowIntent } from './direct-manipulation-engine';
 import type {
   ChildLayoutDescriptor,
   CssDisplay,
@@ -72,7 +82,7 @@ const styleOptions = {
 const propertyNames = {
   fontSize: 'Text size', fontWeight: 'Weight', fontFamily: 'Font family', lineHeight: 'Line height', letterSpacing: 'Letter spacing', textTransform: 'Case', textColor: 'Text color',
   alignment: 'Alignment', backgroundColor: 'Fill color', padding: 'Padding', display: 'Display', flexDirection: 'Direction', alignItems: 'Align items', justifyContent: 'Justify content', width: 'Width', maxWidth: 'Max width', gap: 'Gap', borderRadius: 'Corner radius',
-  margin: 'Margin',
+  margin: 'Margin', whitespace: 'Whitespace wrap',
 } as const;
 const breakpoints = [['', 'Base'], ['sm', '≥640'], ['md', '≥768'], ['lg', '≥1024'], ['xl', '≥1280'], ['2xl', '≥1536']] as const;
 
@@ -88,8 +98,9 @@ const utilityPatterns: Record<string, RegExp> = {
   backgroundColor: /^bg-(?:\[|[a-z]+(?:-\d{2,3})?$)/,
   padding: /^p[trblxy]?-(?:\d+(?:\.\d+)?|\[)/,
   display: /^(?:block|inline-block|flex|inline-flex|grid|hidden)$/,
-  width: /^w-(?:auto|full|1\/2|1\/3|2\/3|1\/4|3\/4)$/,
+  width: /^w-(?:auto|fit|full|1\/2|1\/3|2\/3|1\/4|3\/4)$/,
   maxWidth: /^max-w-(?:none|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl)$/,
+  whitespace: /^whitespace-(?:normal|nowrap|pre|pre-line|pre-wrap|break-spaces)$/,
   gap: /^gap-(?:0|1|2|3|4|6|8|10|12|16)$/,
   borderRadius: /^rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?$/,
   justifyContent: /^justify-(?:start|end|center|between|around|evenly)$/,
@@ -370,13 +381,19 @@ const spacingPixelMap: Record<string, string> = {
   '24': '96px',
 };
 
+export type SessionUndoTarget = { filePath: string; context: UndoContext };
+
 export function SlightNudgeOverlay({
   defaultFilePath,
   zoom = 100,
+  undoTargets,
+  onUndoApplied,
 }: {
   defaultFilePath?: string;
   zoom?: number;
-} = {}) {
+  undoTargets: React.RefObject<SessionUndoTarget[]>;
+  onUndoApplied: () => void;
+}) {
   const getPreviewScale = useCallback((): number => {
     if (typeof zoom === 'number' && zoom > 0 && zoom !== 100) {
       return zoom / 100;
@@ -405,7 +422,7 @@ export function SlightNudgeOverlay({
   const [openSection, setOpenSection] = useState<'text' | 'arrange' | 'spacing' | 'layout' | 'type' | 'color' | 'surface'>('type');
   const [draftText, setDraftText] = useState('');
   const [activeBreakpoint, setActiveBreakpoint] = useState('');
-  const [canUndo, setCanUndo] = useState(false);
+  const [canUndo, setCanUndo] = useState(undoTargets.current.length > 0);
   const [isInlineEditing, setIsInlineEditing] = useState(false);
   const [buttonMode, setButtonMode] = useState<'shell' | 'content'>('shell');
   const [showExploreMore, setShowExploreMore] = useState(false);
@@ -428,8 +445,12 @@ export function SlightNudgeOverlay({
     orientation?: 'horizontal' | 'vertical';
   } | null>(null);
   const selectedNodeRef = useRef<HTMLElement | null>(null);
-  const editGroupIdRef = useRef<string | null>(null);
-  const undoTargetRef = useRef<{ filePath: string; context: UndoContext } | null>(null);
+  const tailwindVerifiedRef = useRef<Record<string, boolean>>({});
+  const [tailwindVerified, setTailwindVerified] = useState<boolean | null>(null);
+  const [measuredResize, setMeasuredResize] = useState<{ elementKey: string; key: string; layout: HorizontalResizeLayout } | null>(null);
+  const router = useRouter();
+  const additionalClasses = useRef<string[]>([]);
+  const undoInFlight = useRef(false);
   const undoUncertainRef = useRef(false);
   const [undoUncertain, setUndoUncertain] = useState(false);
   const originalStyleRef = useRef<string | null>(null);
@@ -566,7 +587,7 @@ export function SlightNudgeOverlay({
           throw new Error('This preview is missing its complete class list. Source has not been changed.');
         }
         const nextClasses = preview.newClassName;
-        selectedNodeRef.current.className = nextClasses;
+        selectedNodeRef.current.className = [nextClasses, ...additionalClasses.current].filter(Boolean).join(' ');
         applyMarginInline(selectedNodeRef.current, nextClasses);
         setSelected((current) => current ? { ...current, className: nextClasses } : current);
         animateSelectionRect(260);
@@ -602,7 +623,7 @@ export function SlightNudgeOverlay({
         animateSelectionRect(260);
       } else {
         const originalClasses = pending.oldClassName ?? pending.oldValue;
-        selectedNodeRef.current.className = originalClasses;
+        selectedNodeRef.current.className = [originalClasses, ...additionalClasses.current].filter(Boolean).join(' ');
         applyMarginInline(selectedNodeRef.current, originalClasses);
         setSelected((current) => current ? { ...current, className: originalClasses } : current);
       }
@@ -630,11 +651,10 @@ export function SlightNudgeOverlay({
     if (!pendingEdit || busy) return;
     setBusy(true); setNotice(null);
     try {
-      editGroupIdRef.current ||= crypto.randomUUID();
       const token = await getClientSessionToken();
       const response = await fetch('/api/slightnudge/apply', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-slightnudge-token': token },
-        body: JSON.stringify({ previewId: pendingEdit.id, groupId: editGroupIdRef.current }),
+        body: JSON.stringify({ previewId: pendingEdit.id }),
       });
       const result = await readApiJson(response);
       if (!response.ok || !result.success) {
@@ -657,7 +677,7 @@ export function SlightNudgeOverlay({
         animateSelectionRect(260);
       } else {
         if (selectedNodeRef.current && typeof result.className === 'string') {
-          selectedNodeRef.current.className = result.className;
+          selectedNodeRef.current.className = [result.className, ...additionalClasses.current].filter(Boolean).join(' ');
           applyMarginInline(selectedNodeRef.current, result.className);
         }
         setSelected((current) => current ? { ...current, className: result.className || current.className } : null);
@@ -675,14 +695,15 @@ export function SlightNudgeOverlay({
       originalStyleRef.current = selectedNodeRef.current?.getAttribute('style') || '';
       originalPositionRef.current = null;
       setPendingEdit(null);
-      undoTargetRef.current = { filePath: pendingEdit.filePath, context: { previewId: pendingEdit.id, editId: result.editId } };
+      undoTargets.current.push({ filePath: pendingEdit.filePath, context: { previewId: pendingEdit.id, editId: result.editId } });
+      if (undoTargets.current.length > 100) undoTargets.current.shift();
       setCanUndo(true);
-      setNotice(`${result.message} Further tweaks to this selection will undo together.`);
+      setNotice(result.message);
       animateSelectionRect(260);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not apply this change.');
     } finally { setBusy(false); }
-  }, [animateSelectionRect, busy, discardPreview, pendingEdit]);
+  }, [animateSelectionRect, busy, discardPreview, pendingEdit, undoTargets]);
 
   const inspect = useCallback(async (element: HTMLElement, info: SelectedElementInfo) => {
     if (!info.filePath) {
@@ -706,7 +727,9 @@ export function SlightNudgeOverlay({
       });
       const result = await readApiJson(response);
       if (typeof result.className === 'string' && element.isConnected) {
-        element.className = result.className;
+        const authored = new Set<string>(result.className.split(/\s+/));
+        additionalClasses.current = result.partialClassName ? [...element.classList].filter(token => !authored.has(token)) : [];
+        element.className = [result.className, ...additionalClasses.current].filter(Boolean).join(' ');
         applyMarginInline(element, result.className);
       }
       setSelected((current) => {
@@ -720,10 +743,6 @@ export function SlightNudgeOverlay({
           propSource: result.propSource,
         } : null;
       });
-      if (!undoUncertainRef.current) {
-        undoTargetRef.current = result.undoTarget ? { filePath: info.filePath, context: result.undoTarget } : null;
-        setCanUndo(Boolean(undoTargetRef.current));
-      }
       requestAnimationFrame(updateSelectedRect);
     } catch {
       setSelected((current) => current ? { ...current, safeToEdit: false, refusalReason: 'Could not inspect this source file.' } : null);
@@ -829,23 +848,28 @@ export function SlightNudgeOverlay({
   }, [finishInlineEditing, isInlineEditing, updateSelectedRect]);
 
   const undo = useCallback(async () => {
+    if (busy || undoInFlight.current) return;
     if (pendingEdit) { await discardPreview(); return; }
+    undoInFlight.current = true;
     setBusy(true); setNotice(null);
     try {
-      const target = undoTargetRef.current;
+      const target = undoTargets.current.at(-1);
       if (!target) throw new Error('There is no accepted edit from this session to undo.');
       const result = await undoEditAPI(target.filePath, target.context);
       undoUncertainRef.current = !result.success && ['UNDO_UNCERTAIN', 'UNDO_RECOVERY_REQUIRED', 'UNDO_UNKNOWN', 'UNDO_TARGET_CHANGED', 'OUTCOME_SCOPE_MISMATCH'].includes(result.code || '');
       setUndoUncertain(undoUncertainRef.current);
       if (!result.success) throw new Error(result.error || 'Check Undo status before continuing.');
-      undoTargetRef.current = null;
-      editGroupIdRef.current = null;
-      setCanUndo(false);
+      undoTargets.current.pop();
+      setCanUndo(undoTargets.current.length > 0);
+      onUndoApplied();
+      router.refresh();
       setNotice(result.message || 'Undid the last visual change.');
-      if (selectedNodeRef.current && selected) await inspect(selectedNodeRef.current, selected);
+      selectedNodeRef.current = null;
+      setSelected(null);
+      window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null }));
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not undo this edit.'); }
-    finally { setBusy(false); }
-  }, [defaultFilePath, discardPreview, inspect, pendingEdit, selected]);
+    finally { undoInFlight.current = false; setBusy(false); }
+  }, [busy, discardPreview, onUndoApplied, pendingEdit, router, undoTargets]);
 
   useEffect(() => {
     const onResizeOrScroll = () => updateSelectedRect();
@@ -883,7 +907,7 @@ export function SlightNudgeOverlay({
       };
       selectedNodeRef.current = sourceNode;
       originalStyleRef.current = sourceNode.getAttribute('style') || '';
-      editGroupIdRef.current = crypto.randomUUID();
+
       setDraftText(sourceNode.textContent || '');
       setSelected(info);
       setHoveredRect(null);
@@ -948,7 +972,7 @@ export function SlightNudgeOverlay({
         applyMarginInline(sourceNode, typeof target.className === 'string' ? target.className : '');
       } catch { /* fallback */ }
       originalStyleRef.current = sourceNode.getAttribute('style') || '';
-      editGroupIdRef.current = crypto.randomUUID();
+
       setDraftText(sourceNode.textContent || '');
       setPendingEdit(null); setSelected(info); setHoveredRect(null); setNotice(null);
       window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: { filePath: info.filePath, line: info.line, column: info.column, tagName: info.tagName } }));
@@ -967,15 +991,15 @@ export function SlightNudgeOverlay({
       }
     };
     const onEscapeOrNudge = async (event: KeyboardEvent) => {
-      if (isInlineEditing) return;
-      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (isInlineEditing || event.defaultPrevented) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
       if (busy) { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') event.preventDefault(); return; }
       if (event.key === 'Escape') {
         if (isDraggingMove || isResizing) return;
         if (pendingEdit) { void discardPreview(); return; }
-        setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; editGroupIdRef.current = null; originalStyleRef.current = null; setNotice(null); return;
+        setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; originalStyleRef.current = null; setNotice(null); return;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); void undo(); return; }
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') { event.preventDefault(); if (!event.repeat) void undo(); return; }
       if (pendingReviewRef.current || isSyncingRef.current) {
         if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) {
           event.preventDefault(); setNotice(reviewNotice);
@@ -1029,6 +1053,18 @@ export function SlightNudgeOverlay({
 
   async function updateStyle(property: keyof typeof propertyNames, value: string, breakpoint = activeBreakpoint) {
     if (!selected || selected.safeToEdit !== true || !selectedNodeRef.current) return;
+    if (property === 'textColor' && !overlayCaps?.inspector.controls.textColor.enabled) return;
+    const domEl = selectedNodeRef.current;
+    const style = getComputedStyle(domEl);
+    const parentStyle = domEl.parentElement ? getComputedStyle(domEl.parentElement) : undefined;
+    const changes = property === 'whitespace'
+      ? buildWhitespaceStyleChanges(selected.className, value, breakpoint, {
+        display: style.display,
+        parentDisplay: parentStyle?.display,
+        parentFlexDirection: parentStyle?.flexDirection,
+        overflowX: style.overflowX || style.overflow,
+      })
+      : [{ property, value }];
     await previewChange({
       kind: 'style',
       filePath: selected.filePath,
@@ -1038,6 +1074,7 @@ export function SlightNudgeOverlay({
       property,
       value,
       breakpoint,
+      ...(changes.length > 1 ? { changes } : {}),
     });
   }
 
@@ -1122,67 +1159,219 @@ export function SlightNudgeOverlay({
   const hasPrevSibling = Boolean(selectedNodeRef.current?.previousElementSibling);
   const hasNextSibling = Boolean(selectedNodeRef.current?.nextElementSibling);
 
-  const handleResizeStart = useCallback((e: React.PointerEvent) => {
+  const selectedElementKey = selected ? `${selected.filePath}:${selected.line}:${selected.column || ''}:${selected.tagName}` : '';
+  const selectedResizeKey = selected
+    ? `${selectedElementKey}:${selected.className}:${Math.round(selected.rect.width)}x${Math.round(selected.rect.height)}:${activeBreakpoint}`
+    : '';
+  const activeResizeLayout = tailwindVerified !== false && selected?.safeToEdit === true && measuredResize?.elementKey === selectedElementKey
+    ? measuredResize.layout
+    : undefined;
+
+  useEffect(() => {
+    const filePath = selected?.filePath;
+    if (!filePath) {
+      setTailwindVerified(null);
+      return;
+    }
+    if (Object.hasOwn(tailwindVerifiedRef.current, filePath)) {
+      setTailwindVerified(tailwindVerifiedRef.current[filePath]);
+      return;
+    }
+    let cancelled = false;
+    setTailwindVerified(null);
+    void (async () => {
+      try {
+        const token = await getClientSessionToken();
+        const response = await fetch('/api/slightnudge/responsive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-slightnudge-token': token },
+          body: JSON.stringify({ filePath }),
+        });
+        const ok = response.ok;
+        tailwindVerifiedRef.current[filePath] = ok;
+        if (!cancelled) setTailwindVerified(ok);
+      } catch {
+        if (!cancelled) setTailwindVerified(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selected?.filePath]);
+
+  useEffect(() => {
+    const domEl = selectedNodeRef.current;
+    if (!selected || !selectedResizeKey || !domEl?.isConnected || selected.safeToEdit !== true || tailwindVerified === false || isResizing) {
+      return;
+    }
+    const style = getComputedStyle(domEl);
+    const parentEl = domEl.parentElement;
+    const parentStyle = parentEl ? getComputedStyle(parentEl) : undefined;
+    const computed: Record<string, string> = {
+      display: style.display,
+      position: style.position,
+      borderRadius: style.borderRadius,
+      backgroundColor: style.backgroundColor,
+      backgroundImage: style.backgroundImage,
+      borderWidth: style.borderWidth,
+      borderStyle: style.borderStyle,
+      overflow: style.overflow,
+      overflowX: style.overflowX,
+      boxShadow: style.boxShadow,
+      minHeight: style.minHeight,
+      maxHeight: style.maxHeight,
+      flexBasis: style.flexBasis,
+      direction: style.direction,
+      parentDisplay: parentStyle?.display || '',
+    };
+    const baseCaps = capabilitiesFor(
+      {
+        tag: selected.tagName,
+        classes: selected.className,
+        rect: selected.rect,
+        computed,
+        editability: 'static',
+        safeToEdit: true,
+        textEditable: selected.textEditable,
+        textContent: selected.textContent,
+        hasNonTextChildren: Array.from(domEl.children).some(child => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(child.tagName)),
+      },
+      { zoom: getPreviewScale(), activeBreakpoint, usesDrafts: false }
+    );
+    if (!baseCaps.handles.visible.length) return;
+    const probe = buildResizeProbe({
+      classes: selected.className,
+      width: selected.rect.width,
+      tag: selected.tagName,
+      archetype: baseCaps.archetype,
+      isMedia: baseCaps.isMedia,
+      isText: baseCaps.archetype === 'text',
+      display: style.display,
+      parentDisplay: parentStyle?.display,
+      parentFlexDirection: parentStyle?.flexDirection,
+      flexBasis: style.flexBasis,
+      maxHeight: style.maxHeight,
+    });
+    const layout = measureHorizontalResizeLayout(domEl, probe);
+    if (layout.resize) {
+      setMeasuredResize({ elementKey: selectedElementKey, key: selectedResizeKey, layout });
+    }
+  }, [activeBreakpoint, getPreviewScale, isResizing, selected, selectedElementKey, selectedResizeKey, tailwindVerified]);
+
+  const handleResizeStart = useCallback((dir: ResizeEdge, plan: ResizePlan, e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!selected || !selectedNodeRef.current) return;
-    const targetEl = e.currentTarget as HTMLElement;
+    const domEl = selectedNodeRef.current;
+    if (e.button !== 0 || !selected || !domEl || !activeResizeLayout?.resize || pendingReviewRef.current || isSyncingRef.current) return;
+    const captureEl = e.currentTarget as HTMLElement;
     try {
-      targetEl.setPointerCapture(e.pointerId);
+      captureEl.setPointerCapture(e.pointerId);
     } catch { /* fallback */ }
 
     setIsResizing(true);
     const startX = e.clientX;
     const startY = e.clientY;
-    let accumulatedSteps = 0;
-    const isText = capabilitiesFor({ tag: selected.tagName }).isText;
-    const corner = targetEl.dataset.handleDir || targetEl.dataset.resizeHandle || 'se';
-    const xSign = corner.includes('w') ? -1 : (corner === 'n' || corner === 's') ? 0 : 1;
-    const ySign = corner.includes('n') ? -1 : (corner === 'w' || corner === 'e') ? 0 : 1;
-    const activeAxes = (xSign !== 0 ? 1 : 0) + (ySign !== 0 ? 1 : 0) || 1;
-    const domEl = selectedNodeRef.current;
-    const initialInlineStyle = domEl?.getAttribute('style') || null;
-    const startFontPx = domEl ? parseFloat(getComputedStyle(domEl).fontSize) || 16 : 16;
-    const startPadPx = domEl ? parseFloat(getComputedStyle(domEl).paddingTop) || 16 : 16;
+    const scale = getPreviewScale();
+    const initialInlineStyle = domEl.getAttribute('style');
+    const startRect = domEl.getBoundingClientRect();
+    const startW = domEl.offsetWidth || startRect.width || selected.rect.width;
+    const startH = domEl.offsetHeight || startRect.height || selected.rect.height;
+    const widthProp = plan.axis === 'width' ? activeResizeLayout.resize.width : undefined;
+    const heightProp = plan.axis === 'height' || plan.secondary ? activeResizeLayout.resize.height : undefined;
+    const aspectOnly = dir.length > 1 && plan.ratioLocked && !plan.secondary;
+    const minW = Math.min(startW, activeResizeLayout.minContentWidth ?? 1);
+    const maxW = Math.max(startW, Math.min(activeResizeLayout.availableWidth ?? Infinity, activeResizeLayout.textWidth?.max ?? Infinity, 2048));
+    let nextW = startW;
+    let nextH = startH;
+    let nextCssWidth: number | undefined;
+    let nextCssHeight: number | undefined;
+    let resizeLimited = false;
+    let moved = false;
+    domEl.style.setProperty('transition', 'none', 'important');
+    const fitResize = createResizePreview(domEl, captureResizePeers(domEl));
 
     const onPointerMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startX) * xSign;
-      const dy = (moveEvent.clientY - startY) * ySign;
-      const diagonal = Math.round((dx + dy) / activeAxes);
+      if (moveEvent.pointerId !== e.pointerId) return;
+      const dx = (moveEvent.clientX - startX) / scale;
+      const dy = (moveEvent.clientY - startY) / scale;
+      const dragDist = widthProp && (heightProp || aspectOnly) ? Math.hypot(dx, dy) : Math.abs(widthProp ? dx : dy);
+      if (dragDist >= 3) moved = true;
+      if (!moved) return;
 
-      // 24px threshold per discrete step change, previewed smoothly without committing mid-drag
-      const targetStep = Math.floor((diagonal + (diagonal >= 0 ? 12 : -12)) / 24);
-      accumulatedSteps = targetStep;
-      if (domEl) {
-        if (isText) {
-          domEl.style.fontSize = `${Math.max(10, Math.round(startFontPx + targetStep * 4))}px`;
-        } else {
-          domEl.style.padding = `${Math.max(0, Math.round(startPadPx + targetStep * 4))}px`;
-        }
-        requestAnimationFrame(updateSelectedRect);
-      }
-
-      if (isText) {
-        setResizeBadge(targetStep > 0 ? 'Enlarging text (A+)' : targetStep < 0 ? 'Shrinking text (A−)' : 'Drag corner to resize text');
-      } else {
-        setResizeBadge(targetStep > 0 ? 'Padding (p+)' : targetStep < 0 ? 'Padding (p−)' : 'Drag corner to resize padding');
-      }
+      const solved = solveResize({
+        startRect: { left: 0, top: 0, width: startW, height: startH },
+        handle: dir,
+        pointerDeltaScreen: { x: dx, y: dy },
+        constraints: {
+          fromCenter: moveEvent.altKey,
+          fromCenterX: activeResizeLayout.centered && (dir.includes('e') || dir.includes('w')),
+          aspectRatio: aspectOnly || Boolean(widthProp && heightProp && (plan.ratioLocked ? !moveEvent.shiftKey : moveEvent.shiftKey)),
+          minWidth: minW,
+          maxWidth: maxW,
+          minHeight: Math.min(startH, activeResizeLayout.minContentHeight ?? 1),
+          maxHeight: heightProp === 'height' && activeResizeLayout.maxHeight !== undefined
+            ? Math.max(startH, activeResizeLayout.maxHeight) : undefined,
+        },
+      });
+      const alignStart = Boolean(heightProp && activeResizeLayout.needsStartAlignment);
+      const targetW = Math.min(maxW, Math.max(minW, solved.rect.width));
+      const targetH = !heightProp && !aspectOnly ? startH : alignStart ? Math.min(solved.rect.height, startH) : Math.max(1, solved.rect.height);
+      const cssW = Math.min(2048, Math.max(1, Math.round(targetW - activeResizeLayout.widthInset - (widthProp === 'flexBasis' ? activeResizeLayout.basisOffset ?? 0 : 0))));
+      const cssH = Math.min(4096, Math.max(1, Math.round(targetH - (activeResizeLayout.heightInset ?? 0))));
+      const fitted = fitResize({
+        width: widthProp && { property: widthProp, value: cssW },
+        height: heightProp && { property: heightProp, value: cssH },
+        centerHorizontally: Boolean(widthProp && activeResizeLayout.needsAutoMargins),
+        alignStart,
+      });
+      resizeLimited = (alignStart && solved.rect.height - startH > 0.5) || fitted.limited;
+      nextCssWidth = fitted.cssWidth;
+      nextCssHeight = fitted.cssHeight;
+      const box = domEl.getBoundingClientRect();
+      nextW = domEl.offsetWidth || box.width;
+      nextH = domEl.offsetHeight || box.height;
+      requestAnimationFrame(updateSelectedRect);
+      const dimensions = `${Math.round(nextW)} × ${Math.round(nextH)}`;
+      setResizeBadge(resizeLimited ? `${dimensions} · Layout limit` : dimensions);
     };
 
-    const cleanup = () => {
-      try {
-        targetEl.releasePointerCapture(e.pointerId);
-      } catch { /* fallback */ }
+    const cleanup = (commit: boolean) => {
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      if (domEl) {
-        if (initialInlineStyle === null) domEl.removeAttribute('style');
-        else domEl.setAttribute('style', initialInlineStyle);
-      }
-      if (accumulatedSteps !== 0) {
-        if (isText) stepFontSize(accumulatedSteps);
-        else stepPadding(accumulatedSteps);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown, true);
+      try {
+        captureEl.releasePointerCapture(e.pointerId);
+      } catch { /* fallback */ }
+      domEl.setAttribute('style', initialInlineStyle ?? '');
+      if (initialInlineStyle === null) domEl.removeAttribute('style');
+
+      const widthEdit = commit && moved && widthProp && nextCssWidth !== undefined && Math.abs(nextW - startW) > 0.5
+        ? { property: widthProp, value: `${sizePrefixes[widthProp]}-[${nextCssWidth}px]` }
+        : undefined;
+      const heightEdit = commit && moved && heightProp && nextCssHeight !== undefined && Math.abs(nextH - startH) > 0.5
+        ? { property: heightProp, value: `${sizePrefixes[heightProp]}-[${nextCssHeight}px]` }
+        : undefined;
+      const primary = widthEdit || heightEdit;
+      if (commit && !primary && resizeLimited) setNotice(sharedResizeNotice);
+      if (primary) {
+        const changes: Array<{ property: string; value: string }> = [primary];
+        if (widthEdit && activeResizeLayout.needsAutoMargins && !/\b(mx-auto|m-auto)\b/.test(selected.className)) {
+          changes.push({ property: 'marginInline', value: 'mx-auto' });
+        }
+        if (heightEdit && activeResizeLayout.needsStartAlignment) {
+          changes.push({ property: 'alignSelf', value: 'self-start' });
+        }
+        void previewChange({
+          kind: 'style',
+          filePath: selected.filePath,
+          line: Number(selected.line) || undefined,
+          column: Number(selected.column) || undefined,
+          elementId: selected.id,
+          ...primary,
+          breakpoint: activeBreakpoint,
+          ...(changes.length > 1 ? { changes } : {}),
+          ...(widthEdit && heightEdit ? { resizePair: heightEdit } : {}),
+        });
       }
       setIsResizing(false);
       setResizeBadge(null);
@@ -1190,10 +1379,27 @@ export function SlightNudgeOverlay({
       requestAnimationFrame(updateSelectedRect);
     };
 
+    const onPointerUp = (event: PointerEvent) => {
+      if (event.pointerId !== e.pointerId) return;
+      onPointerMove(event);
+      cleanup(true);
+    };
+    const onPointerCancel = (event: PointerEvent) => {
+      if (event.pointerId === e.pointerId) cleanup(false);
+    };
+    const onBlur = () => cleanup(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cleanup(false);
+    };
     window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
-  }, [selected, stepFontSize, stepPadding, updateSelectedRect]);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown, true);
+  }, [activeBreakpoint, activeResizeLayout, getPreviewScale, previewChange, selected, updateSelectedRect]);
 
   const handleMoveDragStart = useCallback((e: React.PointerEvent) => {
     e.preventDefault();
@@ -1810,19 +2016,53 @@ export function SlightNudgeOverlay({
     setNotice(reviewNotice);
   };
 
+  const overlayNode = selectedNodeRef.current?.isConnected ? selectedNodeRef.current : null;
+  const overlayStyle = overlayNode ? getComputedStyle(overlayNode) : null;
+  const overlayParent = overlayNode?.parentElement ?? null;
+  const overlayParentStyle = overlayParent ? getComputedStyle(overlayParent) : null;
   const overlayCaps = selected
     ? capabilitiesFor(
-        {
-          tag: selected.tagName,
-          classes: selected.className,
-          rect: selected.rect,
-          editability: selected.safeToEdit === false ? 'readonly' : 'static',
-          safeToEdit: selected.safeToEdit,
-          refusalReason: selected.refusalReason,
-          textEditable: selected.textEditable,
-        },
-        { zoom: 1, usesDrafts: false }
-      )
+      {
+        tag: selected.tagName,
+        classes: selected.className,
+        rect: selected.rect,
+        computed: overlayStyle ? {
+          display: overlayStyle.display,
+          position: overlayStyle.position,
+          borderRadius: overlayStyle.borderRadius,
+          backgroundColor: overlayStyle.backgroundColor,
+          backgroundImage: overlayStyle.backgroundImage,
+          borderWidth: overlayStyle.borderWidth,
+          borderStyle: overlayStyle.borderStyle,
+          overflow: overlayStyle.overflow,
+          overflowX: overlayStyle.overflowX,
+          boxShadow: overlayStyle.boxShadow,
+          minHeight: overlayStyle.minHeight,
+          maxHeight: overlayStyle.maxHeight,
+          direction: overlayStyle.direction,
+          parentDisplay: overlayParentStyle?.display,
+        } : undefined,
+        parentLayout: overlayParent && overlayParentStyle ? {
+          display: overlayParentStyle.display,
+          flexDirection: overlayParentStyle.flexDirection,
+          position: overlayParentStyle.position,
+          rect: overlayParent.getBoundingClientRect(),
+        } : undefined,
+        editability: selected.safeToEdit === false ? 'readonly' : 'static',
+        safeToEdit: selected.safeToEdit,
+        refusalReason: selected.refusalReason,
+        textEditable: selected.textEditable,
+        textContent: selected.textContent,
+        hasNonTextChildren: Array.from(overlayNode?.children ?? []).some(child => !/^(span|strong|em|b|i|small|br|wbr)$/i.test(child.tagName)),
+        resizeMeasurement: activeResizeLayout?.resize,
+      },
+      {
+        zoom: getPreviewScale(),
+        activeBreakpoint,
+        usesDrafts: false,
+        requireResizeMeasurement: true,
+      }
+    )
     : null;
 
   const HANDLE_COORDS: Record<string, { left: string; top: string; label: string; cursor: string }> = {
@@ -1837,7 +2077,7 @@ export function SlightNudgeOverlay({
   };
 
   return <div id="slightnudge-ui" onPointerDownCapture={guardReviewInteraction} onClickCapture={guardReviewInteraction} onKeyDownCapture={guardReviewInteraction}>
-    {active && hoveredRect && !selected && <div className="sn-hover-outline" style={{ top: hoveredRect.top, left: hoveredRect.left, width: hoveredRect.width, height: hoveredRect.height }} aria-hidden="true"/>}
+    {active && hoveredRect && !selected && <div className="sn-hover-outline" style={{ top: hoveredRect.top, left: hoveredRect.left, width: hoveredRect.width, height: hoveredRect.height }} aria-hidden="true" />}
     {selected && (
       <div
         id="slightnudge-selected-box"
@@ -1848,6 +2088,7 @@ export function SlightNudgeOverlay({
         data-sn-tag={selected.tagName}
         data-sn-id={selected.id || undefined}
         data-sn-archetype={overlayCaps?.archetype}
+        data-resize-measured={activeResizeLayout?.resize ? 'true' : undefined}
         className={`sn-selection-outline ${warning ? 'is-warning' : ''} ${isInlineEditing ? 'is-editing' : ''} ${isDraggingMove ? 'is-dragging' : ''} ${dropIndicator?.isInvalid ? 'is-invalid-drop' : ''}`}
         style={{
           top: selected.rect.top,
@@ -1873,7 +2114,8 @@ export function SlightNudgeOverlay({
         )}
         {!isInlineEditing && !isDraggingMove && overlayCaps && overlayCaps.handles.visible.map((dir) => {
           const meta = HANDLE_COORDS[dir];
-          if (!meta) return null;
+          const plan = overlayCaps.handles.plans[dir];
+          if (!meta || !plan) return null;
           return (
             <button
               key={dir}
@@ -1882,9 +2124,10 @@ export function SlightNudgeOverlay({
               data-resize-handle={dir}
               aria-label={meta.label}
               title={meta.label}
+              disabled={!overlayCaps.handles.enabled}
               className={`sn-resize-handle ${isResizing ? 'is-resizing' : ''}`}
               style={{ left: meta.left, top: meta.top, cursor: meta.cursor }}
-              onPointerDown={handleResizeStart}
+              onPointerDown={(e) => handleResizeStart(dir, plan, e)}
               onClick={(e) => e.stopPropagation()}
             >
               <span className="sn-handleDot" />
@@ -2162,24 +2405,24 @@ export function SlightNudgeOverlay({
                         <strong>B</strong>
                       </button>
                     </div>
-                    <div className="sn-hud-divider" />
-                    <div className="sn-hud-swatch-group" title="Text color">
-                      {styleOptions.textColor.slice(0, 4).map((txtVal) => {
-                        const hex = txtVal.match(/#([0-9a-f]{6})/i)?.[0] || '#ffffff';
-                        const isCur = hasBreakpointClass(selected.className, txtVal, activeBreakpoint);
-                        return (
-                          <button
-                            key={txtVal}
-                            type="button"
-                            title={`Text: ${hex}`}
-                            disabled={selected.safeToEdit !== true}
-                            className={`sn-hud-swatch ${isCur ? 'is-active' : ''}`}
-                            style={{ background: hex }}
-                            onClick={() => void updateStyle('textColor', txtVal)}
-                          />
-                        );
-                      })}
-                    </div>
+                    {overlayCaps?.toolbar.controls.textColor.visible && <><div className="sn-hud-divider" />
+                      <div className="sn-hud-swatch-group" title="Text color">
+                        {styleOptions.textColor.slice(0, 4).map((txtVal) => {
+                          const hex = txtVal.match(/#([0-9a-f]{6})/i)?.[0] || '#ffffff';
+                          const isCur = hasBreakpointClass(selected.className, txtVal, activeBreakpoint);
+                          return (
+                            <button
+                              key={txtVal}
+                              type="button"
+                              title={`Text: ${hex}`}
+                              disabled={selected.safeToEdit !== true}
+                              className={`sn-hud-swatch ${isCur ? 'is-active' : ''}`}
+                              style={{ background: hex }}
+                              onClick={() => void updateStyle('textColor', txtVal)}
+                            />
+                          );
+                        })}
+                      </div></>}
                   </>
                 )}
               </>
@@ -2596,11 +2839,11 @@ export function SlightNudgeOverlay({
     )}
 
     <aside className="sn-inspector-panel" aria-label="Visual inspector">
-      <div className="sn-inspector-header"><div className="sn-inspector-title"><span className="sn-inspector-icon"><MousePointer2 size={16}/></span><div><strong>Visual editor</strong><span>{active ? 'Select a page element' : 'Selection paused'}</span></div></div><button className={`sn-inspector-toggle ${active ? 'is-active' : ''}`} type="button" disabled={busy} onClick={() => { if (pendingEdit) void discardPreview(); setActive((value) => !value); setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; editGroupIdRef.current = null; }} aria-pressed={active}>{active ? 'On' : 'Off'}</button></div>
+      <div className="sn-inspector-header"><div className="sn-inspector-title"><span className="sn-inspector-icon"><MousePointer2 size={16} /></span><div><strong>Visual editor</strong><span>{active ? 'Select a page element' : 'Selection paused'}</span></div></div><button className={`sn-inspector-toggle ${active ? 'is-active' : ''}`} type="button" disabled={busy} onClick={() => { if (pendingEdit) void discardPreview(); setActive((value) => !value); setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; }} aria-pressed={active}>{active ? 'On' : 'Off'}</button></div>
 
       {!selected && notice && <p className="sn-review-status" role="status">{notice}</p>}
-      {!selected ? <div className="sn-inspector-empty"><span><MousePointer2 size={20}/></span><strong>Choose something to refine</strong><p>Click any element in the preview to inspect its source and adjust its styles.</p><div className="sn-shortcut"><kbd>Esc</kbd> clear selection <i/> <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> spacing</div></div> : <>
-        <div className="sn-selected-summary"><div className="sn-element-name"><span>&lt;{selected.tagName}{selected.id ? `#${selected.id}` : ''}&gt;</span>{busy && <LoaderCircle className="sn-spinner" size={14}/>}</div><code>{selected.filePath || 'No source mapping'}{selected.line ? `:${selected.line}${selected.column ? `:${selected.column}` : ''}` : ''}</code>{selected.safeToEdit === false && <p className="sn-safety-warning" id="slightnudge-safety-warning"><CircleAlert size={14}/>{selected.refusalReason || 'This component cannot be edited safely.'}</p>}{selected.safeToEdit === true && <p className="sn-safety-safe" id="slightnudge-safety-ok"><Check size={14}/>Source mapping verified · select a control to preview</p>}
+      {!selected ? <div className="sn-inspector-empty"><span><MousePointer2 size={20} /></span><strong>Choose something to refine</strong><p>Click any element in the preview to inspect its source and adjust its styles.</p><div className="sn-shortcut"><kbd>Esc</kbd> clear selection <i /> <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> spacing</div></div> : <>
+        <div className="sn-selected-summary"><div className="sn-element-name"><span>&lt;{selected.tagName}{selected.id ? `#${selected.id}` : ''}&gt;</span>{busy && <LoaderCircle className="sn-spinner" size={14} />}</div><code>{selected.filePath || 'No source mapping'}{selected.line ? `:${selected.line}${selected.column ? `:${selected.column}` : ''}` : ''}</code>{selected.safeToEdit === false && <p className="sn-safety-warning" id="slightnudge-safety-warning"><CircleAlert size={14} />{selected.refusalReason || 'This component cannot be edited safely.'}</p>}{selected.safeToEdit === true && <p className="sn-safety-safe" id="slightnudge-safety-ok"><Check size={14} />Source mapping verified · select a control to preview</p>}
         </div>
         {pendingEdit && (
           <div className="sn-pending-dock" aria-live="polite">
@@ -2627,7 +2870,7 @@ export function SlightNudgeOverlay({
           </div>
         )}
         <div className="sn-inspector-sections">
-          <InspectorSection title="Text" icon={<Type size={15}/>} open={openSection === 'text'} onClick={() => setOpenSection(openSection === 'text' ? 'type' : 'text')}>
+          <InspectorSection title="Text" icon={<Type size={15} />} open={openSection === 'text'} onClick={() => setOpenSection(openSection === 'text' ? 'type' : 'text')}>
             {selected.textEditable === false ? (
               <p className="sn-control-hint" style={{ color: '#b43e35', padding: '0.25rem 0' }}>
                 {selected.textReason || 'This text cannot be edited directly.'}
@@ -2645,12 +2888,12 @@ export function SlightNudgeOverlay({
                     <Pencil size={10} /> Type on canvas
                   </button>
                 </div>
-                <label className="sn-control-group sn-text-editor" style={{ marginTop: 0 }}><textarea value={draftText} maxLength={2000} disabled={selected.safeToEdit !== true} onChange={(event) => setDraftText(event.target.value)} aria-label="Selected element text"/><small>{draftText.length} / 2,000 characters · supports one plain text value</small></label>
-                <button type="button" className="sn-button sn-button-primary sn-text-preview-button" disabled={selected.safeToEdit !== true || !draftText.trim() || draftText === (selected.textContent || '')} onClick={() => void updateText()}>{busy ? <LoaderCircle className="sn-spinner" size={15}/> : <Check size={15}/>} Preview text</button>
+                <label className="sn-control-group sn-text-editor" style={{ marginTop: 0 }}><textarea value={draftText} maxLength={2000} disabled={selected.safeToEdit !== true} onChange={(event) => setDraftText(event.target.value)} aria-label="Selected element text" /><small>{draftText.length} / 2,000 characters · supports one plain text value</small></label>
+                <button type="button" className="sn-button sn-button-primary sn-text-preview-button" disabled={selected.safeToEdit !== true || !draftText.trim() || draftText === (selected.textContent || '')} onClick={() => void updateText()}>{busy ? <LoaderCircle className="sn-spinner" size={15} /> : <Check size={15} />} Preview text</button>
               </>
             )}
           </InspectorSection>
-          <InspectorSection title="Arrange" icon={<ArrowUpDown size={15}/>} open={openSection === 'arrange'} onClick={() => setOpenSection(openSection === 'arrange' ? 'spacing' : 'arrange')}>
+          <InspectorSection title="Arrange" icon={<ArrowUpDown size={15} />} open={openSection === 'arrange'} onClick={() => setOpenSection(openSection === 'arrange' ? 'spacing' : 'arrange')}>
             <p className="sn-control-hint">Reorder element within its parent container by swapping sibling JSX in code.</p>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '6px' }}>
               <button
@@ -2660,7 +2903,7 @@ export function SlightNudgeOverlay({
                 disabled={selected.safeToEdit !== true}
                 onClick={() => void previewChange({ kind: 'reorder', filePath: selected.filePath, line: Number(selected.line) || undefined, column: Number(selected.column) || undefined, elementId: selected.id, direction: 'earlier' })}
               >
-                <ArrowUp size={14}/> Move earlier
+                <ArrowUp size={14} /> Move earlier
               </button>
               <button
                 type="button"
@@ -2669,19 +2912,19 @@ export function SlightNudgeOverlay({
                 disabled={selected.safeToEdit !== true}
                 onClick={() => void previewChange({ kind: 'reorder', filePath: selected.filePath, line: Number(selected.line) || undefined, column: Number(selected.column) || undefined, elementId: selected.id, direction: 'later' })}
               >
-                <ArrowDown size={14}/> Move later
+                <ArrowDown size={14} /> Move later
               </button>
             </div>
           </InspectorSection>
-          <InspectorSection title="Spacing" icon={<Columns2 size={15}/>} open={openSection === 'spacing'} onClick={() => setOpenSection(openSection === 'spacing' ? 'type' : 'spacing')}>
+          <InspectorSection title="Spacing" icon={<Columns2 size={15} />} open={openSection === 'spacing'} onClick={() => setOpenSection(openSection === 'spacing' ? 'type' : 'spacing')}>
             <ControlGroup label="Padding (inside box)">
               {styleOptions.padding.map((value) => (
-                <StyleChip key={value} value={value} property="padding" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>
+                <StyleChip key={value} value={value} property="padding" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />
               ))}
             </ControlGroup>
             <ControlGroup label="Container gap (between items)">
               {styleOptions.gap.map((value) => (
-                <StyleChip key={value} value={value} property="gap" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>
+                <StyleChip key={value} value={value} property="gap" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />
               ))}
             </ControlGroup>
             <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #edf0ee' }}>
@@ -2700,42 +2943,42 @@ export function SlightNudgeOverlay({
             <div className="sn-breakpoint-options">{breakpoints.map(([value, label]) => <button type="button" key={value || 'base'} className={activeBreakpoint === value ? 'is-selected' : ''} aria-pressed={activeBreakpoint === value} onClick={() => setActiveBreakpoint(value)}>{label}</button>)}</div>
             <small className="sn-breakpoint-help">{activeBreakpoint ? 'Changes apply at this width and up.' : 'Changes apply at every width.'}</small>
           </div>
-          <InspectorSection title="Layout" icon={<Columns2 size={15}/>} open={openSection === 'layout'} onClick={() => setOpenSection(openSection === 'layout' ? 'type' : 'layout')}>
-            <ControlGroup label="Display">{styleOptions.display.map((value) => <StyleChip key={value} value={value} property="display" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Flex direction">{styleOptions.flexDirection.map((value) => <StyleChip key={value} value={value} property="flexDirection" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Align items (cross-axis)">{styleOptions.alignItems.map((value) => <StyleChip key={value} value={value} property="alignItems" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Justify content (main-axis)">{styleOptions.justifyContent.map((value) => <StyleChip key={value} value={value} property="justifyContent" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Width">{styleOptions.width.map((value) => <StyleChip key={value} value={value} property="width" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Max width">{styleOptions.maxWidth.map((value) => <StyleChip key={value} value={value} property="maxWidth" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
+          <InspectorSection title="Layout" icon={<Columns2 size={15} />} open={openSection === 'layout'} onClick={() => setOpenSection(openSection === 'layout' ? 'type' : 'layout')}>
+            <ControlGroup label="Display">{styleOptions.display.map((value) => <StyleChip key={value} value={value} property="display" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Flex direction">{styleOptions.flexDirection.map((value) => <StyleChip key={value} value={value} property="flexDirection" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Align items (cross-axis)">{styleOptions.alignItems.map((value) => <StyleChip key={value} value={value} property="alignItems" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Justify content (main-axis)">{styleOptions.justifyContent.map((value) => <StyleChip key={value} value={value} property="justifyContent" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Width">{styleOptions.width.map((value) => <StyleChip key={value} value={value} property="width" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Max width">{styleOptions.maxWidth.map((value) => <StyleChip key={value} value={value} property="maxWidth" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
           </InspectorSection>
-          <InspectorSection title="Typography" icon={<Type size={15}/>} open={openSection === 'type'} onClick={() => setOpenSection(openSection === 'type' ? 'spacing' : 'type')}>
+          <InspectorSection title="Typography" icon={<Type size={15} />} open={openSection === 'type'} onClick={() => setOpenSection(openSection === 'type' ? 'spacing' : 'type')}>
             <div className="sn-type-control-list">
               <TypographySelect label="Size" property="fontSize" values={styleOptions.fontSize} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('text-', '')} sample={(value) => <span className="sn-type-specimen" style={{ fontSize: value ? `${Math.min(22, 11 + styleOptions.fontSize.findIndex((item) => item === value) * 1.2)}px` : '15px' }}>Aa</span>} />
               <TypographySelect label="Typeface" property="fontFamily" values={styleOptions.fontFamily} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('font-', '')} sample={(value) => <span className={`sn-type-specimen ${value.replace('font-', 'is-')}`}>Aa</span>} />
-              <TypographySelect label="Weight" property="fontWeight" values={styleOptions.fontWeight} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('font-', '')} sample={(value) => <span className="sn-type-specimen" style={{ fontWeight: value ? [100,200,300,400,500,600,700,800,900][styleOptions.fontWeight.findIndex((item) => item === value)] : 500 }}>Aa</span>} />
+              <TypographySelect label="Weight" property="fontWeight" values={styleOptions.fontWeight} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('font-', '')} sample={(value) => <span className="sn-type-specimen" style={{ fontWeight: value ? [100, 200, 300, 400, 500, 600, 700, 800, 900][styleOptions.fontWeight.findIndex((item) => item === value)] : 500 }}>Aa</span>} />
               <TypographySelect label="Line height" property="lineHeight" values={styleOptions.lineHeight} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('leading-', '')} />
               <TypographySelect label="Letter spacing" property="letterSpacing" values={styleOptions.letterSpacing} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('tracking-', '')} />
               <TypographySelect label="Text case" property="textTransform" values={styleOptions.textTransform} selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} format={(value) => value.replace('-case', '')} />
             </div>
-            <ControlGroup label="Alignment"><div className="sn-align-group"><button type="button" className={hasBreakpointClass(selected.className, 'text-left', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-left', activeBreakpoint)} aria-label="Align left" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-left')}><AlignLeft size={16}/></button><button type="button" className={hasBreakpointClass(selected.className, 'text-center', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-center', activeBreakpoint)} aria-label="Align center" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-center')}><AlignCenter size={16}/></button><button type="button" className={hasBreakpointClass(selected.className, 'text-right', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-right', activeBreakpoint)} aria-label="Align right" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-right')}><AlignRight size={16}/></button></div></ControlGroup>
+            <ControlGroup label="Alignment"><div className="sn-align-group"><button type="button" className={hasBreakpointClass(selected.className, 'text-left', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-left', activeBreakpoint)} aria-label="Align left" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-left')}><AlignLeft size={16} /></button><button type="button" className={hasBreakpointClass(selected.className, 'text-center', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-center', activeBreakpoint)} aria-label="Align center" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-center')}><AlignCenter size={16} /></button><button type="button" className={hasBreakpointClass(selected.className, 'text-right', activeBreakpoint) ? 'is-selected' : ''} aria-pressed={hasBreakpointClass(selected.className, 'text-right', activeBreakpoint)} aria-label="Align right" disabled={selected.safeToEdit !== true} onClick={() => void updateStyle('alignment', 'text-right')}><AlignRight size={16} /></button></div></ControlGroup>
           </InspectorSection>
-          <InspectorSection title="Color" icon={<span className="sn-color-glyph"/>} open={openSection === 'color'} onClick={() => setOpenSection(openSection === 'color' ? 'spacing' : 'color')}>
-            <ControlGroup label="Text">{styleOptions.textColor.map((value) => <ColorSwatch key={value} value={value} property="textColor" classes={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-          </InspectorSection>
-          <InspectorSection title="Surface" icon={<span className="sn-surface-glyph"/>} open={openSection === 'surface'} onClick={() => setOpenSection(openSection === 'surface' ? 'spacing' : 'surface')}>
-            <ControlGroup label="Fill">{styleOptions.backgroundColor.map((value) => <ColorSwatch key={value} value={value} property="backgroundColor" classes={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
-            <ControlGroup label="Corner radius">{styleOptions.borderRadius.map((value) => <StyleChip key={value} value={value} property="borderRadius" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle}/>)}</ControlGroup>
+          {overlayCaps?.inspector.controls.textColor.visible && <InspectorSection title="Color" icon={<span className="sn-color-glyph" />} open={openSection === 'color'} onClick={() => setOpenSection(openSection === 'color' ? 'spacing' : 'color')}>
+            <ControlGroup label="Text">{styleOptions.textColor.map((value) => <ColorSwatch key={value} value={value} property="textColor" classes={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+          </InspectorSection>}
+          <InspectorSection title="Surface" icon={<span className="sn-surface-glyph" />} open={openSection === 'surface'} onClick={() => setOpenSection(openSection === 'surface' ? 'spacing' : 'surface')}>
+            <ControlGroup label="Fill">{styleOptions.backgroundColor.map((value) => <ColorSwatch key={value} value={value} property="backgroundColor" classes={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
+            <ControlGroup label="Corner radius">{styleOptions.borderRadius.map((value) => <StyleChip key={value} value={value} property="borderRadius" selectedClassName={selected.className} breakpoint={activeBreakpoint} disabled={selected.safeToEdit !== true} onChange={updateStyle} />)}</ControlGroup>
 
           </InspectorSection>
         </div>
-        <div className="sn-inspector-footer"><button type="button" disabled={busy} onClick={() => { if (pendingEdit) void discardPreview(); setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; editGroupIdRef.current = null; originalStyleRef.current = null; setNotice(null); }}><RotateCcw size={14}/> Deselect</button><span id="slightnudge-nudge-notice">{notice || 'Changes require review before they reach source.'}</span></div>
+        <div className="sn-inspector-footer"><button type="button" disabled={busy} onClick={() => { if (pendingEdit) void discardPreview(); setSelected(null); window.dispatchEvent(new CustomEvent('slightnudge:selection', { detail: null })); selectedNodeRef.current = null; originalStyleRef.current = null; setNotice(null); }}><RotateCcw size={14} /> Deselect</button><span id="slightnudge-nudge-notice">{notice || 'Changes require review before they reach source.'}</span></div>
       </>}
     </aside>
   </div>;
 }
 
 function InspectorSection({ title, icon, open, onClick, children }: { title: string; icon: React.ReactNode; open: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <section className={`sn-inspector-section sn-inspector-section-${title.toLowerCase()} ${open ? 'is-open' : ''}`}><button type="button" className="sn-inspector-section-toggle" onClick={onClick} aria-expanded={open}>{icon}<span>{title}</span><ChevronDown size={14}/></button>{open && <div className="sn-inspector-section-body">{children}</div>}</section>;
+  return <section className={`sn-inspector-section sn-inspector-section-${title.toLowerCase()} ${open ? 'is-open' : ''}`}><button type="button" className="sn-inspector-section-toggle" onClick={onClick} aria-expanded={open}>{icon}<span>{title}</span><ChevronDown size={14} /></button>{open && <div className="sn-inspector-section-body">{children}</div>}</section>;
 }
 
 function ControlGroup({ label, children }: { label: string; children: React.ReactNode }) {
@@ -2754,5 +2997,5 @@ function StyleChip({ value, property, selectedClassName, breakpoint, disabled, o
 
 function ColorSwatch({ value, property, classes, breakpoint, disabled, onChange }: { value: string; property: 'textColor' | 'backgroundColor'; classes: string; breakpoint: string; disabled: boolean; onChange: (property: 'textColor' | 'backgroundColor', value: string) => void }) {
   const color = value.match(/#([0-9a-f]{6})/i)?.[0] || '#ffffff';
-  return <button type="button" className={`sn-color-swatch ${hasBreakpointClass(classes, value, breakpoint) ? 'is-selected' : ''}`} style={{ '--swatch-color': color } as React.CSSProperties} aria-label={`${propertyNames[property]} ${color}`} title={color} disabled={disabled} onClick={() => onChange(property, value)}/>;
+  return <button type="button" className={`sn-color-swatch ${hasBreakpointClass(classes, value, breakpoint) ? 'is-selected' : ''}`} style={{ '--swatch-color': color } as React.CSSProperties} aria-label={`${propertyNames[property]} ${color}`} title={color} disabled={disabled} onClick={() => onChange(property, value)} />;
 }

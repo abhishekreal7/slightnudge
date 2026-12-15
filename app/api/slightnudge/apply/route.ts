@@ -1,4 +1,5 @@
 import { withPerfRequest } from '@/lib/slightnudge/perf-stages';
+import { requireSaveEntitlement } from '@/lib/slightnudge/save-entitlement';
 import { NextResponse } from 'next/server';
 import { applyPendingSourceEdit } from '@/lib/slightnudge/edit-history';
 import { resolveRepositorySourcePath } from '@/lib/slightnudge/repository-store';
@@ -19,6 +20,8 @@ async function measuredPost(request: Request) {
     const repositoryId = typeof body.repositoryId === 'string' ? body.repositoryId : undefined;
     const sourcePath = typeof body.sourcePath === 'string' ? body.sourcePath : undefined;
     const validatedFilePath = repositoryId && sourcePath ? (await resolveRepositorySourcePath(repositoryId, sourcePath)).filePath : undefined;
+    const denial = await requireSaveEntitlement(request);
+    if (denial) return denial;
     const result = await applyPendingSourceEdit(body.previewId, typeof body.groupId === 'string' ? body.groupId : undefined, repositoryId, sourcePath, validatedFilePath);
     return NextResponse.json(result, { status: result.success ? 200 : 409, headers: corsHeaders(request) });
   } catch (error) {

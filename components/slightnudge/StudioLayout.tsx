@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
+import { localAccountPath } from '@/lib/slightnudge/cli-callback';
 import { usePathname } from 'next/navigation';
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, Code2, FileCode2, Layers, Laptop2, PanelRight, Smartphone, Tablet, Undo2 } from 'lucide-react';
-import { SlightNudgeOverlay } from './SlightNudgeOverlay';
+import { SlightNudgeOverlay, type SessionUndoTarget } from './SlightNudgeOverlay';
 
 const demoPages = [
   { id: '1', title: 'Product overview', path: '/fixtures/1', file: 'fixtures/1-plain-static.tsx' },
@@ -66,6 +68,8 @@ function LayerRows({ nodes, selectedKey, onSelect, depth = 0 }: { nodes: LayerNo
 }
 
 export function StudioLayout({ children, projectName = 'SlightNudge Playground', activeFile, activePageId, inspectorEnabled = true, previewConnected = false }: { children: React.ReactNode; projectName?: string; activeFile?: string; activePageId?: string; inspectorEnabled?: boolean; previewConnected?: boolean }) {
+  const [previewRevision, setPreviewRevision] = useState(0);
+  const undoTargets = useRef<SessionUndoTarget[]>([]);
   const pathname = usePathname();
   const [inIframe, setInIframe] = useState(false);
   const [viewport, setViewport] = useState<Viewport>('desktop');
@@ -109,9 +113,9 @@ export function StudioLayout({ children, projectName = 'SlightNudge Playground',
   }
 
   return <div className="sn-editor-shell">
-    {inspectorEnabled && <SlightNudgeOverlay key={currentPage.id} defaultFilePath={activeFile || currentPage?.file} zoom={zoom} />}
+    {inspectorEnabled && <SlightNudgeOverlay onUndoApplied={() => setPreviewRevision(value => value + 1)} undoTargets={undoTargets} key={currentPage.id} defaultFilePath={activeFile || currentPage?.file} zoom={zoom} />}
     <header className="sn-editor-header">
-      <Link className="sn-editor-brand" href="/workspace" aria-label="SlightNudge · Back to projects"><span className="sn-brand-icon"><Code2 size={17}/></span><span>SlightNudge</span></Link>
+      <Link className="sn-editor-brand" href="/workspace" aria-label="SlightNudge · Back to projects"><span className="sn-brand-icon"><Image src="/icon.svg" alt="" width={32} height={32} className="sn-brand-favicon" unoptimized /></span><span>SlightNudge</span></Link>
       <span className="sn-editor-divider"/>
       <div className="sn-editor-project"><Link href="/workspace" aria-label="Back to projects"><ArrowLeft size={15}/></Link><div><strong>{projectName}</strong><span>{inspectorEnabled ? 'Local playground' : 'Imported project'}</span></div>{inspectorEnabled && <ChevronDown size={14}/>}</div>
       <div className="sn-editor-header-right"><span className="sn-save-state"><Check size={14}/> {inspectorEnabled ? 'Local source · no commit created' : 'Repository files · read only'}</span><Link className="sn-editor-add-repo" href="/workspace">Projects <ArrowUpRight size={14}/></Link></div>
@@ -129,6 +133,7 @@ export function StudioLayout({ children, projectName = 'SlightNudge Playground',
           <button type="button" className="sn-zoom-val" title={`Reset zoom to 100% (${zoom}%)`} aria-label={`Reset zoom to 100% (${zoom}%)`} onClick={() => setZoom(100)}>{zoom}%</button>
           <button type="button" className="sn-zoom-btn" title="Zoom in" aria-label="Zoom in" disabled={zoom >= 150} onClick={() => setZoom((z) => Math.min(150, z + 10))}>+</button>
         </div>
+        {inspectorEnabled && <a className="sn-undo-button" href={localAccountPath} target="_blank" rel="noreferrer">Account</a>}
         {inspectorEnabled && <button type="button" className="sn-undo-button" title="Undo last visual edit (Ctrl+Z)" onClick={() => window.dispatchEvent(new Event('slightnudge:undo'))}><Undo2 size={15}/><span>Undo</span></button>}
       </div>}
     </div>
@@ -161,7 +166,7 @@ export function StudioLayout({ children, projectName = 'SlightNudge Playground',
             }}
           >
             <div className="sn-preview-topline"><span className="sn-preview-origin"><span className="sn-lock-mark">⌑</span> {inspectorEnabled ? `playground.slightnudge.local${pathname}` : `${projectName} · source`}</span>{inspectorEnabled && <span>{zoom}%</span>}</div>
-            <div className="sn-preview-content">{children}</div>
+            <div className="sn-preview-content"><React.Fragment key={previewRevision}>{children}</React.Fragment></div>
           </div>
         </div>
       </div>

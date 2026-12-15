@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { getAccountClient, accountReturnPath } from '@/lib/auth/browser';
+import { getAccountClient, accountReturnPath, syncServerAccountSession } from '@/lib/auth/browser';
 import styles from './sign-in.module.css';
 
 export default function LoginPage() {
@@ -10,8 +10,22 @@ export default function LoginPage() {
   const configured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   useEffect(() => {
     const client = getAccountClient(); if (!client) return;
-    const reset = new URLSearchParams(location.search).get('reset') === '1'; if (reset) setMode('password');
-    const { data: subscription } = client.auth.onAuthStateChange(event => { if (event === 'PASSWORD_RECOVERY') setMode('password'); });
+    const params = new URLSearchParams(location.search);
+    const reset = params.get('reset') === '1'; if (reset) setMode('password');
+    if (!reset && params.get('next')) {
+      void client.auth.getSession().then(async ({ data }) => {
+        if (data.session) {
+          await syncServerAccountSession(data.session);
+          location.assign(accountReturnPath(params.get('next')));
+        }
+      });
+    }
+    const { data: subscription } = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') setMode('password');
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_OUT') {
+        void syncServerAccountSession(session);
+      }
+    });
     return () => subscription.subscription.unsubscribe();
   }, []);
   async function submit(event: FormEvent) {
@@ -20,9 +34,27 @@ export default function LoginPage() {
     setBusy(true);
     try {
       if (mode === 'recover') { const result = await client.auth.resetPasswordForEmail(email.trim(), { redirectTo: `${location.origin}/login?reset=1` }); if (result.error) throw result.error; setNotice('If an account exists, you’ll receive a password reset link.'); return; }
-      if (mode === 'password') { const result = await client.auth.updateUser({ password }); if (result.error) throw result.error; setNotice('Password updated. You can continue to your workspace.'); return; }
-      if (mode === 'signup') { const result = await client.auth.signUp({ email: email.trim(), password, options: { emailRedirectTo: `${location.origin}/login` } }); if (result.error) throw result.error; if (!result.data.session) { setNotice('Check your email to confirm your account, then sign in.'); return; } }
-      else { const result = await client.auth.signInWithPassword({ email: email.trim(), password }); if (result.error) throw result.error; }
+      if (mode === 'password') {
+        const result = await client.auth.updateUser({ password });
+        if (result.error) throw result.error;
+        const { data } = await client.auth.getSession();
+        await syncServerAccountSession(data.session);
+        const nextPath = accountReturnPath(new URLSearchParams(location.search).get('next'));
+        setNotice('Password updated. Continuing…');
+        location.assign(nextPath);
+        return;
+      }
+      if (mode === 'signup') {
+        const nextPath = accountReturnPath(new URLSearchParams(location.search).get('next'));
+        const redirectTarget = nextPath !== '/workspace'
+          ? `${location.origin}/login?next=${encodeURIComponent(nextPath)}`
+          : `${location.origin}/login`;
+        const result = await client.auth.signUp({ email: email.trim(), password, options: { emailRedirectTo: redirectTarget } });
+        if (result.error) throw result.error;
+        if (!result.data.session) { setNotice('Check your email to confirm your account, then sign in.'); return; }
+        await syncServerAccountSession(result.data.session);
+      }
+      else { const result = await client.auth.signInWithPassword({ email: email.trim(), password }); if (result.error) throw result.error; await syncServerAccountSession(result.data.session); }
       location.assign(accountReturnPath(new URLSearchParams(location.search).get('next')));
     } catch { setError(mode === 'login' ? 'Could not sign in. Check your email and password, then try again.' : 'Could not complete that request. Please try again.'); }
     finally { setBusy(false); }

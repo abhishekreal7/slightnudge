@@ -105,7 +105,7 @@ describe('S1: Authenticated, local-only mutating requests', () => {
     assert.strictEqual([400, 404, 409].includes(res.status), true, `Expected not-found error status, got ${res.status}`);
   });
 
-  it('allows missing Origin when valid token is present and proceeds to normal handling', async () => {
+  it('rejects missing Origin even when valid token is present with 403', async () => {
     const token = await fetchToken();
     const fakeId = randomUUID();
     const res = await fetch(`${baseUrl}/api/slightnudge/apply`, {
@@ -116,8 +116,7 @@ describe('S1: Authenticated, local-only mutating requests', () => {
       },
       body: JSON.stringify({ previewId: fakeId })
     });
-    assert.notStrictEqual(res.status, 403, 'Missing Origin must be allowed when token is valid');
-    assert.strictEqual([400, 404, 409].includes(res.status), true, `Expected normal error status, got ${res.status}`);
+    assert.strictEqual(res.status, 403, 'Missing Origin must be rejected even when token is valid');
   });
 
   it('completes preview, apply, and undo flow in a temp copy with valid token and Origin', async () => {
@@ -173,7 +172,7 @@ describe('S1: Authenticated, local-only mutating requests', () => {
           'Origin': originUrl,
           'x-slightnudge-token': token,
         },
-        body: JSON.stringify({ filePath: path.relative(server.wsDir, tempFile) })
+        body: JSON.stringify({ previewId: previewData.id, filePath: path.relative(server.wsDir, tempFile) })
       });
       assert.strictEqual(undoRes.status, 200, `Undo failed with status ${undoRes.status}`);
       const revertedCode = fs.readFileSync(tempFile, 'utf8');

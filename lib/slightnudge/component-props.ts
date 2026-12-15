@@ -76,3 +76,104 @@ export function updateComponentProp(options: { sourceText: string; line: number;
   binding.attribute.setInitializer(`{${JSON.stringify(options.value)}}`);
   return { before: options.sourceText, after: file.getFullText(), oldValue: binding.value, newValue: options.value };
 }
+
+export interface ComponentVariantField {
+  name: string;
+  value: string | null;
+  options: string[];
+  editable: boolean;
+  reason: string;
+}
+
+/** Inspect discrete string-union variant props on one JSX component invocation. */
+export function inspectVariantProps(options: { sourceText: string; line: number; column: number }): {
+  component: string | null;
+  variants: ComponentVariantField[];
+} {
+  const project = new Project({ useInMemoryFileSystem: true });
+  const file = project.createSourceFile('/variants.tsx', options.sourceText);
+  const node = [...file.getDescendantsOfKind(SyntaxKind.JsxOpeningElement), ...file.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement)].find(item => {
+    const pos = file.getLineAndColumnAtPos(item.getStart());
+    return pos.line === options.line && pos.column === options.column;
+  });
+  if (!node) return { component: null, variants: [] };
+  const tagName = node.getTagNameNode().getText();
+  if (!/^[A-Z]/.test(tagName)) return { component: null, variants: [] };
+  if (isElementInsideLoop(node) || isComponentUsedMultipleTimes(node, project)) {
+    return { component: tagName, variants: [] };
+  }
+
+  const decl = node.getTagNameNode().getSymbol()?.getDeclarations()?.find(d =>
+    Node.isFunctionDeclaration(d) || Node.isVariableDeclaration(d)
+  );
+  const fn = Node.isFunctionDeclaration(decl)
+    ? decl
+    : Node.isVariableDeclaration(decl) && (Node.isArrowFunction(decl.getInitializer()) || Node.isFunctionExpression(decl.getInitializer()))
+      ? decl.getInitializer()
+      : undefined;
+  const firstParam = fn && (Node.isFunctionDeclaration(fn) || Node.isArrowFunction(fn) || Node.isFunctionExpression(fn))
+    ? fn.getParameters()[0]
+    : undefined;
+  if (!firstParam) return { component: tagName, variants: [] };
+
+  const variants: ComponentVariantField[] = [];
+  const paramType = firstParam.getType();
+  for (const prop of paramType.getProperties()) {
+    const propName = prop.getName();
+    if (/^(?:on[A-Z]|children$|key$|ref$|className$|style$)/.test(propName)) continue;
+    const propType = prop.getTypeAtLocation(firstParam);
+    const members = propType.isUnion() ? propType.getUnionTypes() : [propType];
+    const literalOptions = members
+      .filter(m => m.isStringLiteral())
+      .map(m => String(m.getLiteralValue()))
+      .filter((v, i, arr) => v.length > 0 && v.length <= 64 && arr.indexOf(v) === i);
+    const hasOnlyLiteralOrUndefined = members.every(m => m.isStringLiteral() || m.isUndefined());
+    if (literalOptions.length < 2 || !hasOnlyLiteralOrUndefined) continue;
+
+    const attr = node.getAttribute(propName);
+    let currentValue: string | null = null;
+    let dynamic = false;
+    if (attr && Node.isJsxAttribute(attr)) {
+      const init = attr.getInitializer();
+      const expr = init && Node.isJsxExpression(init) ? init.getExpression() : init;
+      if (expr && Node.isStringLiteral(expr)) {
+        currentValue = init && Node.isStringLiteral(init) ? renderJsxAttribute(init.getText()) : expr.getLiteralValue();
+      } else {
+        dynamic = true;
+      }
+    } else if (attr) {
+      dynamic = true;
+    }
+    variants.push({
+      name: propName,
+      value: currentValue,
+      options: literalOptions,
+      editable: !dynamic && !node.getAttributes().some(Node.isJsxSpreadAttribute),
+      reason: dynamic ? 'This variant prop is driven by code. Edit its provider in source.' : '',
+    });
+  }
+  return { component: tagName, variants };
+}
+
+export function updateVariantProp(options: { sourceText: string; line: number; column: number; property: string; value: string }) {
+  const { variants } = inspectVariantProps(options);
+  const field = variants.find(item => item.name === options.property);
+  if (!field || !field.editable) throw new Error(field?.reason || 'Choose a statically typed variant prop.');
+  if (!field.options.includes(options.value)) throw new Error('Choose one of the allowed variant values declared for this component.');
+  const project = new Project({ useInMemoryFileSystem: true });
+  const file = project.createSourceFile('/variants.tsx', options.sourceText);
+  const node = [...file.getDescendantsOfKind(SyntaxKind.JsxOpeningElement), ...file.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement)].find(item => {
+    const pos = file.getLineAndColumnAtPos(item.getStart());
+    return pos.line === options.line && pos.column === options.column;
+  });
+  if (!node) throw new Error('The target JSX component could not be found.');
+  const oldValue = field.value ?? '';
+  if (oldValue === options.value) return { before: options.sourceText, after: options.sourceText, oldValue, newValue: options.value };
+  const attr = node.getAttribute(options.property);
+  if (attr && Node.isJsxAttribute(attr)) {
+    attr.setInitializer(JSON.stringify(options.value));
+  } else {
+    node.addAttribute({ name: options.property, initializer: JSON.stringify(options.value) });
+  }
+  return { before: options.sourceText, after: file.getFullText(), oldValue, newValue: options.value };
+}

@@ -65,7 +65,7 @@ export function EditorDraftControls({ saveLabel, disabled, onSave, onDiscard, ha
           type="button"
           aria-label="Discard draft"
           onClick={onDiscard}
-          className="h-7 px-2.5 rounded-[6px] text-[11px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-all cursor-pointer"
+          className={styles.draftDiscard}
           title="Discard unsaved draft"
         >
           Discard

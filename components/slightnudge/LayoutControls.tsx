@@ -28,7 +28,7 @@ export function LayoutControls({ classes, computed, disabled, scope = '', capabi
     {row('flexDirection', 'Direction', [['flex-row', 'Row'], ['flex-col', 'Column']])}
     {row('flexWrap', 'Wrapping', [['flex-nowrap', 'No wrap'], ['flex-wrap', 'Wrap'], ['flex-wrap-reverse', 'Reverse wrap']])}
     {row('gap', 'Gap', gaps)}
-    {row('alignItems', 'Alignment', [['items-start', 'Start'], ['items-center', 'Center'], ['items-end', 'End'], ['items-stretch', 'Stretch']])}
+    {row('alignItems', 'Alignment', [['items-start', 'Own height (Start)'], ['items-center', 'Center'], ['items-end', 'End'], ['items-stretch', 'Equal row height (Stretch)']])}
     {row('justifyContent', 'Distribution', [['justify-start', 'Start'], ['justify-center', 'Center'], ['justify-end', 'End'], ['justify-between', 'Space between'], ['justify-around', 'Space around'], ['justify-evenly', 'Space evenly']])}
     <p className={styles.note}>Spacing uses your project’s tokens. Values without a source token show the computed layout.</p>
   </div>;

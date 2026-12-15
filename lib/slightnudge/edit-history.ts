@@ -214,52 +214,67 @@ function sleepSync(ms: number) {
   }
 }
 
-function atomicWriteUnmeasured(filePath: string, contents: string) {
+class SourceChangedBeforeRenameError extends Error {
+  constructor() {
+    super('The source changed while the operation was being prepared. Nothing was overwritten.');
+  }
+}
+
+function assertExpectedSource(filePath: string, expected: Buffer) {
+  let current: Buffer;
+  try {
+    current = perfSync('cas-read', () => readFileSync(filePath));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new SourceChangedBeforeRenameError();
+    throw error;
+  }
+  if (!expected.equals(current)) throw new SourceChangedBeforeRenameError();
+}
+
+function atomicWriteUnmeasured(filePath: string, contents: string, expectedSource?: string) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
   const existingMode = (() => {
     try { return statSync(filePath).mode; } catch { return undefined; }
   })();
 
-  const fd = openSync(tempPath, 'w', existingMode);
+  let committed = false;
   try {
-    const bytes = Buffer.from(contents, 'utf8');
-    for (let offset = 0; offset < bytes.length;) {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset);
-      if (written <= 0) throw new Error('The temporary source file could not be completely written. Nothing was changed.');
-      offset += written;
-    }
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  if (existingMode !== undefined) {
-    try { chmodSync(tempPath, existingMode); } catch {}
-  }
-
-  const backoffs = [25, 50, 100];
-  let renameSucceeded = false;
-  let lastError: any = null;
-
-  for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+    const fd = openSync(tempPath, 'wx', existingMode);
     try {
-      fs.renameSync(tempPath, filePath);
-      renameSucceeded = true;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      const isLockError = err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES';
-      if (isLockError && attempt < backoffs.length) {
+      const bytes = Buffer.from(contents, 'utf8');
+      for (let offset = 0; offset < bytes.length;) {
+        const written = writeSync(fd, bytes, offset, bytes.length - offset);
+        if (written <= 0) throw new Error('The temporary source file could not be completely written. Nothing was changed.');
+        offset += written;
+      }
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (existingMode !== undefined) {
+      try { chmodSync(tempPath, existingMode); } catch {}
+    }
+    const expected = expectedSource === undefined ? undefined : Buffer.from(expectedSource, 'utf8');
+    const backoffs = [25, 50, 100];
+    for (let attempt = 0; ; attempt++) {
+      // The temporary file is durable now. Recheck on every attempt because
+      // an external editor can save while Windows is holding up the rename.
+      if (expected) assertExpectedSource(filePath, expected);
+      try {
+        fs.renameSync(tempPath, filePath);
+        committed = true;
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(code || '') || attempt >= backoffs.length) {
+          throw new Error(`The file is locked and nothing was changed (${code || 'locked'}).`);
+        }
         sleepSync(backoffs[attempt]);
-      } else {
-        break;
       }
     }
-  }
-
-  if (!renameSucceeded) {
-    try { unlinkSync(tempPath); } catch {}
-    throw new Error(`The file is locked and nothing was changed (${lastError?.code || 'locked'}).`);
+  } finally {
+    if (!committed) try { unlinkSync(tempPath); } catch {}
   }
 }
 
@@ -512,17 +527,27 @@ function pendingPath(id: string) {
   return path.join(getPendingDirectory(), `${id}.json`);
 }
 
+let lastPendingPruneAt = 0;
+const PENDING_PRUNE_INTERVAL_MS = 60_000;
+
 function pruneExpiredPreviews() {
+  const now = Date.now();
+  if (now - lastPendingPruneAt < PENDING_PRUNE_INTERVAL_MS) return;
+  lastPendingPruneAt = now;
   const dir = getPendingDirectory();
   try {
     for (const entry of readdirSync(dir)) {
       if (!/^[0-9a-f-]{36}\.json$/i.test(entry)) continue;
       const entryPath = path.join(dir, entry);
-      const age = Date.now() - statSync(entryPath).mtimeMs;
-      if (!existsSync(applyIntentPath(entry.slice(0, -5))) && age > 30 * 60 * 1000) {
-        const persisted = JSON.parse(readFileSync(entryPath, 'utf8'));
-        if (!persisted.draft || age > 7 * 24 * 60 * 60 * 1000) unlinkSync(entryPath);
+      const age = now - statSync(entryPath).mtimeMs;
+      if (age <= 30 * 60 * 1000) continue;
+      if (existsSync(applyIntentPath(entry.slice(0, -5)))) continue;
+      if (age > 7 * 24 * 60 * 60 * 1000) {
+        unlinkSync(entryPath);
+        continue;
       }
+      const persisted = JSON.parse(readFileSync(entryPath, 'utf8'));
+      if (!persisted.draft) unlinkSync(entryPath);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -599,8 +624,21 @@ export function createPendingSourceEdit(options: {
   };
 }
 
+export class PendingSourceEditMissingError extends Error {
+  constructor() {
+    super('This draft revision was discarded or expired.');
+  }
+}
+
 export function readPendingSourceEdit(id: string): PendingEdit {
-  const pending = JSON.parse(readFileSync(pendingPath(id), 'utf8')) as PendingEdit;
+  let contents: string;
+  try {
+    contents = readFileSync(pendingPath(id), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new PendingSourceEditMissingError();
+    throw error;
+  }
+  const pending = JSON.parse(contents) as PendingEdit;
   validatePending(pending, id);
   return pending;
 }
@@ -738,8 +776,9 @@ export function getSourceApplyOutcome(id: string, repositoryId?: string, sourceP
     // therefore precede any server write intent. Prove the original still
     // exists under the same mutation lock; a status read never replays Apply.
     if (readApplyIntent(id)) return getSourceApplyOutcome(id, repositoryId, sourcePath, validatedFilePath);
-    if (!existsSync(pendingPath(id))) return null;
-    const pending = readPendingSourceEdit(id);
+    let pending: PendingEdit;
+    try { pending = readPendingSourceEdit(id); }
+    catch (error) { if (error instanceof PendingSourceEditMissingError) return null; throw error; }
     if (!matchesPendingScope(pending, repositoryId, sourcePath, validatedFilePath)) return { success: false as const, code: 'OUTCOME_SCOPE_MISMATCH', error: 'This change belongs to a different project or source file.' };
     const filePath = path.resolve(getWorkspacePath(), pending.filePath);
     assertWriteTargetInsideWorkspace(filePath);
@@ -780,7 +819,14 @@ export function getSourceApplyOutcome(id: string, repositoryId?: string, sourceP
 export async function applyPendingSourceEdit(id: string, groupId?: string, repositoryId?: string, sourcePath?: string, validatedFilePath?: string): Promise<SourceApplyResult> {
   const accepted = getSourceApplyOutcome(id, repositoryId, sourcePath, validatedFilePath);
   if (accepted && (accepted.success || accepted.code !== 'APPLY_NOT_APPLIED')) return accepted;
-  const pending = readPendingSourceEdit(id);
+  let pending: PendingEdit;
+  try {
+    pending = readPendingSourceEdit(id);
+  } catch (error) {
+    if (!(error instanceof PendingSourceEditMissingError)) throw error;
+    return getSourceApplyOutcome(id, repositoryId, sourcePath, validatedFilePath)
+      ?? { success: false, code: 'PREVIEW_EXPIRED', error: error.message };
+  }
   if (!matchesPendingScope(pending, repositoryId, sourcePath, validatedFilePath)) return { success: false as const, error: 'This preview belongs to a different project or source file. Review the change again.' };
   const filePath = pending.repositoryId ? validatedFilePath! : path.resolve(getWorkspacePath(), pending.filePath);
   const current = perfSync('cas-read', () => readFileSync(filePath, 'utf8'));
@@ -836,24 +882,24 @@ export async function applyPendingSourceEdit(id: string, groupId?: string, repos
       // Validation can compile Tailwind asynchronously. Recheck while holding
       // the mutation lock, then journal the approved snapshots before the write.
       if (perfSync('cas-read', () => readFileSync(filePath, 'utf8')) !== pending.before) {
-        try { discardPendingSourceEdit(id); } catch { /* Invalid proposals expire automatically. */ }
+        if (!pending.draft) try { discardPendingSourceEdit(id); } catch { /* Invalid proposals expire automatically. */ }
         return { success: false as const, code: 'SOURCE_CHANGED' as const, error: 'This source changed after the preview. Review it again before applying.' };
       }
       const intent: ApplyIntent = { version: 1, phase: 'applying', pending, groupId, historyDigest: fileHistoryDigest(pending.filePath) };
       perfSync('receipt-write', () => atomicWrite(applyIntentPath(id), JSON.stringify(intent)));
-      // Journal persistence can take time. Preserve an outside edit arriving
-      // during it, without turning that outside edit into our accepted receipt.
-      if (perfSync('cas-read', () => readFileSync(filePath, 'utf8')) !== pending.before) {
-        perfSync('receipt-write', () => atomicWrite(applyIntentPath(id), JSON.stringify({ ...intent, phase: 'not-applied' })));
-        return { success: false as const, code: 'SOURCE_CHANGED' as const, error: 'This source changed while the save was being prepared. Nothing was overwritten.' };
-      }
       try {
-        atomicWrite(filePath, pending.after);
+        atomicWrite(filePath, pending.after, pending.before);
         const history = recordSourceEdit(filePath, pending.before, pending.after, pending.summary, groupId, pendingMetadata(pending));
         if (!history.editId) throw new Error('The accepted history receipt is unavailable.');
         finishApplyCleanup(id);
         return { success: true as const, editId: history.editId, filePath: pending.filePath, line: pending.line, previewType: pending.previewType || 'className', value: pending.newValue, className: pending.previewType === 'textContent' ? undefined : pending.newClassName ?? pending.newValue, message: `Applied ${pending.summary}.` };
-      } catch {
+      } catch (error) {
+        if (error instanceof SourceChangedBeforeRenameError) {
+          try {
+            perfSync('receipt-write', () => atomicWrite(applyIntentPath(id), JSON.stringify({ ...intent, phase: 'not-applied' })));
+            return { success: false as const, code: 'SOURCE_CHANGED' as const, error: error.message };
+          } catch { /* Keep the original intent for status reconciliation. */ }
+        }
         // Never roll a source file back over a possible outside edit. The
         // durable intent retains the exact snapshots for status reconciliation.
         return { success: false as const, code: 'APPLY_UNCERTAIN' as const, error: 'The save could not be fully recorded. Check save status before continuing.' };
@@ -1274,21 +1320,17 @@ function commitSourceUndo(records: EditRecord[], index: number, filePath: string
     invokePreWriteHook(filePath);
     validateComponentDependencies(record.componentDependencies,{}, {root:findProjectRoot(filePath),caller:filePath});
     assertWriteTargetInsideWorkspace(filePath);
-    if (perfSync('cas-read', () => readFileSync(filePath, 'utf8')) !== before) {
-      records[index] = { ...record, status: 'applied', undoBefore: undefined, undoAfter: undefined };
-      writeHistory(records);
-      return { success: false as const, error: 'The source changed while Undo was being prepared. Nothing was overwritten.' };
-    }
-    atomicWrite(filePath, after);
+    atomicWrite(filePath, after, before);
     records[index] = { ...intent, status: 'undone' };
     writeHistory(records);
   } catch (error) {
     // Reset only when the source is still the exact Undo input. If a source
     // replacement completed, retain the durable intent for status reconciliation.
     try {
-      if (perfSync('cas-read', () => readFileSync(filePath, 'utf8')) === before) {
-        records[index] = { ...record, status: 'applied', undoBefore: undefined, undoAfter: undefined };
+      if (error instanceof SourceChangedBeforeRenameError || perfSync('cas-read', () => readFileSync(filePath, 'utf8')) === before) {
+        records[index] = record;
         writeHistory(records);
+        if (error instanceof SourceChangedBeforeRenameError) return { success: false as const, error: error.message };
       }
     } catch { /* Preserve the original durable intent when storage is unavailable. */ }
     throw error;
@@ -1418,6 +1460,8 @@ export function canUndoSourceEdit(filePath: string) {
 
 export function readHistory(): EditRecord[] { return perfSync('history-read', readHistoryUnmeasured); }
 
-export function atomicWrite(filePath: string, contents: string) { return perfSync('atomic-write', () => atomicWriteUnmeasured(filePath, contents)); }
+export function atomicWrite(filePath: string, contents: string, expectedSource?: string) {
+  return perfSync('atomic-write', () => atomicWriteUnmeasured(filePath, contents, expectedSource));
+}
 
 export function writeHistory(records: EditRecord[]) { return perfSync('history-write', () => writeHistoryUnmeasured(records)); }

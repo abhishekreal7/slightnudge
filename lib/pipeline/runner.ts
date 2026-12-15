@@ -25,6 +25,7 @@ export class PipelineRunner {
 
   async runPipeline(options: {
     runId?: string;
+    claim?: { run: RunRecord; assertLease: () => void };
     targetUrl: string;
     userId?: string;
     siteId?: string;
@@ -49,9 +50,16 @@ export class PipelineRunner {
       started_at: new Date().toISOString(),
       limits_json: options.config?.limits || {},
     };
-    const existingRun = options.runId ? await this.repo.getRun(options.runId) : null;
+    const existingRun = options.claim?.run ?? (options.runId ? await this.repo.getRun(options.runId) : null);
     if (existingRun && options.userId && existingRun.user_id !== options.userId) throw new Error('This run belongs to another account.');
-    const run = existingRun ? await this.repo.updateRun(existingRun.id, runValues) : await this.repo.createRun(runValues);
+    const run = options.claim?.run ?? (existingRun ? await this.repo.updateRun(existingRun.id, runValues) : await this.repo.createRun(runValues));
+    const updateRun = async (updates: Partial<RunRecord>) => {
+      if (!options.claim) return this.repo.updateRun(run.id, updates);
+      options.claim.assertLease();
+      const updated = await this.repo.updateRunIfCurrent(run, updates);
+      if (!updated) throw new Error('This worker no longer owns the run.');
+      return updated;
+    };
 
     const ctx: PipelineContext = {
       run,
@@ -69,7 +77,7 @@ export class PipelineRunner {
       // =====================================================================
       // STAGE A: PREFLIGHT
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'preflight', progress: 10 });
+      await updateRun({ stage: 'preflight', progress: 10 });
       console.log(`[Pipeline] Stage A: Preflight for ${options.targetUrl}`);
 
       const preflight = await executeStageAPreflight(ctx, options.verificationToken);
@@ -80,7 +88,7 @@ export class PipelineRunner {
       // =====================================================================
       // STAGE B: DISCOVERY
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'discovery', progress: 25 });
+      await updateRun({ stage: 'discovery', progress: 25 });
       console.log(`[Pipeline] Stage B: Discovery`);
 
       const maxPages = ctx.config.limits?.maxPages || 25;
@@ -89,7 +97,7 @@ export class PipelineRunner {
       // =====================================================================
       // STAGE C: PLANNING
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'planning', progress: 45 });
+      await updateRun({ stage: 'planning', progress: 45 });
       console.log(`[Pipeline] Stage C: Test Plan Generation`);
 
       const maxScenarios = ctx.config.limits?.maxScenarios || (options.kind === 'preview' ? 3 : 12);
@@ -98,14 +106,16 @@ export class PipelineRunner {
       // =====================================================================
       // STAGE D: EXECUTION
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'execution', progress: 70 });
+      await updateRun({ stage: 'execution', progress: 70 });
       console.log(`[Pipeline] Stage D: Execution`);
 
       const execution = await executeStageDExecution(ctx);
+      options.claim?.assertLease();
       await this.repo.saveScenarios(ctx.scenarioResults);
 
       // Save artifacts
       for (const art of ctx.artifacts) {
+        options.claim?.assertLease();
         await this.repo.saveArtifact({
           id: randomUUID(),
           run_id: run.id,
@@ -118,22 +128,23 @@ export class PipelineRunner {
       // =====================================================================
       // STAGE E: ANALYSIS
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'analysis', progress: 88 });
+      await updateRun({ stage: 'analysis', progress: 88 });
       console.log(`[Pipeline] Stage E: Analysis`);
 
       await executeStageEAnalysis(ctx);
+      options.claim?.assertLease();
       await this.repo.saveFindings(ctx.findings);
 
       // =====================================================================
       // STAGE F: REPORT
       // =====================================================================
-      await this.repo.updateRun(run.id, { stage: 'report', progress: 95 });
+      await updateRun({ stage: 'report', progress: 95 });
       console.log(`[Pipeline] Stage F: Report`);
 
       const summary = executeStageFReport(ctx);
 
       const finalStatus = execution.isPartial ? 'partial' : 'completed';
-      const updatedRun = await this.repo.updateRun(run.id, {
+      const updatedRun = await updateRun({
         status: finalStatus,
         progress: 100,
         finished_at: new Date().toISOString(),
@@ -153,7 +164,7 @@ export class PipelineRunner {
     } catch (err: any) {
       console.error(`[Pipeline Error] Run ${run.id} failed:`, err.message);
 
-      const failedRun = await this.repo.updateRun(run.id, {
+      const failedRun = await updateRun({
         status: 'failed',
         finished_at: new Date().toISOString(),
         error: err.message,

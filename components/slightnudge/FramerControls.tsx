@@ -167,6 +167,7 @@ export function TypographyStudio({
   disabled = false,
   disabledReason = 'Typography controls are currently unavailable.',
   scope = '',
+  showTextColor,
   onChange,
   onApplyPreset,
 }: {
@@ -174,6 +175,7 @@ export function TypographyStudio({
   disabled?: boolean;
   disabledReason?: string;
   scope?: string;
+  showTextColor: boolean;
   onChange: (property: string, value: string) => void;
   onApplyPreset?: (preset: TextStylePreset) => void;
 }) {
@@ -188,6 +190,7 @@ export function TypographyStudio({
 
   const isItalic = tokens.includes('italic');
   const isUnderline = tokens.includes('underline');
+  const wrapsLongWords = tokens.some((t) => /^(?:break-words|wrap-break-word|wrap-anywhere|break-all)$/.test(t));
 
   const sizes = [
     { id: 'text-xs', label: 'XS' },
@@ -263,7 +266,7 @@ export function TypographyStudio({
                 disabled={disabled}
                 title={disabled ? disabledReason : preset.description}
                 onClick={() => onApplyPreset(preset)}
-                className="h-[28px] px-2 rounded-[6px] bg-white hover:bg-[#F5F7F6] border border-[#DCE3DF] text-[11px] font-medium text-[#1D2B24] text-left truncate cursor-pointer transition disabled:opacity-45"
+                className="h-[30px] px-2.5 rounded-[8px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] text-[11px] font-medium text-[#1D2B24] text-left truncate cursor-pointer transition disabled:opacity-45"
               >
                 {preset.label}
               </button>
@@ -403,7 +406,7 @@ export function TypographyStudio({
             title={disabled ? disabledReason : 'Adjust letter spacing'}
             value={currentTracking}
             onChange={(e) => onChange('letterSpacing', e.target.value)}
-            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
           >
             <option value="" disabled>Auto</option>
             {currentTracking && !['tracking-tighter', 'tracking-tight', 'tracking-normal', 'tracking-wide', 'tracking-wider', 'tracking-widest'].includes(currentTracking) && (
@@ -425,7 +428,7 @@ export function TypographyStudio({
             title={disabled ? disabledReason : 'Adjust line height'}
             value={currentLeading}
             onChange={(e) => onChange('lineHeight', e.target.value)}
-            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
           >
             <option value="" disabled>Auto</option>
             {currentLeading && !['leading-none', 'leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed', 'leading-loose'].includes(currentLeading) && (
@@ -450,7 +453,7 @@ export function TypographyStudio({
             disabled={disabled}
             value={tokens.find((t) => /^whitespace-(?:normal|nowrap|pre|pre-line|pre-wrap)$/.test(t)) || ''}
             onChange={(e) => onChange('whitespace', e.target.value)}
-            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
           >
             <option value="" disabled>Auto</option>
             <option value="whitespace-normal">Normal</option>
@@ -465,7 +468,7 @@ export function TypographyStudio({
             disabled={disabled}
             value={tokens.find((t) => /^line-clamp-(?:none|[1-6])$/.test(t)) || ''}
             onChange={(e) => onChange('lineClamp', e.target.value)}
-            className="w-full h-[28px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[7px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
+            className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B] cursor-pointer disabled:opacity-45"
           >
             <option value="" disabled>None</option>
             <option value="line-clamp-none">None</option>
@@ -477,8 +480,28 @@ export function TypographyStudio({
         </div>
       </div>
 
+      {/* Wrap Long Words Toggle */}
+      <button
+        type="button"
+        aria-label="Wrap long words"
+        aria-pressed={wrapsLongWords}
+        disabled={disabled}
+        title={disabled ? disabledReason : 'Split long unspaced words or URLs onto the next line instead of overflowing the box'}
+        onClick={() => onChange('overflowWrap', wrapsLongWords ? 'break-normal' : 'break-words')}
+        className={`w-full h-[30px] px-2.5 rounded-[8px] border text-[11px] font-medium flex items-center justify-between transition cursor-pointer disabled:opacity-45 ${
+          wrapsLongWords
+            ? 'bg-[#EAF5F0] border-[#16845B] text-[#14533B]'
+            : 'bg-[#F7F9F8] hover:bg-[#EFF3F0] border-[#DCE3DF] text-[#1D2B24]'
+        }`}
+      >
+        <span>Wrap long words</span>
+        <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-[4px] ${wrapsLongWords ? 'bg-[#16845B] text-white' : 'bg-[#E5ECE8] text-[#55645C]'}`}>
+          {wrapsLongWords ? 'On' : 'Off'}
+        </span>
+      </button>
+
       {/* Text Color Picker */}
-      <div className="pt-1 border-t border-[#E8EEEA]">
+      {showTextColor && <div className="pt-1 border-t border-[#E8EEEA]">
         <ColorPicker
           label="Text Color"
           prefix="text"
@@ -487,7 +510,7 @@ export function TypographyStudio({
           value={[...tokens].reverse().find((t) => /^text-(?:#|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|white|black|transparent|\[#)/.test(t))}
           onChange={(util) => onChange('textColor', util)}
         />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -521,7 +544,20 @@ export function LayoutMatrix({
   const showOverflow = caps.inspector.controls.overflow.visible;
 
   const flexDir = tokens.find((t) => t === 'flex-row' || t === 'flex-col' || t === 'flex-row-reverse' || t === 'flex-col-reverse') || 'flex-row';
-  const alignVal = tokens.find((t) => /^items-(start|center|end|baseline|stretch)$/.test(t)) || 'items-start';
+  const computedAlignMap: Record<string, string> = {
+    normal: 'items-stretch',
+    stretch: 'items-stretch',
+    start: 'items-start',
+    'flex-start': 'items-start',
+    center: 'items-center',
+    end: 'items-end',
+    'flex-end': 'items-end',
+    baseline: 'items-baseline',
+  };
+  const alignVal =
+    tokens.find((t) => /^items-(start|center|end|baseline|stretch)$/.test(t)) ||
+    (computed?.alignItems ? computedAlignMap[computed.alignItems] : '') ||
+    '';
   const selfAlignVal = tokens.find((t) => /^self-(auto|start|center|end|stretch)$/.test(t)) || 'self-auto';
   const overflowVal = tokens.find((t) => /^overflow-(visible|hidden|clip|scroll|auto)$/.test(t)) || 'overflow-visible';
   const justifyVal = tokens.find((t) => /^justify-(start|center|end|between|around|evenly)$/.test(t)) || 'justify-start';
@@ -601,11 +637,12 @@ export function LayoutMatrix({
                 onChange={(e) => onChange('alignItems', e.target.value)}
                 className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
               >
-                <option value="items-start" className="bg-white text-slate-900">Start</option>
+                {!alignVal && <option value="" disabled className="bg-white text-slate-900">Default</option>}
+                <option value="items-start" className="bg-white text-slate-900">Own height (Start)</option>
                 <option value="items-center" className="bg-white text-slate-900">Center</option>
                 <option value="items-end" className="bg-white text-slate-900">End</option>
                 <option value="items-baseline" className="bg-white text-slate-900">Baseline</option>
-                <option value="items-stretch" className="bg-white text-slate-900">Stretch</option>
+                <option value="items-stretch" className="bg-white text-slate-900">Equal row height (Stretch)</option>
               </select>
             </div>
 
@@ -687,10 +724,10 @@ export function LayoutMatrix({
                 className="w-full h-[30px] bg-[#F7F9F8] hover:bg-[#EFF3F0] border border-[#DCE3DF] rounded-[8px] px-2 text-[11.5px] font-medium tracking-[-0.015em] text-[#1D2B24] focus:outline-none focus:border-[#16845B] transition cursor-pointer disabled:opacity-40"
               >
                 <option value="self-auto" className="bg-white text-slate-900">Auto</option>
-                <option value="self-start" className="bg-white text-slate-900">Start (Independent)</option>
+                <option value="self-start" className="bg-white text-slate-900">Own height (Start)</option>
                 <option value="self-center" className="bg-white text-slate-900">Center</option>
                 <option value="self-end" className="bg-white text-slate-900">End</option>
-                <option value="self-stretch" className="bg-white text-slate-900">Stretch</option>
+                <option value="self-stretch" className="bg-white text-slate-900">Equal row height (Stretch)</option>
               </select>
             </div>
           )}
@@ -907,7 +944,7 @@ export function AppearanceStudio({
             disabled={disabled}
             value={currentBorderStyle}
             onChange={(e) => onChange('borderStyle', e.target.value)}
-            className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1.5 text-[11px] text-[#1D2B24]"
+            className="h-[30px] rounded-[8px] border border-[#DCE3DF] bg-[#F7F9F8] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B]"
           >
             <option value="" disabled>Border Style</option>
             <option value="border-solid">Solid</option>
@@ -920,7 +957,7 @@ export function AppearanceStudio({
             disabled={disabled}
             value={currentRingWidth}
             onChange={(e) => onChange('ringWidth', e.target.value)}
-            className="h-7 rounded-md border border-[#DCE3DF] bg-[#F7F9F8] px-1.5 text-[11px] text-[#1D2B24]"
+            className="h-[30px] rounded-[8px] border border-[#DCE3DF] bg-[#F7F9F8] px-2 text-[11px] font-medium text-[#1D2B24] focus:outline-none focus:border-[#16845B]"
           >
             <option value="" disabled>Outline Ring</option>
             <option value="ring-0">Ring 0</option>
@@ -949,6 +986,40 @@ export function AppearanceStudio({
         onChange={(v) => onChange('ringColor', v)}
         disabled={disabled}
       />
+    </div>
+  );
+}
+
+/**
+ * Displays a one-click prompt to decouple an element sitting inside a
+ * stretched grid or flex row (`self-start`) so it keeps only its own height.
+ */
+export function StretchedRowHeightNotice({
+  visible,
+  disabled = false,
+  disabledReason,
+  onDecouple,
+}: {
+  visible: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
+  onDecouple: () => void;
+}) {
+  if (!visible) return null;
+  return (
+    <div className="rounded-[10px] border border-[#DCE8E2] bg-[#F4FAF7] px-2.5 py-2 space-y-1.5">
+      <p className="text-[11px] leading-snug text-[#35443C]">
+        All cards in this row stretch to the same height.
+      </p>
+      <button
+        type="button"
+        disabled={disabled}
+        title={disabled ? disabledReason : "Switch only this card to its own height (self-start)"}
+        onClick={onDecouple}
+        className="w-full h-[28px] rounded-[7px] bg-white hover:bg-[#ECFDF5] border border-[#C6DFD3] hover:border-[#16845B] text-[11px] font-medium text-[#156948] transition cursor-pointer disabled:opacity-45 disabled:cursor-default"
+      >
+        Keep only this card&apos;s height
+      </button>
     </div>
   );
 }

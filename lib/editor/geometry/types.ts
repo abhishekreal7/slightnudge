@@ -106,6 +106,8 @@ export interface ResizeConstraints {
   readonly aspectRatio?: boolean | number;
   /** When `true` (e.g. Alt/Option held), resizes symmetrically around the rect's center. */
   readonly fromCenter?: boolean;
+  /** Center the horizontal axis while keeping the opposite vertical edge fixed. */
+  readonly fromCenterX?: boolean;
   /** Optional local-space snap overrides along X and/or Y for the active resized edge(s). */
   readonly snapLocalX?: number | null;
   readonly snapLocalY?: number | null;

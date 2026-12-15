@@ -14,7 +14,7 @@ The standard `/studio` workspace keeps its two sidebars and removes the center t
 
 The local playground now displays one page on a pan-and-zoom canvas. It does not duplicate desktop/tablet/phone frames. The device/width controls still choose the real CSS viewport width; the separate zoom control changes only the visual scale. Desktop defaults to a 1200px source viewport.
 
-Fit page shows the whole page, the zoom menu supports 10–200%, and pinch/Ctrl-wheel zooms around the pointer. Hand mode drags the view; wheel/trackpad input over the embedded page pans the outer canvas. Fit page recenters after panning. Source Move/resize gestures account for visual scale, and the Move control retains its screen size.
+Fit width opens at the top of the page and keeps its scale as page height changes. Fit page shows the whole page and recenters after panning. The zoom menu supports 10–200%, and pinch/Ctrl-wheel zooms around the pointer. Hand mode drags the view, and wheel or trackpad input over the embedded page pans the outer canvas. Source Move and resize gestures account for visual scale, and the Move control retains its screen size.
 
 The local preview measures the rendered source root after layout, fonts, images, text, and class/style changes rather than holding the page inside a fixed 720px scroll window. Document scrollbars are disabled only in that editor-owned preview, and scrolling is forwarded to the canvas. Separate editing windows and imported-project connection/setup retain their browser viewport behavior.
 

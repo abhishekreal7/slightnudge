@@ -28,14 +28,20 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return null;
 }
 
+export const interruptedJobPending = 'worker-lease-expired-unreconciled';
+const leaseOwnerPrefix = 'lease-v1-';
+type JobOutcome = { status: 'completed' | 'failed'; last_error: string | null };
+
 export interface IDatabaseRepository {
   fulfillScanPayment(paymentId: string, runId: string, amountUsd: number): Promise<'fulfilled' | 'duplicate_skipped' | 'already_unlocked'>;
   createSite(site: Omit<SiteRecord, 'id' | 'created_at'> & { id?: string }): Promise<SiteRecord>;
   getSite(id: string): Promise<SiteRecord | null>;
   updateSite(id: string, updates: Partial<SiteRecord>): Promise<SiteRecord>;
   createRun(run: Partial<RunRecord>): Promise<RunRecord>;
-  getRun(id: string): Promise<RunRecord | null>;
+  getRun(id: string, options?: { throwOnError: boolean }): Promise<RunRecord | null>;
   updateRun(id: string, updates: Partial<RunRecord>): Promise<RunRecord>;
+  updateRunIfCurrent(run: RunRecord, updates: Partial<RunRecord>): Promise<RunRecord | null>;
+  findUnqueuedRun(): Promise<string | null>;
   saveScenarios(scenarios: ScenarioRecord[]): Promise<void>;
   getScenarios(runId: string): Promise<ScenarioRecord[]>;
   saveFindings(findings: FindingRecord[]): Promise<void>;
@@ -43,9 +49,13 @@ export interface IDatabaseRepository {
   saveArtifact(artifact: ArtifactRecord): Promise<void>;
   getArtifacts(runId: string): Promise<ArtifactRecord[]>;
   createJob(job: Partial<JobRecord>): Promise<JobRecord>;
-  claimNextJob(workerId: string): Promise<JobRecord | null>;
-  completeJob(id: string): Promise<void>;
-  failJob(id: string, error: string): Promise<void>;
+  claimNextJob(workerId: string, id?: string): Promise<JobRecord | null>;
+  renewJob(job: JobRecord, now: string, cutoff: string): Promise<boolean>;
+  finishJob(job: JobRecord, cutoff: string, outcome: JobOutcome): Promise<boolean>;
+  listInterruptedJobs(cutoff: string, legacyCutoff: string): Promise<JobRecord[]>;
+  expireJob(job: JobRecord): Promise<boolean>;
+  hasOtherActiveJob(job: JobRecord): Promise<boolean>;
+  finishInterruptedJob(job: JobRecord, outcome: JobOutcome): Promise<void>;
   createOrder(order: Partial<OrderRecord>): Promise<OrderRecord>;
   getOrdersByPaymentId(paymentId: string): Promise<OrderRecord[]>;
 }
@@ -108,6 +118,17 @@ export class MemoryDatabaseRepository implements IDatabaseRepository {
     return updated;
   }
 
+  async updateRunIfCurrent(run: RunRecord, updates: Partial<RunRecord>): Promise<RunRecord | null> {
+    const current = this.runs.get(run.id);
+    if (!current || current.status !== run.status || current.kind !== run.kind || current.started_at !== run.started_at) return null;
+    return this.updateRun(run.id, updates);
+  }
+
+  async findUnqueuedRun(): Promise<string | null> {
+    const queued = new Set([...this.jobs.values()].map(job => job.run_id));
+    return [...this.runs.values()].find(run => run.status === 'queued' && run.stage === 'preflight' && !queued.has(run.id))?.id ?? null;
+  }
+
   async saveScenarios(scenarios: ScenarioRecord[]): Promise<void> {
     for (const sc of scenarios) {
       const list = this.scenarios.get(sc.run_id) || [];
@@ -143,7 +164,12 @@ export class MemoryDatabaseRepository implements IDatabaseRepository {
   }
 
   async createJob(job: Partial<JobRecord>): Promise<JobRecord> {
-    const id = job.id || `job_${Date.now()}`;
+    const id = job.id || randomUUID();
+    const existing = this.jobs.get(id);
+    if (existing) {
+      if (existing.run_id !== job.run_id) throw new Error('Queue job belongs to a different run');
+      return { ...existing };
+    }
     const fullJob: JobRecord = {
       id,
       run_id: job.run_id || '',
@@ -157,36 +183,65 @@ export class MemoryDatabaseRepository implements IDatabaseRepository {
       created_at: new Date().toISOString(),
     };
     this.jobs.set(id, fullJob);
-    return fullJob;
+    return { ...fullJob };
   }
 
-  async claimNextJob(workerId: string): Promise<JobRecord | null> {
+  async claimNextJob(workerId: string, id?: string): Promise<JobRecord | null> {
     const now = new Date().toISOString();
     for (const job of this.jobs.values()) {
-      if (job.status === 'queued' && job.run_after <= now) {
+      if ((!id || id === job.id) && job.status === 'queued' && job.run_after <= now) {
         job.status = 'running';
-        job.locked_by = workerId;
+        job.locked_by = leaseOwnerPrefix + workerId;
         job.locked_at = now;
         job.attempts += 1;
-        return job;
+        return { ...job };
       }
     }
     return null;
   }
 
-  async completeJob(id: string): Promise<void> {
-    const job = this.jobs.get(id);
-    if (job) {
-      job.status = 'completed';
-    }
+  private activeClaim(job: JobRecord): JobRecord | undefined {
+    const current = this.jobs.get(job.id);
+    if (current?.status === 'running' && current.locked_by === job.locked_by && current.attempts === job.attempts) return current;
   }
 
-  async failJob(id: string, error: string): Promise<void> {
-    const job = this.jobs.get(id);
-    if (job) {
-      job.status = 'failed';
-      job.last_error = error;
-    }
+  async renewJob(job: JobRecord, now: string, cutoff: string): Promise<boolean> {
+    const current = this.activeClaim(job);
+    if (!current?.locked_at || current.locked_at < cutoff) return false;
+    current.locked_at = now;
+    return true;
+  }
+
+  async finishJob(job: JobRecord, cutoff: string, outcome: JobOutcome): Promise<boolean> {
+    const current = this.activeClaim(job);
+    if (!current?.locked_at || current.locked_at < cutoff) return false;
+    Object.assign(current, outcome);
+    return true;
+  }
+
+  async listInterruptedJobs(cutoff: string, legacyCutoff: string): Promise<JobRecord[]> {
+    return [...this.jobs.values()].filter(job => {
+      if (job.status === 'failed') return job.last_error === interruptedJobPending;
+      const threshold = job.locked_at && job.locked_by?.startsWith(leaseOwnerPrefix) ? cutoff : legacyCutoff;
+      return job.status === 'running' && (job.locked_at ?? job.created_at ?? threshold) < threshold;
+    }).slice(0, 20).map(job => ({ ...job }));
+  }
+
+  async expireJob(job: JobRecord): Promise<boolean> {
+    const current = this.activeClaim(job);
+    if (!current || current.locked_at !== job.locked_at) return false;
+    current.status = 'failed';
+    current.last_error = interruptedJobPending;
+    return true;
+  }
+
+  async hasOtherActiveJob(job: JobRecord): Promise<boolean> {
+    return [...this.jobs.values()].some(other => other.run_id === job.run_id && other.id !== job.id && (other.status === 'queued' || other.status === 'running'));
+  }
+
+  async finishInterruptedJob(job: JobRecord, outcome: JobOutcome): Promise<void> {
+    const current = this.jobs.get(job.id);
+    if (current?.status === 'failed' && current.last_error === interruptedJobPending) Object.assign(current, outcome);
   }
 
   public orders: Map<string, OrderRecord> = new Map();
@@ -236,14 +291,15 @@ export class SupabaseDatabaseRepository implements IDatabaseRepository {
     return data as RunRecord;
   }
 
-  async getRun(id: string): Promise<RunRecord | null> {
+  async getRun(id: string, options?: { throwOnError: boolean }): Promise<RunRecord | null> {
     const { data, error } = await this.client
       .from('runs')
       .select('*')
       .eq('id', id)
-      .single();
+      .maybeSingle();
+    if (error && options?.throwOnError) throw new Error(`Supabase getRun error: ${error.message}`);
     if (error) return null;
-    return data as RunRecord;
+    return data as RunRecord | null;
   }
 
   async updateRun(id: string, updates: Partial<RunRecord>): Promise<RunRecord> {
@@ -255,6 +311,20 @@ export class SupabaseDatabaseRepository implements IDatabaseRepository {
       .single();
     if (error) throw new Error(`Supabase updateRun error: ${error.message}`);
     return data as RunRecord;
+  }
+
+  async updateRunIfCurrent(run: RunRecord, updates: Partial<RunRecord>): Promise<RunRecord | null> {
+    const query = this.client.from('runs').update(updates).eq('id', run.id).eq('kind', run.kind).eq('status', run.status);
+    const { data, error } = await (run.started_at === null ? query.is('started_at', null) : query.eq('started_at', run.started_at)).select().maybeSingle();
+    if (error) throw new Error(`Supabase conditional run update error: ${error.message}`);
+    return data as RunRecord | null;
+  }
+
+  async findUnqueuedRun(): Promise<string | null> {
+    const { data, error } = await this.client.from('runs').select('id,jobs()')
+      .eq('status', 'queued').eq('stage', 'preflight').is('jobs', null).order('created_at').limit(1).maybeSingle();
+    if (error) throw new Error(`Supabase queue reconciliation error: ${error.message}`);
+    return data?.id ?? null;
   }
 
   async saveScenarios(scenarios: ScenarioRecord[]): Promise<void> {
@@ -300,53 +370,93 @@ export class SupabaseDatabaseRepository implements IDatabaseRepository {
   }
 
   async createJob(job: Partial<JobRecord>): Promise<JobRecord> {
-    const { data, error } = await this.client
-      .from('jobs')
-      .insert(job)
-      .select()
-      .single();
+    const table = this.client.from('jobs');
+    const query = job.id ? table.upsert(job, { onConflict: 'id', ignoreDuplicates: true }) : table.insert(job);
+    const { data, error } = await query.select().maybeSingle();
     if (error) throw new Error(`Supabase createJob error: ${error.message}`);
-    return data as JobRecord;
+    if (data) return data as JobRecord;
+    const { data: existing, error: readError } = await this.client.from('jobs').select().eq('id', job.id).maybeSingle();
+    if (readError || !existing || existing.run_id !== job.run_id) throw new Error('Could not verify the queue job');
+    return existing as JobRecord;
   }
 
-  async claimNextJob(workerId: string): Promise<JobRecord | null> {
+  async claimNextJob(workerId: string, id?: string): Promise<JobRecord | null> {
     const now = new Date().toISOString();
-    const { data, error } = await this.client
+    const query = this.client
       .from('jobs')
       .select('*')
       .eq('status', 'queued')
       .lte('run_after', now)
-      .limit(1)
-      .maybeSingle();
-
-    if (error || !data) return null;
+      .order('run_after').order('id').limit(1);
+    const { data, error } = await (id ? query.eq('id', id) : query).maybeSingle();
+    if (error) throw new Error(`Supabase queue read error: ${error.message}`);
+    if (!data) return null;
 
     const { data: updated, error: lockError } = await this.client
       .from('jobs')
       .update({
         status: 'running',
-        locked_by: workerId,
+        locked_by: leaseOwnerPrefix + workerId,
         locked_at: now,
         attempts: data.attempts + 1,
       })
       .eq('id', data.id)
       .eq('status', 'queued')
       .select()
-      .single();
+      .maybeSingle();
 
-    if (lockError || !updated) return null;
-    return updated as JobRecord;
+    if (lockError) throw new Error(`Supabase queue claim error: ${lockError.message}`);
+    return updated as JobRecord | null;
   }
 
-  async completeJob(id: string): Promise<void> {
-    await this.client.from('jobs').update({ status: 'completed' }).eq('id', id);
+  private updateClaim(job: JobRecord, update: Partial<JobRecord>) {
+    const query = this.client.from('jobs').update(update).eq('id', job.id).eq('status', 'running').eq('attempts', job.attempts);
+    return job.locked_by === null ? query.is('locked_by', null) : query.eq('locked_by', job.locked_by);
   }
 
-  async failJob(id: string, error: string): Promise<void> {
-    await this.client
-      .from('jobs')
-      .update({ status: 'failed', last_error: error })
-      .eq('id', id);
+  async renewJob(job: JobRecord, now: string, cutoff: string): Promise<boolean> {
+    const { data, error } = await this.updateClaim(job, { locked_at: now }).gte('locked_at', cutoff).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase queue heartbeat error: ${error.message}`);
+    return Boolean(data);
+  }
+
+  async finishJob(job: JobRecord, cutoff: string, outcome: JobOutcome): Promise<boolean> {
+    const { data, error } = await this.updateClaim(job, outcome).gte('locked_at', cutoff).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase queue completion error: ${error.message}`);
+    return Boolean(data);
+  }
+
+  async listInterruptedJobs(cutoff: string, legacyCutoff: string): Promise<JobRecord[]> {
+    const intervals = [
+      `and(status.eq.running,locked_at.lt.${cutoff},locked_by.like.${leaseOwnerPrefix}*)`,
+      `and(status.eq.running,locked_at.lt.${legacyCutoff})`,
+      `and(status.eq.running,locked_at.is.null,created_at.lt.${legacyCutoff})`,
+      `and(status.eq.failed,last_error.eq.${interruptedJobPending})`,
+    ];
+    const { data, error } = await this.client.from('jobs').select()
+      .or(intervals.join(','))
+      .order('created_at').limit(20);
+    if (error) throw new Error(`Supabase interrupted jobs read error: ${error.message}`);
+    return data as JobRecord[];
+  }
+
+  async expireJob(job: JobRecord): Promise<boolean> {
+    const query = this.updateClaim(job, { status: 'failed', last_error: interruptedJobPending });
+    const { data, error } = await (job.locked_at === null ? query.is('locked_at', null) : query.eq('locked_at', job.locked_at)).select('id').maybeSingle();
+    if (error) throw new Error(`Supabase queue lease expiration error: ${error.message}`);
+    return Boolean(data);
+  }
+
+  async hasOtherActiveJob(job: JobRecord): Promise<boolean> {
+    const { data, error } = await this.client.from('jobs').select('id').eq('run_id', job.run_id).neq('id', job.id)
+      .in('status', ['queued', 'running']).limit(1).maybeSingle();
+    if (error) throw new Error(`Supabase active jobs read error: ${error.message}`);
+    return Boolean(data);
+  }
+
+  async finishInterruptedJob(job: JobRecord, outcome: JobOutcome): Promise<void> {
+    const { error } = await this.client.from('jobs').update(outcome).eq('id', job.id).eq('status', 'failed').eq('last_error', interruptedJobPending);
+    if (error) throw new Error(`Supabase interrupted job completion error: ${error.message}`);
   }
 
   async createOrder(order: Partial<OrderRecord>): Promise<OrderRecord> {

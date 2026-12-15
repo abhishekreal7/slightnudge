@@ -79,18 +79,19 @@ export async function createScanCheckoutSession(
  * Verifies webhook payload signature using standardwebhooks.
  * Enforces HMAC signature verification across all environments.
  */
-export function verifyDodoWebhook(payload: string, headers: Record<string, string>): any {
-  const webhookKey = process.env.DODO_PAYMENTS_WEBHOOK_KEY;
+export function verifyDodoWebhook(payload: string, headers: Record<string, string>, options: { editor?: boolean } = {}): any {
+  const webhookKey = options.editor ? process.env.DODO_WEBHOOK_SECRET :
+    process.env.DODO_PAYMENTS_WEBHOOK_KEY || process.env.DODO_WEBHOOK_SECRET;
   if (!webhookKey || webhookKey.includes('whsec_xxx')) {
     // Only permit unauthenticated test payloads when explicitly flagged in automated test mode
-    if (process.env.NODE_ENV !== 'production' && process.env.SLIGHTNUDGE_TEST === '1' && headers['x-slightnudge-test-mock'] === 'true') {
+    if (!options.editor && process.env.NODE_ENV !== 'production' && process.env.SLIGHTNUDGE_TEST === '1' && headers['x-slightnudge-test-mock'] === 'true') {
       try {
         return JSON.parse(payload);
       } catch (e) {
         throw new Error('Invalid JSON payload');
       }
     }
-    throw new Error('Webhook signature verification failed: DODO_PAYMENTS_WEBHOOK_KEY is not configured');
+    throw new Error('Webhook signature verification failed: DODO_WEBHOOK_SECRET is not configured');
   }
 
   const wh = new Webhook(webhookKey);

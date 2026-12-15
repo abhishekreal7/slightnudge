@@ -74,7 +74,7 @@ for (const file of tracked) {
 for (const file of ['proxy.ts', 'lib/payments/paid-event.ts', 'lib/auth/account.ts', 'lib/auth/browser.ts', 'app/login/page.tsx', 'app/login/sign-in.module.css', 'lib/security/html.ts']) {
   const dest = path.join(workspace, file); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(root, file), dest);
 }
-for (const file of ['components/slightnudge/LayoutControls.tsx', 'components/slightnudge/layout-controls.module.css', 'test/helpers/layout-controls-browser.ts', 'lib/slightnudge/container-move.ts', 'test/helpers/container-move-browser.ts', 'test/helpers/section-order-browser.ts', 'app/workspace/workspace.module.css', 'test/helpers/workspace-redesign-browser.ts', 'test/helpers/prepare-source-project.ts', 'test/helpers/source-selection-workflows.ts', 'test/helpers/source-project-browser.ts', 'components/slightnudge/SourceProjectCanvas.tsx', 'app/studio/[repoId]/edit/page.tsx', 'test/helpers/studio-resize-browser.ts', 'app/api/slightnudge/token/route.ts']) {
+for (const file of ['components/slightnudge/LayoutControls.tsx', 'components/slightnudge/layout-controls.module.css', 'test/helpers/layout-controls-browser.ts', 'lib/slightnudge/container-move.ts', 'test/helpers/container-move-browser.ts', 'test/helpers/section-order-browser.ts', 'app/workspace/workspace.module.css', 'test/helpers/workspace-redesign-browser.ts', 'test/helpers/prepare-source-project.ts', 'test/helpers/source-selection-workflows.ts', 'test/helpers/source-project-browser.ts', 'components/slightnudge/SourceProjectCanvas.tsx', 'app/studio/[repoId]/edit/page.tsx', 'test/helpers/studio-resize-browser.ts', 'app/api/slightnudge/token/route.ts', 'lib/slightnudge/cli-token.ts']) {
   const dest = path.join(workspace, file);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(path.join(root, file), dest);
@@ -114,7 +114,7 @@ if (process.argv.includes('--baseline')) {
 if (process.argv.includes('--current-baseline')) {
   fs.writeFileSync(path.join(workspace, 'app/studio/page.tsx'), execFileSync('git', ['show', 'HEAD:app/studio/page.tsx']));
 }
-const env: NodeJS.ProcessEnv = { NODE_ENV: 'development', CI: '1', NEXT_TELEMETRY_DISABLED: '1' };
+const env: NodeJS.ProcessEnv = { NODE_ENV: 'development', SLIGHTNUDGE_TEST: '1', CI: '1', NEXT_TELEMETRY_DISABLED: '1' };
 for (const key of ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) {
   if (process.env[key]) env[key] = process.env[key];
 }
@@ -153,7 +153,52 @@ try {
   browser = await chromium.launch({ headless: !process.argv.includes('--demo') });
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   let resetDemo = () => {};
-  if(process.argv.includes('--appearance-layout')){
+  if (process.argv.includes('--keyboard-undo')) {
+    const file = path.join(workspace, 'fixtures/3-conditional-cn.tsx');
+    const snapshots = [fs.readFileSync(file, 'utf8')];
+    await page.goto(baseURL + '/fixtures/3');
+    for (const key of ['ArrowRight', 'ArrowDown']) {
+      const inspected = page.waitForResponse(response => response.url().endsWith('/inspect'));
+      await page.locator('#target').click();
+      assert.equal((await (await inspected).json()).safeToEdit, true);
+      await page.locator('.sn-inspector-toggle:enabled').waitFor();
+      await page.keyboard.press(key);
+      const apply = page.getByRole('button', { name: 'Apply to code', exact: true });
+      await apply.click();
+      await apply.waitFor({ state: 'hidden' });
+      snapshots.push(fs.readFileSync(file, 'utf8'));
+      assert.notEqual(snapshots.at(-1), snapshots.at(-2));
+    }
+    let undoRequests = 0;
+    page.on('request', request => { if (request.url().endsWith('/undo')) undoRequests++; });
+    for (const tag of ['input', 'textarea', 'div']) {
+      await page.evaluate(tag => {
+        const field = document.createElement(tag);
+        if (tag === 'div') field.contentEditable = 'plaintext-only';
+        field.id = 'native-undo-field';
+        document.body.append(field);
+        field.focus();
+      }, tag);
+      await page.keyboard.press('Control+z');
+      await page.locator('#native-undo-field').evaluate(field => field.remove());
+    }
+    assert.equal(undoRequests, 0);
+    for (const key of ['Control+z', 'Meta+z']) {
+      const undone = page.waitForResponse(response => response.url().endsWith('/undo'));
+      await page.keyboard.press(key);
+      assert.equal((await (await undone).json()).success, true);
+      snapshots.pop();
+      const restored = fs.readFileSync(file, 'utf8');
+      assert.equal(restored, snapshots.at(-1));
+      const classes = restored.match(/className=\{cn\('([^']+)'/)![1];
+      await page.waitForFunction(expected => {
+        const element = document.getElementById('target');
+        return element?.className === expected && element.style.marginLeft === '' && element.style.marginTop === '';
+      }, classes + ' bg-slate-700');
+      await page.locator('.sn-inspector-toggle:enabled').waitFor();
+    }
+    passed = 2;
+  } else if(process.argv.includes('--appearance-layout')){
     passed=await checkAppearanceLayout(page,baseURL,workspace,root);
     passed+=await checkImportedAdvancedImages(page,baseURL,workspace,root,checkAppearanceLayout);
   }else if(process.argv.includes('--shared-instances')){
@@ -346,7 +391,7 @@ try {
   await page.getByText('This style cannot be previewed safely.', { exact: true }).waitFor();
   assert.equal(await heading.getAttribute('class'), beforeRefusal, 'Refused preview must not leave a fake visual change'); passed++;
   }
-  const realAPI = ['--appearance-layout', '--shared-instances', '--component-ownership-all', '--component-ownership-project', '--component-props-all', '--icon-replacement-all', '--icon-replacement-project', '--icon-replacement', '--icon-properties', '--icon-properties-project', '--icon-properties-all', '--multi-file', '--single-canvas', '--workspace-layout', '--responsive-project', '--responsive', '--layout-controls', '--container-move', '--section-order', '--window', '--buttons', '--unified-canvas', '--inline-text', '--continuous-draft', '--manipulation-regression', '--drag-move', '--direct-manipulation', '--reload-recovery', '--resize', '--source-project', '--m1', '--live', '--current-live'].some(flag => process.argv.includes(flag));
+  const realAPI = ['--keyboard-undo', '--appearance-layout', '--shared-instances', '--component-ownership-all', '--component-ownership-project', '--component-props-all', '--icon-replacement-all', '--icon-replacement-project', '--icon-replacement', '--icon-properties', '--icon-properties-project', '--icon-properties-all', '--multi-file', '--single-canvas', '--workspace-layout', '--responsive-project', '--responsive', '--layout-controls', '--container-move', '--section-order', '--window', '--buttons', '--unified-canvas', '--inline-text', '--continuous-draft', '--manipulation-regression', '--drag-move', '--direct-manipulation', '--reload-recovery', '--resize', '--source-project', '--m1', '--live', '--current-live'].some(flag => process.argv.includes(flag));
   console.log(`PASS: ${passed} review-consent browser cases (${realAPI || process.argv.includes('--component-actions-project') || process.argv.includes('--component-actions') || process.argv.includes('--image-advanced-project') || process.argv.includes('--image-advanced') || process.argv.includes('--image-content') || process.argv.includes('--image-framing') || process.argv.includes('--high-fidelity') || process.argv.includes('--real-multi-file') || process.argv.includes('--core-editing') || process.argv.includes('--real-project') || process.argv.includes('--compatibility') || process.argv.includes('--imported-canvas') ? 'real API' : 'mocked API'}; disposable source copy)`);
   if (process.argv.includes('--demo')) {
     resetDemo();

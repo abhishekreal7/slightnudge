@@ -4,34 +4,73 @@ export function validTranslation(value: Translation) {
 }
 /** Only explicit pixel translations authored by this control are merged.
  * Other transforms may compose differently between Tailwind versions. */
-export function readTranslation(classes: string): Translation {
+export function readInlineTranslation(value: string): Translation | undefined {
+  const match = /^(-?\d+)px(?:\s+(-?\d+)px)?$/.exec(value.trim());
+  if (!match) return;
+  const x = Number(match[1]), y = Number(match[2] ?? 0);
+  if (Math.abs(x) <= 2048 && Math.abs(y) <= 2048) return { x, y };
+}
+
+type TranslationInspection = { position: Translation; reason?: never } | { position?: never; reason: string };
+const unsafeTransform = 'This element already has a transform that Move cannot merge safely. Nothing was changed.';
+
+export function inspectTranslation(classes: string, inline = ''): TranslationInspection {
   const result = { x: 0, y: 0 };
   const seen = new Set<string>();
   for (const token of classes.split(/\s+/).filter(Boolean)) {
-    if (/\[(?:transform|translate|rotate|scale):/.test(token)) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
+    if (/\[(?:transform|translate|rotate|scale):/.test(token)) return { reason: unsafeTransform };
     if (!/(?:^|:)(?:!?-?(?:translate|rotate|scale|skew|transform|perspective)(?:-|!|$))/.test(token)) continue;
+    // Interactive state scale utilities (e.g. active:scale-95, hover:scale-105) have no rest transform and compose cleanly with CSS translate.
+    if (/^(?:hover|focus|focus-visible|focus-within|active|group-hover):!?-?scale(?:-|!|$)/.test(token)) continue;
     const match = token.match(/^(-)?translate-([xy])-\[(-?\d+)px\]$/);
-    if (!match) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
+    if (!match) return { reason: unsafeTransform };
     const sign = match[1] === '-' ? -1 : 1;
     const axis = match[2] as 'x' | 'y';
-    if (seen.has(axis)) throw new Error('This element already has a transform that Move cannot merge safely. Nothing was changed.');
+    if (seen.has(axis)) return { reason: unsafeTransform };
     seen.add(axis);
     result[axis] = Number(match[3]) * sign;
   }
-  if (!validTranslation(result)) throw new Error('This element is outside the supported movement range. Nothing was changed.');
-  return result;
+  if (inline && inline !== 'none') {
+    const position = readInlineTranslation(inline);
+    if (!position || seen.size) return { reason: unsafeTransform };
+    return { position };
+  }
+  if (!validTranslation(result)) return { reason: 'This element is outside the supported movement range. Nothing was changed.' };
+  return { position: result };
+}
+
+export function readTranslation(classes: string, inline = ''): Translation {
+  const { position, reason } = inspectTranslation(classes, inline);
+  if (!position) throw new Error(reason);
+  return position;
 }
 
 export function translatedClasses(classes: string, position: Translation) {
   if (!validTranslation(position)) throw new Error('Choose a position within the supported canvas range.');
   readTranslation(classes);
-  const tokens = classes.split(/\s+/).filter(Boolean);
+  let result = classes;
   for (const axis of ['x', 'y'] as const) {
     const replacement = `translate-${axis}-[${position[axis]}px]`;
-    const index = tokens.findIndex(token => token.startsWith(`translate-${axis}-[`) || token.startsWith(`-translate-${axis}-[`));
-    if (index < 0) tokens.push(replacement); else tokens[index] = replacement;
+    const existing = [...result.matchAll(/\S+/g)].find(([token]) => token.startsWith(`translate-${axis}-[`) || token.startsWith(`-translate-${axis}-[`));
+    if (!existing) {
+      if (position[axis] === 0) continue;
+      const end = result.trimEnd().length;
+      result = result.slice(0, end) + (end ? ' ' : '') + replacement + result.slice(end);
+      continue;
+    }
+    const end = existing.index + existing[0].length;
+    if (position[axis] === 0) {
+      const before = result.slice(0, existing.index);
+      const after = result.slice(end);
+      // Remove a separator on the same line while preserving line breaks.
+      result = before && /[ \t]$/.test(before)
+        ? before.replace(/[ \t]+$/, '') + after
+        : before + after.replace(/^[ \t]+/, '');
+    } else {
+      result = result.slice(0, existing.index) + replacement + result.slice(end);
+    }
   }
-  return tokens.join(' ');
+  return result;
 }
 
 export function snappedMove(deltaX: number, deltaY: number, scale: number, bounds: { minX: number; maxX: number; minY: number; maxY: number }, lockAxis = false): Translation {

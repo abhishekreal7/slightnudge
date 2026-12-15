@@ -63,7 +63,7 @@ export async function checkProjectCompatibility(page: Page, baseURL: string, wor
     assert.equal(await page.locator('[data-capability="generated"]').getAttribute('data-state'), 'limited');
     await page.goto(`${baseURL}/studio/vite-project`);
     await page.getByText('Editing compatibility', { exact: true }).click();
-    await page.locator('[data-compatibility-next-step]').filter({ hasText: 'Visual source editing currently requires a Next.js project' }).waitFor();
+    await page.locator('[data-compatibility-next-step]').filter({ hasText: 'This project is preview-only' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Enable source mapping', exact: true }).count(), 0);
     for (const repository of repositories) assert.ok(!fs.existsSync(path.join(repository.localPath, '.slightnudge-source-adapter')), 'Read-only compatibility must not install adapters');
     assert.deepEqual(errors, []);

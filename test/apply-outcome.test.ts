@@ -64,7 +64,7 @@ try {
   assert.equal((await applyPendingSourceEdit(pending.id)).success, false, 'A receipt must never reapply an undone operation');
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   const groupId = randomUUID();
-  const proposal = (original: string, updated: string, context = {}) => {
+  const proposal = (original: string, updated: string, context: { filePath?: string; repositoryId?: string; sourcePath?: string } = {}) => {
     const result = createPendingSourceEdit({ filePath: file, before: original, after: updated, oldValue: 'Before', newValue: 'After', summary: 'Change heading', previewType: 'textContent', ...context });
     assert.ok(result.changed); return result.id;
   };
@@ -80,15 +80,20 @@ try {
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.equal((await applyPendingSourceEdit(firstId)).success, false);
   assert.equal((await applyPendingSourceEdit(secondId)).success, false);
-  const importedId = proposal(before, after, { repositoryId: 'project-a', sourcePath: 'page.tsx' });
-  assert.equal((await applyPendingSourceEdit(importedId, undefined, 'project-a', 'page.tsx', file)).success, true);
+  const importedRoot = path.join(workspace, '.slightnudge', 'repositories', 'project-a');
+  const importedFile = path.join(importedRoot, 'page.tsx');
+  fs.mkdirSync(importedRoot, { recursive: true });
+  fs.writeFileSync(path.join(workspace, '.slightnudge', 'repositories.json'), JSON.stringify([{ id: 'project-a', localPath: importedRoot }]));
+  fs.writeFileSync(importedFile, before);
+  const importedId = proposal(before, after, { filePath: importedFile, repositoryId: 'project-a', sourcePath: 'page.tsx' });
+  assert.equal((await applyPendingSourceEdit(importedId, undefined, 'project-a', 'page.tsx', importedFile)).success, true);
   assert.equal(getSourceApplyOutcome(importedId)?.success, false, 'Workspace recovery cannot read an imported-project receipt');
   assert.equal((await (await statusPOST(request(importedId))).json()).code, 'OUTCOME_SCOPE_MISMATCH');
-  assert.equal(getSourceApplyOutcome(importedId, 'project-b', 'page.tsx', file)?.success, false);
-  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'other.tsx', file)?.success, false);
-  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'page.tsx', path.join(workspace, 'other.tsx'))?.success, false);
-  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'page.tsx', file)?.success, true);
-  assert.equal(fs.readFileSync(file, 'utf8'), after);
+  assert.equal(getSourceApplyOutcome(importedId, 'project-b', 'page.tsx', importedFile)?.success, false);
+  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'other.tsx', importedFile)?.success, false);
+  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'page.tsx', file)?.success, false);
+  assert.equal(getSourceApplyOutcome(importedId, 'project-a', 'page.tsx', importedFile)?.success, true);
+  assert.equal(fs.readFileSync(importedFile, 'utf8'), after);
   fs.symlinkSync(path.join(process.cwd(), 'node_modules'), path.join(workspace, 'node_modules'), 'junction');
   fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ dependencies: { tailwindcss: JSON.parse(fs.readFileSync(path.join(process.cwd(), 'node_modules/tailwindcss/package.json'), 'utf8')).version } }));
   fs.mkdirSync(path.join(workspace, 'app'));

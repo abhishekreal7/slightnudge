@@ -19,6 +19,7 @@ export async function checkDragMove(page: Page, baseURL: string, workspace: stri
   const button = (await handle.boundingBox())!;
   assert.ok(Math.abs(button.x + button.width / 2 - origin.x - origin.width / 2) < 1, 'Move handle is centered above the selection');
   await handle.click(); await page.getByRole('group', { name: 'Move selected element', exact: true }).waitFor();
+  await page.getByRole('group', { name: 'Move selected element', exact: true }).getByRole('button', { name: 'Free Move', exact: true }).click();
   await handle.click(); assert.equal(await page.getByRole('group', { name: 'Move selected element', exact: true }).count(), 0, 'A second click closes the precise controls without creating a drag');
   const start = async () => { const box = (await handle.boundingBox())!; const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }; await page.mouse.move(point.x, point.y); await page.mouse.down(); return point; };
   const restored = () => page.waitForFunction(expected => { const r = document.querySelector('h1')!.parentElement!.getBoundingClientRect(); return Math.abs(r.x - expected.x) < 1 && Math.abs(r.y - expected.y) < 1; }, origin);
@@ -51,7 +52,7 @@ export async function checkDragMove(page: Page, baseURL: string, workspace: stri
   const proposed = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/preview') && response.request().method() === 'POST');
   await page.mouse.up(); await page.keyboard.up('Shift');
   const locked = await (await proposed).json(); assert.equal(locked.success, true, locked.error);
-  assert.ok(locked.newClassName.includes('translate-x-[40px]')); assert.ok(locked.newClassName.includes('translate-y-[0px]'));
+  assert.ok(locked.newClassName.includes('translate-x-[40px]')); assert.ok(!locked.newClassName.includes('translate-y-[0px]'));
   await apply.waitFor(); assert.equal(previews, 1);
   await page.getByRole('button', { name: 'Discard', exact: true }).click(); await apply.waitFor({ state: 'hidden' }); await restored();
   assert.equal(fs.readFileSync(file, 'utf8'), original);
@@ -85,7 +86,7 @@ export async function checkDragMove(page: Page, baseURL: string, workspace: stri
     };
     await confirm({ x: 24, y: 16 });
     const undone = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/undo'));
-    await page.getByTitle('Undo visual adjustment (Ctrl+Z)').click(); assert.equal((await (await undone).json()).success, true);
+    await page.keyboard.press('Control+z'); assert.equal((await (await undone).json()).success, true);
     assert.equal(fs.readFileSync(file, 'utf8'), original); await restored();
     await actual.reload({ waitUntil: 'domcontentloaded' }); await confirm({ x: 0, y: 0 });
   } finally { await actualContext.close(); }

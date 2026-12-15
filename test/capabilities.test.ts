@@ -47,13 +47,18 @@ interface CapabilityCase {
 }
 
 const baseRect = { width: 320, height: 180 };
+const textBlock: CapabilityElementInfo = {
+  tag: 'div', classes: 'text-5xl sm:text-6xl lg:text-[72px] leading-[1.1]',
+  textContent: 'AI Email Automation', hasNonTextChildren: false,
+  rect: { width: 654, height: 158 }, computed: { display: 'block', backgroundColor: 'transparent' },
+};
 
 const CASES: CapabilityCase[] = [
   // ── 1–16: Text archetype variants ──
   {
-    name: '1. h1 heading without background gets text width handles only and typography',
+    name: '1. a left-aligned heading exposes its right width edge',
     element: { tag: 'h1', rect: { width: 520, height: 64 }, computed: { backgroundColor: 'transparent', borderWidth: '0px', display: 'block', parentDisplay: 'block' } },
-    expect: { archetype: 'text', isText: true, includesHandles: ['w', 'e'], excludesHandles: ['n', 's', 'nw', 'ne', 'se', 'sw'], radiusGripVisible: false, typographyVisible: true, typeToolVisible: true, editTextVisible: true, editTextEnabled: true },
+    expect: { handles: ['e'], archetype: 'text', isText: true, radiusGripVisible: false, typographyVisible: true, typeToolVisible: true, editTextVisible: true, editTextEnabled: true },
   },
   {
     name: '2. h2 heading with 1px border shows width handles only and enables radius grip',
@@ -61,20 +66,20 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'text', isText: true, hasVisibleBackgroundOrBorder: true, excludesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's'], radiusGripVisible: true, typographyVisible: true },
   },
   {
-    name: '3. h3 short height 32px suppresses w and e handles cleanly',
+    name: '3. a short heading keeps one width handle',
     element: { tag: 'h3', rect: { width: 240, height: 32 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
-    expect: { archetype: 'text', handles: [], typographyVisible: true },
+    expect: { handles: ['e'], archetype: 'text', typographyVisible: true },
   },
   {
-    name: '4. h4 at 200% zoom with CSS height 24px -> 48 screen px shows w and e handles',
+    name: '4. a 24px-high heading at 200% reaches the expanded selection threshold',
     element: { tag: 'h4', rect: { width: 200, height: 24 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
     context: { zoom: 2 },
-    expect: { archetype: 'text', includesHandles: ['w', 'e'], excludesHandles: ['n', 's', 'nw'] },
+    expect: { handles: ['e'], archetype: 'text' },
   },
   {
-    name: '5. p wrapped paragraph with rounded borderRadius token and no bg/border has no corner handles and no radius grip',
+    name: '5. an unpainted paragraph exposes its width edge',
     element: { tag: 'p', rect: { width: 460, height: 96 }, computed: { backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: '0px', borderRadius: '8px' } },
-    expect: { archetype: 'text', isText: true, hasVisibleBackgroundOrBorder: false, radiusGripVisible: false, includesHandles: ['w', 'e'], excludesHandles: ['n', 's', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['e'], archetype: 'text', isText: true, hasVisibleBackgroundOrBorder: false, radiusGripVisible: false },
   },
   {
     name: '6. p badge with visible background allows radius grip while keeping text width handles',
@@ -82,9 +87,9 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'text', hasVisibleBackgroundOrBorder: true, radiusGripVisible: true, excludesHandles: ['n', 's', 'nw', 'se'] },
   },
   {
-    name: '7. span inline text leaf without bg/border',
-    element: { tag: 'span', rect: { width: 140, height: 44 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
-    expect: { archetype: 'text', isText: true, includesHandles: ['w', 'e'], radiusGripVisible: false, typographyVisible: true },
+    name: '7. an inline span has no CSS size handles',
+    element: { tag: 'span', rect: { width: 140, height: 44 }, computed: { display: 'inline', backgroundColor: 'transparent', borderWidth: '0px' } },
+    expect: { handles: [], archetype: 'text', isText: true, radiusGripVisible: false, typographyVisible: true },
   },
   {
     name: '8. label text element without bg/border',
@@ -92,19 +97,19 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'text', isText: true, typographyVisible: true, excludesHandles: ['nw', 'ne', 'n', 's'] },
   },
   {
-    name: '9. blockquote element treated as text archetype',
+    name: '9. a blockquote exposes its width edge',
     element: { tag: 'blockquote', rect: { width: 420, height: 80 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
-    expect: { archetype: 'text', isText: true, includesHandles: ['w', 'e'], excludesHandles: ['nw', 'n', 's'] },
+    expect: { handles: ['e'], archetype: 'text', isText: true },
   },
   {
-    name: '10. li text list item treated as text when no block layout children',
+    name: '10. a text list item exposes its width edge',
     element: { tag: 'li', rect: { width: 320, height: 44 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
-    expect: { archetype: 'text', isText: true, includesHandles: ['w', 'e'], excludesHandles: ['n', 's'] },
+    expect: { handles: ['e'], archetype: 'text', isText: true },
   },
   {
-    name: '11. strong inline emphasis leaf',
-    element: { tag: 'strong', rect: { width: 90, height: 42 }, computed: { backgroundColor: 'transparent' } },
-    expect: { archetype: 'text', isText: true, includesHandles: ['w', 'e'], typographyVisible: true },
+    name: '11. inline emphasis has no CSS size handles',
+    element: { tag: 'strong', rect: { width: 90, height: 42 }, computed: { display: 'inline', backgroundColor: 'transparent' } },
+    expect: { handles: [], archetype: 'text', isText: true, typographyVisible: true },
   },
   {
     name: '12. em italic inline leaf',
@@ -112,14 +117,14 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'text', isText: true, typographyVisible: true, excludesHandles: ['nw', 'se'] },
   },
   {
-    name: '13. plain anchor text link without bg/border or non-text children',
+    name: '13. an inline link has no CSS size handles',
     element: { tag: 'a', rect: { width: 110, height: 44 }, computed: { display: 'inline', backgroundColor: 'transparent', borderWidth: '0px' }, hasNonTextChildren: false },
-    expect: { archetype: 'text', isText: true, actionControlsVisible: true, includesHandles: ['w', 'e'], excludesHandles: ['n', 's', 'se'] },
+    expect: { handles: [], archetype: 'text', isText: true, actionControlsVisible: true },
   },
   {
-    name: '14. CTA anchor styled as flex button with bg and non-text icon is container-like for resize, action+type for inspector',
+    name: '14. a left-anchored flex-style CTA supports width, height, and a lower corner',
     element: { tag: 'a', rect: { width: 180, height: 48 }, computed: { display: 'inline-flex', backgroundColor: 'rgb(16, 185, 129)', borderWidth: '0px', borderRadius: '8px' }, hasNonTextChildren: true },
-    expect: { archetype: 'container', isText: true, actionControlsVisible: true, radiusGripVisible: true, includesHandles: ['nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container', isText: true, actionControlsVisible: true, radiusGripVisible: true },
   },
   {
     name: '15. button with textEditable=false hides text edit button',
@@ -127,22 +132,22 @@ const CASES: CapabilityCase[] = [
     expect: { actionControlsVisible: true, editTextVisible: false },
   },
   {
-    name: '16. code inline element under 50% zoom (60px -> 30 screen px height) hides edge handles',
-    element: { tag: 'code', rect: { width: 120, height: 60 }, computed: { backgroundColor: 'transparent' } },
+    name: '16. inline code has no size handles at any zoom',
+    element: { tag: 'code', rect: { width: 120, height: 60 }, computed: { display: 'inline', backgroundColor: 'transparent' } },
     context: { zoom: 0.5 },
-    expect: { archetype: 'text', handles: [] },
+    expect: { handles: [], archetype: 'text' },
   },
 
   // ── 17–28: Media archetype variants ──
   {
-    name: '17. img large gets all 8 handles with corner aspect ratio locked and image controls',
+    name: '17. a left-anchored image has width and a proportional lower corner',
     element: { tag: 'img', rect: { width: 480, height: 320 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
-    expect: { archetype: 'media', isMedia: true, aspectRatioLocked: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'], imageControlsVisible: true, typographyVisible: false, typeToolVisible: false },
+    expect: { handles: ['e', 'se'], archetype: 'media', isMedia: true, aspectRatioLocked: true, imageControlsVisible: true, typographyVisible: false, typeToolVisible: false },
   },
   {
-    name: '18. video gets all 8 ratio-locked handles without image content controls',
+    name: '18. a video has width and proportional scaling',
     element: { tag: 'video', rect: { width: 640, height: 360 }, computed: { backgroundColor: 'transparent' } },
-    expect: { archetype: 'media', isMedia: true, aspectRatioLocked: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'], imageControlsVisible: false },
+    expect: { handles: ['e', 'se'], archetype: 'media', isMedia: true, aspectRatioLocked: true, imageControlsVisible: false },
   },
   {
     name: '19. svg tiny 20x20 icon gets icon controls and single se handle',
@@ -150,29 +155,29 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'media', isMedia: true, aspectRatioLocked: true, iconControlsVisible: true, toolbarVisible: false, handles: ['se'] },
   },
   {
-    name: '20. svg medium 64x64 gets all 8 ratio-locked handles',
+    name: '20. a left-anchored SVG supports width and proportional scaling',
     element: { tag: 'svg', rect: { width: 64, height: 64 }, isIcon: true, computed: { backgroundColor: 'transparent' } },
-    expect: { archetype: 'media', aspectRatioLocked: true, iconControlsVisible: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 'se'], archetype: 'media', aspectRatioLocked: true, iconControlsVisible: true },
   },
   {
-    name: '21. canvas gets 8 ratio-locked handles',
+    name: '21. a canvas supports width and proportional scaling',
     element: { tag: 'canvas', rect: { width: 300, height: 200 } },
-    expect: { archetype: 'media', isMedia: true, aspectRatioLocked: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 'se'], archetype: 'media', isMedia: true, aspectRatioLocked: true },
   },
   {
-    name: '22. picture gets 8 ratio-locked handles',
+    name: '22. a picture supports width and proportional scaling',
     element: { tag: 'picture', rect: { width: 300, height: 200 } },
-    expect: { archetype: 'media', isMedia: true, aspectRatioLocked: true, includesHandles: ['nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['e', 'se'], archetype: 'media', isMedia: true, aspectRatioLocked: true },
   },
   {
-    name: '23. img tiny 30x120 suppresses top/bottom edge handles (width < 40) while keeping side w/e and corners',
+    name: '23. a narrow image keeps one proportional corner',
     element: { tag: 'img', rect: { width: 30, height: 120 } },
-    expect: { archetype: 'media', excludesHandles: ['n', 's'], includesHandles: ['w', 'e', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['se'], archetype: 'media' },
   },
   {
-    name: '24. img short 180x30 suppresses left/right edge handles (height < 40) while keeping n/s and corners',
+    name: '24. a short image keeps one proportional corner',
     element: { tag: 'img', rect: { width: 180, height: 30 } },
-    expect: { archetype: 'media', excludesHandles: ['w', 'e'], includesHandles: ['n', 's', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['se'], archetype: 'media' },
   },
   {
     name: '25. img with border gets radius grip',
@@ -207,9 +212,9 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'full-width-section', handles: ['s'], radiusGripVisible: false },
   },
   {
-    name: '31. section with explicit max-w-4xl authored width allows width + corner handles',
+    name: '31. a centered constrained section supports both horizontal sides and bottom',
     element: { tag: 'section', rect: { width: 896, height: 320 }, classes: 'max-w-4xl mx-auto p-8 bg-slate-50', computed: { backgroundColor: 'rgb(248, 250, 252)' } },
-    expect: { archetype: 'container', includesHandles: ['s', 'e', 'w', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['e', 'w', 's', 'se', 'sw'], archetype: 'container' },
   },
   {
     name: '32. main landmark full-width in-flow shows s handle only',
@@ -242,14 +247,14 @@ const CASES: CapabilityCase[] = [
     expect: { archetype: 'full-width-section', handles: ['s'] },
   },
   {
-    name: '38. narrow in-flow section < 40 screen px suppresses even s handle',
+    name: '38. a narrow flow section keeps its only valid bottom edge',
     element: { tag: 'section', rect: { width: 32, height: 100 }, classes: 'p-2' },
-    expect: { archetype: 'full-width-section', handles: [] },
+    expect: { handles: ['s'], archetype: 'full-width-section' },
   },
   {
-    name: '39. header with w-fit authored width allows box handles',
+    name: '39. a left-anchored header exposes right and bottom sizing',
     element: { tag: 'header', rect: { width: 320, height: 64 }, classes: 'w-fit p-4 bg-white', computed: { backgroundColor: '#ffffff' } },
-    expect: { archetype: 'container', includesHandles: ['nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container' },
   },
   {
     name: '40. ul full-width list container without explicit width constraint shows s handle only',
@@ -259,9 +264,9 @@ const CASES: CapabilityCase[] = [
 
   // ── 41–56: Containers, layout intent, borders, shapes, edge lengths ──
   {
-    name: '41. card div with explicit w-80 bg-white hides typography and shows all 8 handles + radius grip',
+    name: '41. a painted left-anchored card has size and radius controls',
     element: { tag: 'div', rect: { width: 320, height: 220 }, classes: 'w-80 rounded-xl bg-white p-6', computed: { display: 'block', backgroundColor: 'rgb(255, 255, 255)', borderRadius: '12px' } },
-    expect: { archetype: 'container', typographyVisible: false, typeToolVisible: false, radiusGripVisible: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container', typographyVisible: false, typeToolVisible: false, radiusGripVisible: true },
   },
   {
     name: '42. plain div without background or border and rounded-lg CSS hides radius grip',
@@ -329,14 +334,14 @@ const CASES: CapabilityCase[] = [
     expect: { handles: ['se'], excludesHandles: ['nw', 'ne', 'sw', 'n', 's', 'w', 'e'] },
   },
   {
-    name: '55. narrow tall box 35x100 hides n/s handles (width < 40) and keeps w/e + corners',
+    name: '55. a narrow container keeps one valid corner',
     element: { tag: 'div', rect: { width: 35, height: 100 }, classes: 'w-9', computed: { backgroundColor: '#ffffff' } },
-    expect: { excludesHandles: ['n', 's'], includesHandles: ['w', 'e', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['se'] },
   },
   {
-    name: '56. wide short pill/bar 120x35 hides w/e handles (height < 40) and keeps n/s + corners',
+    name: '56. a short container keeps one valid corner',
     element: { tag: 'div', rect: { width: 120, height: 35 }, classes: 'w-30', computed: { backgroundColor: '#ffffff' } },
-    expect: { excludesHandles: ['w', 'e'], includesHandles: ['n', 's', 'nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['se'] },
   },
 
   // ── 57–70: Responsive Scopes, Pseudo-States, Themes, Zooms ──
@@ -383,16 +388,16 @@ const CASES: CapabilityCase[] = [
     expect: { editTextEnabled: false },
   },
   {
-    name: '64. dark theme preserves identical geometry handle set as light theme',
+    name: '64. a dark card follows the same planner rules',
     element: { tag: 'div', rect: baseRect, classes: 'w-80 bg-slate-900', computed: { backgroundColor: '#0f172a' } },
     context: { theme: 'dark' },
-    expect: { radiusGripVisible: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 's', 'se'], radiusGripVisible: true },
   },
   {
-    name: '65. dark theme on transparent text preserves no radius grip',
+    name: '65. unpainted text in dark mode has a width edge',
     element: { tag: 'p', rect: { width: 300, height: 60 }, computed: { backgroundColor: 'transparent', borderWidth: '0px' } },
     context: { theme: 'dark' },
-    expect: { radiusGripVisible: false, includesHandles: ['w', 'e'] },
+    expect: { handles: ['e'], radiusGripVisible: false },
   },
   {
     name: '66. legacy non-draft mode (usesDrafts=false) disables move anchor and responsive breakpoint up scope while enabling structural ops',
@@ -401,16 +406,16 @@ const CASES: CapabilityCase[] = [
     expect: { moveAnchorVisible: false, upScopeEnabled: false, duplicateEnabled: true },
   },
   {
-    name: '67. zoomed 50% container 70x70 CSS px -> 35x35 screen px suppresses n/s/w/e edge handles',
+    name: '67. a 70px box at 50% zoom keeps one handle',
     element: { tag: 'div', rect: { width: 70, height: 70 }, classes: 'w-20', computed: { backgroundColor: '#fff' } },
     context: { zoom: 0.5 },
-    expect: { excludesHandles: ['n', 's', 'w', 'e'], includesHandles: ['nw', 'ne', 'se', 'sw'] },
+    expect: { handles: ['se'] },
   },
   {
-    name: '68. zoomed 200% box 24x24 CSS px -> 48x48 screen px enables n/s/w/e and corners',
+    name: '68. a 24px box at 200% zoom uses its full valid handle set',
     element: { tag: 'div', rect: { width: 24, height: 24 }, classes: 'w-6', computed: { backgroundColor: '#fff' } },
     context: { zoom: 2 },
-    expect: { includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 's', 'se'] },
   },
   {
     name: '69. destinationMode disables editText, resize handles, and inspector style mutations',
@@ -432,9 +437,9 @@ const CASES: CapabilityCase[] = [
     expect: { ownership: 'shared-instance', handles: [], moveAnchorVisible: false, radiusGripVisible: false },
   },
   {
-    name: '72. shared component definition editing mode restores resize handles & move anchor',
+    name: '72. explicit component definition editing restores the applicable handles',
     element: { tag: 'div', rect: baseRect, instance: true, editingDefinitionStyles: true, classes: 'w-80 p-4 bg-white', computed: { backgroundColor: '#fff' } },
-    expect: { ownership: 'component-definition', includesHandles: ['nw', 'ne', 'se', 'sw'], moveAnchorVisible: true, radiusGripVisible: true },
+    expect: { handles: ['e', 's', 'se'], ownership: 'component-definition', moveAnchorVisible: true, radiusGripVisible: true },
   },
   {
     name: '73. dynamic element editability=dynamic refuses handles and editing with plain reason',
@@ -499,14 +504,14 @@ const CASES: CapabilityCase[] = [
     expect: { duplicateEnabled: false, toolbarVisible: true },
   },
   {
-    name: '84. circle avatar 100x100 radius 50% gets circle variant & 8 handles without arc',
+    name: '84. a circle keeps the same applicable sides as a left-anchored box',
     element: { tag: 'div', rect: { width: 100, height: 100 }, classes: 'w-24 h-24 rounded-full', computed: { backgroundColor: '#10b981', borderRadius: '50%' } },
-    expect: { archetype: 'container', radiusGripVisible: true, includesHandles: ['nw', 'ne', 'se', 'sw', 'n', 's', 'w', 'e'] },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container', radiusGripVisible: true },
   },
   {
-    name: '85. button text-only without bg/border behaves as text handles when inline leaf',
+    name: '85. an unpainted inline-block button has a width edge and can adjust its corners',
     element: { tag: 'button', rect: { width: 110, height: 42 }, computed: { display: 'inline-block', backgroundColor: 'transparent', borderWidth: '0px' }, hasNonTextChildren: false },
-    expect: { archetype: 'text', isText: true, actionControlsVisible: true, includesHandles: ['w', 'e'], excludesHandles: ['n', 's', 'nw', 'se'] },
+    expect: { handles: ['e'], archetype: 'text', isText: true, actionControlsVisible: true, radiusGripVisible: true },
   },
   {
     name: '86. input element does not expose typography section or corner handles when container',
@@ -523,6 +528,63 @@ const CASES: CapabilityCase[] = [
     element: { tag: 'div', rect: { width: 1280, height: 180 }, classes: 'p-8', computed: { display: 'block', position: 'static' } },
     context: { viewportWidth: 1280 },
     expect: { archetype: 'full-width-section', handles: ['s'] },
+  },
+  {
+    name: '89. a projected card supports corner radius without canvas geometry handles',
+    element: { tag: 'div', projected: true, rect: baseRect, computed: { backgroundColor: '#ffffff', borderRadius: '24px' } },
+    context: { usesDrafts: true },
+    expect: { handles: [], radiusGripVisible: true, radiusGripEnabled: true, moveAnchorVisible: false, dragEnabled: false },
+  },
+  {
+    name: '90. a read-only projected card cannot expose corner radius editing',
+    element: { tag: 'div', projected: true, rect: baseRect, safeToEdit: false, computed: { backgroundColor: '#ffffff', borderRadius: '24px' } },
+    expect: { handles: [], radiusGripVisible: false, radiusGripEnabled: false },
+  },
+  {
+    name: '91. a plain text div gets the same width handles as a heading',
+    element: textBlock,
+    expect: { handles: ['e'], archetype: 'text', typographyVisible: true },
+  },
+  {
+    name: '92. a painted text div keeps its box resize handles',
+    element: { ...textBlock, computed: { ...textBlock.computed, backgroundColor: '#ffffff' } },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container' },
+  },
+  {
+    name: '93. an explicit height on a text div keeps its box resize handles',
+    element: { ...textBlock, classes: `${textBlock.classes} md:h-[220px]` },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container' },
+  },
+  {
+    name: '94. a text-styled div with non-text children keeps its box resize handles',
+    element: { ...textBlock, hasNonTextChildren: true },
+    expect: { handles: ['e', 's', 'se'], archetype: 'container' },
+  },
+  {
+    name: '95. a measured height-only layout has no horizontal or diagonal handles',
+    element: { tag: 'div', rect: baseRect, resizeMeasurement: { centered: false, anchorRight: false, aspectFromWidth: false, height: 'minHeight' } },
+    context: { requireResizeMeasurement: true },
+    expect: { handles: ['s'] },
+  },
+  {
+    name: '96. measured flex basis and a locked height expose just the right edge',
+    element: { tag: 'div', rect: baseRect, computed: { display: 'block', parentDisplay: 'flex' },
+      resizeMeasurement: { centered: false, anchorRight: false, aspectFromWidth: false, width: 'flexBasis' } },
+    context: { requireResizeMeasurement: true },
+    expect: { handles: ['e'] },
+  },
+  {
+    name: '97. no handles while waiting for a live measurement',
+    element: { tag: 'div', rect: baseRect },
+    context: { requireResizeMeasurement: true },
+    expect: { handles: [] },
+  },
+  {
+    name: '98. a measured repeated source has no resize handles',
+    element: { tag: 'div', rect: baseRect, componentInstancesCount: 2,
+      resizeMeasurement: { centered: false, anchorRight: false, aspectFromWidth: false, width: 'width', height: 'height' } },
+    context: { requireResizeMeasurement: true },
+    expect: { handles: [] },
   },
 ];
 
@@ -547,12 +609,12 @@ describe('capabilitiesFor table-driven contract (>= 80 cases)', () => {
       }
       if (expect.includesHandles) {
         for (const h of expect.includesHandles) {
-          assert.ok(caps.handles.visible.includes(h), `Expected handle '${h}' in [${caps.handles.visible.join(',')}]`);
+          assert.ok(caps.handles.visible.some(edge => edge === h), `Expected handle '${h}' in [${caps.handles.visible.join(',')}]`);
         }
       }
       if (expect.excludesHandles) {
         for (const h of expect.excludesHandles) {
-          assert.ok(!caps.handles.visible.includes(h), `Did NOT expect handle '${h}' in [${caps.handles.visible.join(',')}]`);
+          assert.ok(!caps.handles.visible.some(edge => edge === h), `Did NOT expect handle '${h}' in [${caps.handles.visible.join(',')}]`);
         }
       }
       if (expect.aspectRatioLocked !== undefined) assert.equal(caps.handles.aspectRatioLocked, expect.aspectRatioLocked);
@@ -607,4 +669,138 @@ describe('capabilitiesFor table-driven contract (>= 80 cases)', () => {
       }
     });
   }
+});
+
+test('offers text color only for compatible rendered text targets', () => {
+  const wrapper = { tag: 'div', classes: 'flex font-serif text-lg', textContent: 'Solutions Community', hasNonTextChildren: true };
+  for (const [element, visible] of [
+    [wrapper, false],
+    [{ ...wrapper, textColorEditable: true }, true],
+    [{ tag: 'a', textContent: 'Solutions' }, true],
+    [{ tag: 'span', textContent: 'Label', textColorEditable: false }, false],
+    [{ tag: 'div', textContent: '' }, false],
+  ] as const) {
+    const caps = capabilitiesFor(element);
+    assert.equal(caps.toolbar.controls.textColor.visible, visible);
+    assert.equal(caps.inspector.controls.textColor.visible, visible);
+    assert.equal(caps.inspector.controls.backgroundColor.visible, true);
+  }
+});
+
+test('a full-track grid card keeps its measured width handle', () => {
+  const caps = capabilitiesFor({
+    tag: 'div',
+    rect: { width: 384, height: 134 },
+    computed: { display: 'flex', parentDisplay: 'grid' },
+    parentLayout: { display: 'grid', rect: { width: 384, height: 300 } },
+    resizeMeasurement: { width: 'width', centered: false, anchorRight: false, aspectFromWidth: false },
+  }, { requireResizeMeasurement: true });
+  assert.equal(caps.archetype, 'container');
+  assert.deepEqual(caps.handles.visible, ['e']);
+});
+
+test('inline-flex div badge with verified text exposes Edit text, typography controls, and corner resize', () => {
+  const caps = capabilitiesFor({
+    tag: 'div',
+    classes: 'inline-flex items-center px-4 py-1.5 rounded-full font-label-sm',
+    rect: { width: 220, height: 34 },
+    computed: { display: 'inline-flex', backgroundColor: 'rgba(249, 223, 178, 0.2)', borderWidth: '1px', borderStyle: 'solid' },
+    textEditable: true,
+    hasNonTextChildren: false,
+    textContent: 'Restoring Academic Balance',
+    resizeMeasurement: { width: 'width', height: 'minHeight', centered: false, anchorRight: false, aspectFromWidth: false },
+  }, { requireResizeMeasurement: true });
+  assert.equal(caps.archetype, 'container');
+  assert.equal(caps.toolbar.controls.editText.visible, true);
+  assert.equal(caps.toolbar.controls.editText.enabled, true);
+  assert.equal(caps.toolbar.controls.fontSize.visible, true);
+  assert.equal(caps.inspector.sections.typography.visible, true);
+  assert.deepEqual(caps.handles.visible, ['se']);
+});
+
+test('non-compact pill capsule omits crowded corner dot when cardinal width and height handles exist', () => {
+  const caps = capabilitiesFor({
+    tag: 'a',
+    classes: 'bg-primary-container text-white px-10 py-4 rounded-full flex items-center justify-center gap-2',
+    rect: { width: 252, height: 58 },
+    computed: { display: 'flex', backgroundColor: 'rgb(19, 27, 46)', borderRadius: '9999px' },
+    hasNonTextChildren: false,
+    textContent: 'Enter the Haven',
+    resizeMeasurement: { width: 'width', height: 'minHeight', centered: false, anchorRight: false, aspectFromWidth: false },
+  }, { requireResizeMeasurement: true });
+  assert.equal(caps.selection.variant, 'capsule');
+  assert.deepEqual(caps.handles.visible, ['e', 's']);
+  assert.equal(caps.handles.radiusGrip.placement, 'toolbar');
+  assert.equal(caps.handles.textSizeScrubber.visible, false);
+  assert.equal(caps.toolbar.controls.fontSize.visible, true);
+});
+
+test('standalone text keeps its mouse scrubber and leaves its body free for touch scrolling', () => {
+  const heading: CapabilityElementInfo = {
+    tag: 'h2', classes: 'text-2xl', rect: { width: 320, height: 140 },
+    computed: { display: 'block', fontSize: '24px' }, textContent: 'Heading text',
+  };
+  assert.equal(capabilitiesFor(heading).handles.textSizeScrubber.visible, true);
+  const touch = capabilitiesFor(heading, { touchControls: true });
+  assert.equal(touch.handles.textSizeScrubber.visible, false);
+  assert.equal(touch.toolbar.controls.fontSize.enabled, true);
+});
+
+test('a button too small for a canvas grip still exposes the corner control in the toolbar', () => {
+  const caps = capabilitiesFor({
+    tag: 'button', rect: { width: 22, height: 22 }, computed: { display: 'inline-block', backgroundColor: 'transparent' },
+  }, { zoom: .75, touchControls: true });
+  assert.equal(caps.handles.radiusGrip.enabled, true);
+  assert.equal(caps.handles.radiusGrip.placement, 'toolbar');
+});
+
+test('Free Move keeps the editing toolbar and disables the center text-size scrubber', () => {
+  const caps = capabilitiesFor({
+    tag: 'h2',
+    classes: 'text-2xl font-semibold',
+    rect: { width: 320, height: 64 },
+    computed: { display: 'block', fontSize: '24px' },
+    textContent: 'Heading text',
+    resizeMeasurement: { width: 'width', centered: false, anchorRight: false, aspectFromWidth: false },
+  }, { requireResizeMeasurement: true, freeMove: true });
+  assert.equal(caps.toolbar.visible, true);
+  assert.equal(caps.handles.textSizeScrubber.visible, false);
+  assert.equal(caps.move.dragEnabled, true);
+  const normalCaps = capabilitiesFor({
+    tag: 'h3',
+    classes: 'font-headline-md text-xl',
+    textContent: 'Exam Anxiety',
+  });
+  assert.equal(normalCaps.toolbar.controls.overflowWrap.visible, true);
+  assert.equal(normalCaps.toolbar.controls.overflowWrap.enabled, true);
+});
+
+test('a pending static component can preview measured layout while ownership controls stay gated', () => {
+  const heading: CapabilityElementInfo = {
+    tag: 'h1', classes: 'font-headline-xl text-headline-xl max-w-xl', instance: 'component instance',
+    computed: { display: 'block' }, rect: { width: 310, height: 158 },
+    resizeMeasurement: { width: 'maxWidth', centered: false, anchorRight: false, aspectFromWidth: false },
+  };
+  const context = { usesDrafts: true, requireResizeMeasurement: true, previewStaticLayout: true, sourceOwnershipPending: true };
+  const pending = capabilitiesFor(heading, context);
+  assert.equal(pending.ownership, 'shared-instance');
+  assert.deepEqual(pending.handles.visible, ['e']);
+  assert.equal(pending.handles.enabled, true);
+  assert.equal(pending.move.dragEnabled, true);
+  assert.equal(pending.toolbar.visible, true);
+  assert.equal(pending.toolbar.instanceOnlyBanner, false);
+  assert.equal(pending.toolbar.controls.editText.visible, true);
+  assert.equal(pending.toolbar.controls.editText.enabled, false);
+  assert.equal(pending.toolbar.controls.fontSize.visible, true);
+  assert.equal(pending.toolbar.controls.fontSize.enabled, false);
+  assert.equal(capabilitiesFor(heading, { ...context, sourceOwnershipPending: false }).toolbar.instanceOnlyBanner, true);
+  assert.equal(capabilitiesFor({ ...heading, resizeMeasurement: undefined }, context).handles.enabled, false);
+  assert.equal(capabilitiesFor({ ...heading, layoutEditable: false }, context).move.dragEnabled, false);
+  assert.equal(capabilitiesFor({ ...heading, safeToEdit: false }, context).handles.enabled, false);
+  assert.equal(capabilitiesFor(heading, { ...context, previewStaticLayout: false }).move.dragEnabled, false);
+
+  const resizeOnly = capabilitiesFor({ ...heading, tag: 'a' }, { ...context, previewStaticLayout: false, previewStaticResize: true });
+  assert.deepEqual(resizeOnly.handles.visible, ['e']);
+  assert.equal(resizeOnly.handles.enabled, true);
+  assert.equal(resizeOnly.move.dragEnabled, false);
 });

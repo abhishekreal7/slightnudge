@@ -1,7 +1,51 @@
+import { canvasReorderContext, createDirectSnapSession, moveDragMode, roundMoveTranslation } from '../components/slightnudge/direct-manipulation-engine';
+import { solveCanvasMove, type CanvasGestureGeometry } from '../components/slightnudge/canvas-gesture';
+import type { CanvasLayer } from '../lib/slightnudge/source-canvas-contract';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getIframeArtboardOffset } from '../components/slightnudge/direct-manipulation-engine';
 import { readTranslation, translatedClasses, validTranslation } from '../lib/slightnudge/translation';
+
+test('drag mode requires explicit free movement', () => {
+  assert.equal(moveDragMode(false, false), 'reorder');
+  assert.equal(moveDragMode(true, false), 'translate');
+  assert.equal(moveDragMode(false, true), 'translate');
+});
+
+test('free move can place to the pixel and keeps the untouched axis', () => {
+  const base = { x: 0, y: 13 };
+  assert.deepEqual(roundMoveTranslation(47.2, 13, false, false, base), { x: 48, y: 13 });
+  assert.deepEqual(roundMoveTranslation(47.2, 13, true, true, base), { x: 47, y: 13 });
+  assert.deepEqual(roundMoveTranslation(-47.2, 14.3, true, true, base), { x: -47, y: 14 });
+});
+
+test('a nearby guide cannot pull a free move behind its starting edge', () => {
+  const gesture: CanvasGestureGeometry & { baseTranslation: { x: number; y: number } } = {
+    startX: 0, startY: 0, startLeft: 100, startTop: 100, startWidth: 100, startHeight: 40,
+    zoom: 1, elementToScreen: [1, 0, 0, 1, 0, 0], moved: false, baseTranslation: { x: 0, y: 0 },
+  };
+  const pointer = { x: 6, y: 1, altKey: false, ctrlKey: false, shiftKey: false };
+  const guide = (top: number) => createDirectSnapSession([
+    { left: 96, right: 196, top, bottom: top + 40, width: 100, height: 40, centerX: 146, centerY: top + 20 },
+  ]);
+  assert.deepEqual(solveCanvasMove(gesture, pointer, guide(98), true), { moved: true, x: 8, y: 0 });
+  assert.deepEqual(solveCanvasMove(gesture, pointer, guide(103), true), { moved: true, x: 8, y: 3 });
+});
+
+test('sibling reorder can use an element with a hover transform while still respecting the DOM child list', () => {
+  const layer: CanvasLayer = { key: 'parent', name: 'Cards', path: 'src/Cards.tsx', line: 1, column: 1, tagName: 'div', className: 'grid',
+    textContent: '', computed: { display: 'grid' }, rect: { left: 0, top: 0, width: 300, height: 100 }, directChildCount: 2 };
+  const card: CanvasLayer = { ...layer, key: 'a', parentKey: 'parent', line: 2, className: 'hover:-translate-y-1', computed: { position: 'static' } };
+  const sibling: CanvasLayer = { ...card, key: 'b', line: 3 };
+  const order = canvasReorderContext(card.key, card, [layer, card, sibling]);
+  assert.ok(order?.isGrid);
+  assert.deepEqual(order.siblingsInOrder.map(item => item.key), ['a', 'b']);
+  const scrolled = { ...card, rect: { ...card.rect, top: 200 } };
+  assert.equal(canvasReorderContext(card.key, scrolled, [layer, card, sibling])?.siblingsInOrder[1].rect.top, 200);
+  assert.equal(canvasReorderContext(card.key, card, [layer, card]), undefined);
+  assert.equal(canvasReorderContext(card.key, card, [layer, card, { ...sibling, sourceNative: false }]), undefined);
+  assert.equal(canvasReorderContext(card.key, card, [layer, card, { ...sibling, computed: { position: 'absolute' } }]), undefined);
+});
 
 test('getIframeArtboardOffset returns 0 offsets for null iframe', () => {
   const result = getIframeArtboardOffset(null);
@@ -58,9 +102,9 @@ test('translatedClasses cleanly updates or inserts Tailwind translate utilities 
 
   // Subsequent move updates existing translate tokens in place
   const updatedClasses = translatedClasses(movedClasses, { x: 0, y: 16 });
-  assert.ok(updatedClasses.includes('translate-x-[0px]'));
+  assert.ok(!updatedClasses.includes('translate-x-'));
   assert.ok(updatedClasses.includes('translate-y-[16px]'));
-  assert.equal(updatedClasses.match(/translate-x-/g)?.length, 1);
+  assert.equal(updatedClasses.match(/translate-x-/g)?.length ?? 0, 0);
   assert.equal(updatedClasses.match(/translate-y-/g)?.length, 1);
 });
 

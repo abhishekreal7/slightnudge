@@ -57,7 +57,7 @@ export default function WorkspaceHome() {
     } catch (cause) { setImportError(cause instanceof Error ? cause.message : 'This project could not be imported.'); }
     finally { setImporting(false); }
   }
-  const projects = useMemo(() => repositories.filter(repo => repo.owner !== 'local'), [repositories]);
+  const projects = useMemo(() => repositories.filter(repo => repo.owner !== 'local' || repo.url === ''), [repositories]);
   const matching = projects.filter(repo => `${repo.name} ${repo.owner} ${repo.defaultBranch}`.toLowerCase().includes(query.trim().toLowerCase()));
   const showPlayground = filter !== 'imported' && 'slightnudge playground sample page'.includes(query.trim().toLowerCase());
   const visibleProjects = filter === 'playground' ? [] : matching;
@@ -90,13 +90,13 @@ export default function WorkspaceHome() {
             {loadError && <div className={styles.empty}><p role="alert">{loadError}</p><button onClick={() => void refresh()} className={styles.secondaryButton}>Try again</button></div>}
             {loaded && !loadError && <>
               {showPlayground && <Link href="/editor" className={styles.projectRow} aria-label="Open playground sample page"><div className={styles.projectIdentity}><span className={`${styles.projectIcon} ${styles.sampleIcon}`}><LayoutTemplate size={19}/></span><div><strong>SlightNudge Playground</strong><small>A sample page to explore the editor</small></div></div><span className={styles.sourceType}>Sample page</span><span className={styles.branch}>—</span><ArrowUpRight size={15}/></Link>}
-              {visibleProjects.map(repo => <Link key={repo.id} href={`/studio/${encodeURIComponent(repo.id)}`} className={styles.projectRow} aria-label={`${repo.name} ${repo.owner} Open project`}><div className={styles.projectIdentity}><span className={styles.projectIcon}><FolderGit2 size={19}/></span><div><strong>{repo.name}</strong><small>{repo.owner}/{repo.name}</small></div></div><span className={styles.sourceType}><span className={styles.repoDot}/>GitHub</span><span className={styles.branch}><GitBranch size={12}/>{repo.defaultBranch || '—'}</span><ArrowUpRight size={15}/></Link>)}
+              {visibleProjects.map(repo => <Link key={repo.id} href={`/studio/${encodeURIComponent(repo.id)}`} className={styles.projectRow} aria-label={`${repo.name} ${repo.owner} Open project`}><div className={styles.projectIdentity}><span className={styles.projectIcon}><FolderGit2 size={19}/></span><div><strong>{repo.name}</strong><small>{repo.url ? `${repo.owner}/${repo.name}` : 'Imported from this computer'}</small></div></div><span className={styles.sourceType}><span className={styles.repoDot}/>{repo.url ? 'GitHub' : 'Local copy'}</span><span className={styles.branch}><GitBranch size={12}/>{repo.defaultBranch || '—'}</span><ArrowUpRight size={15}/></Link>)}
               {!showPlayground && !visibleProjects.length && <div className={styles.empty}><Search size={20}/><h3>{query ? 'No projects found' : 'A place for your next project.'}</h3><p>{query ? 'Try another name, owner or branch.' : 'Import a public GitHub repository to check its compatibility and connect a local preview.'}</p><button className={styles.secondaryButton} onClick={query ? () => setQuery('') : openImport}>{query ? 'Clear search' : 'Import from GitHub'}<ArrowRight size={13}/></button></div>}
             </>}
           </div>
           <div className={styles.listFootnote}><ShieldCheck size={13}/><span>Projects open in setup first, so you can check compatibility before editing.</span></div>
         </section>
-            <div className={styles.projectCaption}><FileCode2 size={14}/><span>Next.js + Tailwind source mapping.<br/><small>Unsupported edits are refused, never guessed.</small></span></div>
+            <div className={styles.projectCaption}><FileCode2 size={14}/><span>Source mapping for Next.js and Vite + React.<br/><small>Tailwind edits use your project’s compiler.</small></span></div>
           </div>
           <section className={styles.flowExample} aria-label="The editing workflow">
             <div className={styles.flowHeading}><span className={styles.smallLabel}>From preview to source</span><span>Example edit</span></div>
@@ -129,7 +129,7 @@ export default function WorkspaceHome() {
       <div className={styles.dialogTop}><span className={styles.cardIcon}><FolderGit2 size={21}/></span><button type="button" className={styles.iconButton} aria-label="Close import" disabled={importing} onClick={() => dialog.current?.close()}><X size={17}/></button></div>
       <p className={styles.smallLabel}>Bring your project</p><h2 id="import-project-title">Import a project</h2><p>Start with a public GitHub repository. We’ll clone it locally, then you can check compatibility and connect its preview.</p>
       <label htmlFor="public-repository">Public GitHub repository</label><input id="public-repository" autoFocus required type="url" placeholder="https://github.com/you/your-project" value={repoUrl} onChange={event => setRepoUrl(event.target.value)} disabled={importing}/>
-      <div className={styles.compatibility}><FileCode2 size={14}/><span>Visual source mapping currently supports Next.js. Vite is not yet supported.</span></div>{importError && <p className={styles.importError} role="alert">{importError}</p>}
+      <div className={styles.compatibility}><FileCode2 size={14}/><span>Visual source mapping supports Next.js and Vite projects using React and Tailwind CSS.</span></div>{importError && <p className={styles.importError} role="alert">{importError}</p>}
       <div className={styles.dialogActions}><button type="button" className={styles.secondaryButton} disabled={importing} onClick={() => dialog.current?.close()}>Cancel</button><button type="submit" className={styles.primaryButton} disabled={importing}>{importing ? <><LoaderCircle size={14} className={styles.spinner}/>Importing…</> : <>Import repository<ArrowRight size={14}/></>}</button></div>
     </form></dialog>
   </div>;

@@ -50,7 +50,8 @@ import {
   type ElementTransformFrame,
   type Quad,
 } from '../../lib/editor/geometry';
-import type { SerializedTransformFrame } from '../../lib/slightnudge/source-canvas-contract';
+import type { ResizeProbe } from '../../lib/editor/geometry/resize-plan';
+import type { CanvasLayer, SerializedTransformFrame } from '../../lib/slightnudge/source-canvas-contract';
 
 export type HandleDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -295,6 +296,7 @@ export function snapResizeInSession(
     zoom: number;
     disabled?: boolean;
     fromCenter?: boolean;
+    fromCenterX?: boolean;
     aspectRatio?: boolean | number;
     minWidth?: number;
     minHeight?: number;
@@ -309,6 +311,7 @@ export function snapResizeInSession(
     maxHeight: options.maxHeight,
     aspectRatio: options.aspectRatio,
     fromCenter: options.fromCenter,
+    fromCenterX: options.fromCenterX,
   };
 
   const unconstrained = solveResize({
@@ -331,7 +334,8 @@ export function snapResizeInSession(
     options.aspectRatio === true ||
     (typeof options.aspectRatio === 'number' && Number.isFinite(options.aspectRatio) && options.aspectRatio > 0);
   const cand = unconstrained.rect;
-  const fromCenter = Boolean(options.fromCenter);
+  const fromCenterY = Boolean(options.fromCenter);
+  const fromCenterX = fromCenterY || Boolean(options.fromCenterX);
 
   let snapLocalX: number | null = null;
   let snapLocalY: number | null = null;
@@ -339,7 +343,7 @@ export function snapResizeInSession(
   let yDeltaAbs = Infinity;
 
   if (hasW || hasE) {
-    const probeX: Rect = fromCenter
+    const probeX: Rect = fromCenterX
       ? cand
       : {
           left: hasE ? cand.right : cand.left,
@@ -353,7 +357,7 @@ export function snapResizeInSession(
       {
         thresholdScreenPx: options.thresholdScreenPx,
         zoom: options.zoom,
-        includeCenters: !fromCenter,
+        includeCenters: !fromCenterX,
         includeEqualSpacing: false,
       },
       session.scratch,
@@ -361,7 +365,7 @@ export function snapResizeInSession(
     );
     if (session.outX.snappedX) {
       xDeltaAbs = Math.abs(session.outX.dx);
-      snapLocalX = fromCenter
+      snapLocalX = fromCenterX
         ? hasE
           ? session.outX.rect.right
           : session.outX.rect.left
@@ -372,7 +376,7 @@ export function snapResizeInSession(
   }
 
   if (hasN || hasS) {
-    const probeY: Rect = fromCenter
+    const probeY: Rect = fromCenterY
       ? cand
       : {
           left: cand.left,
@@ -386,7 +390,7 @@ export function snapResizeInSession(
       {
         thresholdScreenPx: options.thresholdScreenPx,
         zoom: options.zoom,
-        includeCenters: !fromCenter,
+        includeCenters: !fromCenterY,
         includeEqualSpacing: false,
       },
       session.scratch,
@@ -394,7 +398,7 @@ export function snapResizeInSession(
     );
     if (session.outY.snappedY) {
       yDeltaAbs = Math.abs(session.outY.dy);
-      snapLocalY = fromCenter
+      snapLocalY = fromCenterY
         ? hasS
           ? session.outY.rect.bottom
           : session.outY.rect.top
@@ -532,19 +536,57 @@ export function computeArrowNudge(
   }
 }
 
-/**
- * Rounding policy for live move translation: preserves exact 1px sibling alignment
- * when snapped, otherwise rounds to the 4px Tailwind grid via `roundValue`.
- */
+export function moveDragMode(freeMove: boolean, altKey: boolean): 'translate' | 'reorder' {
+  return freeMove || altKey ? 'translate' : 'reorder';
+}
+
+export function canvasReorderContext(
+  key: string,
+  selection: Pick<CanvasLayer, 'parentKey' | 'path' | 'revision' | 'computed' | 'rect'> | undefined,
+  layers: readonly CanvasLayer[]
+) {
+  if (!selection?.parentKey) return;
+  const parent = layers.find(layer => layer.key === selection.parentKey);
+  const allSiblings = layers.filter(layer => layer.parentKey === selection.parentKey);
+  if (!parent || parent.path !== selection.path || (parent.directChildCount !== undefined && parent.directChildCount !== allSiblings.length) || allSiblings.some(layer =>
+    layer.path !== selection.path || layer.revision !== selection.revision || (layer.instances ?? 1) !== 1 ||
+    layer.sourceNative === false ||
+    ['absolute', 'fixed'].includes(layer.computed.position) ||
+    [layer.computed.gridRowStart, layer.computed.gridColumnStart].some(value => value && value !== 'auto')
+  )) return;
+  const siblingsInOrder = allSiblings.filter(layer => (layer.computed.order || '0') === (selection.computed.order || '0') &&
+    layer.rect.width > 0 && layer.rect.height > 0);
+  const selfIndex = siblingsInOrder.findIndex(layer => layer.key === key);
+  if (selfIndex < 0 || siblingsInOrder.length < 2) return;
+  const display = selection.computed.parentDisplay || parent.computed.display || '';
+  // The catalog may predate scrolling. Direct siblings share the selected
+  // child's viewport offset, so use its live position as the anchor.
+  const previous = siblingsInOrder[selfIndex].rect;
+  const dx = selection.rect.left - previous.left;
+  const dy = selection.rect.top - previous.top;
+  return {
+    isFlexRow: display.includes('flex') && !parent.computed.flexDirection?.startsWith('column'),
+    isGrid: display.includes('grid'),
+    allSiblings,
+    siblingsInOrder: dx || dy ? siblingsInOrder.map(layer => ({ ...layer,
+      rect: { ...layer.rect, left: layer.rect.left + dx, top: layer.rect.top + dy },
+    })) : siblingsInOrder,
+    selfIndex,
+    prospectiveDropIndex: null as number | null,
+  };
+}
+
+/** Preserve untouched axes and use 1px steps for alignment or precision drags. */
 export function roundMoveTranslation(
   nextX: number,
   nextY: number,
-  snappedX: boolean,
-  snappedY: boolean
+  preciseX: boolean,
+  preciseY: boolean,
+  base?: Point2D
 ): Point2D {
   return {
-    x: snappedX ? roundValue(nextX, 'nearest', 1) : roundValue(nextX, 'nearest', 4),
-    y: snappedY ? roundValue(nextY, 'nearest', 1) : roundValue(nextY, 'nearest', 4),
+    x: nextX === base?.x ? nextX : roundValue(nextX, 'nearest', preciseX ? 1 : 4),
+    y: nextY === base?.y ? nextY : roundValue(nextY, 'nearest', preciseY ? 1 : 4),
   };
 }
 
@@ -709,6 +751,7 @@ export interface CssTransformInput {
 }
 
 export interface SourceElementLookup {
+  itemIndex?: number;
   key?: string;
   sourceTagName?: string;
   elementId?: string;
@@ -813,13 +856,10 @@ export function transformQuadByOffset(quad: Quad, offsetX: number, offsetY: numb
   };
 }
 
-/** Builds a closed SVG path tracing `quad` pushed strictly outward by `outsetPx` using edge normals. */
-export function buildQuadOutlinePath(quad: Quad, outsetPx = 2): string {
+/** Pushes the quad's edges outward by `outsetPx`. */
+export function outsetQuad(quad: Quad, outsetPx: number): Quad {
+  if (outsetPx === 0) return quad;
   const pts: Point2D[] = [quad.nw, quad.ne, quad.se, quad.sw];
-  if (outsetPx === 0) {
-    const r = (v: number) => roundValue(v, 'nearest', 0.01);
-    return `M ${r(pts[0].x)} ${r(pts[0].y)} L ${r(pts[1].x)} ${r(pts[1].y)} L ${r(pts[2].x)} ${r(pts[2].y)} L ${r(pts[3].x)} ${r(pts[3].y)} Z`;
-  }
 
   const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
   const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
@@ -886,13 +926,14 @@ export function buildQuadOutlinePath(quad: Quad, outsetPx = 2): string {
     }
   }
 
-  const fmt = (v: number) => roundValue(v, 'nearest', 0.01);
-  return (
-    `M ${fmt(expanded[0].x)} ${fmt(expanded[0].y)} ` +
-    `L ${fmt(expanded[1].x)} ${fmt(expanded[1].y)} ` +
-    `L ${fmt(expanded[2].x)} ${fmt(expanded[2].y)} ` +
-    `L ${fmt(expanded[3].x)} ${fmt(expanded[3].y)} Z`
-  );
+  const [nw, ne, se, sw] = expanded;
+  return { nw, ne, se, sw };
+}
+
+export function buildQuadOutlinePath(quad: Quad, outsetPx = 2): string {
+  const { nw, ne, se, sw } = outsetQuad(quad, outsetPx);
+  const coordinates = ({ x, y }: Point2D) => `${roundValue(x, 'nearest', 0.01)} ${roundValue(y, 'nearest', 0.01)}`;
+  return `M ${coordinates(nw)} L ${coordinates(ne)} L ${coordinates(se)} L ${coordinates(sw)} Z`;
 }
 
 function parseCssAngleRad(token: string | undefined): number | null {
@@ -1046,7 +1087,7 @@ export function findSourceElementInDocument(
   selection: SourceElementLookup | null | undefined
 ): HTMLElement | null {
   if (!doc || !selection) return null;
-  if (selection.elementId) {
+  if (selection.elementId && selection.itemIndex === undefined) {
     const byId = doc.getElementById(selection.elementId);
     if (byId) return byId;
   }
@@ -1056,12 +1097,14 @@ export function findSourceElementInDocument(
       if (!pathsMatch(el.getAttribute('data-source-file'), selection.path)) return false;
       if (Number(el.getAttribute('data-source-line')) !== selection.line) return false;
       if (selection.tagName && el.tagName.toLowerCase() !== selection.tagName.toLowerCase()) return false;
+      if (selection.itemIndex !== undefined && (el.dataset.slightnudgeItemIndex !== String(selection.itemIndex)
+        || el.dataset.sourceColumn !== String(selection.column) || selection.instance && el.dataset.slightnudgeCallsite !== selection.instance)) return false;
       return true;
     });
 
     if (fileLineMatches.length === 1) return fileLineMatches[0];
 
-    if (fileLineMatches.length > 1) {
+    if (fileLineMatches.length > 1 && selection.itemIndex === undefined) {
       if (selection.key) {
         const byKey = fileLineMatches.find((el) => {
           const l = el.getAttribute('data-source-line');
@@ -1422,34 +1465,250 @@ export function estimateTailwindClasses(
   if (typeof translateX === 'number' || typeof translateY === 'number') {
     const tx = roundValue(translateX || 0, 'nearest', 1);
     const ty = roundValue(translateY || 0, 'nearest', 1);
-    result.translateClass = `translate-x-[${tx}px] translate-y-[${ty}px]`;
+    result.translateClass = [tx && 'translate-x-[' + tx + 'px]', ty && 'translate-y-[' + ty + 'px]'].filter(Boolean).join(' ');
   }
 
   return result;
 }
 
+export interface HorizontalResizeContext {
+  display?: string;
+  parentDisplay?: string;
+  tag?: string;
+  isText?: boolean;
+}
+
+export interface IntrinsicResizeBounds {
+  minWidth: number;
+  minHeight: number;
+  overflowClippedX: boolean;
+  overflowClippedY: boolean;
+}
+
+/**
+ * Measures intrinsic content floors once at pointerdown so non-clipped elements
+ * (e.g. inline-flex buttons/pills with padding & icons) cannot be crushed below
+ * their min-content width and spill text outside their border.
+ */
+export function measureIntrinsicResizeBounds(
+  targetEl: HTMLElement | null | undefined,
+  startWidth: number,
+  startHeight: number,
+  options: { widthOnlyHeight?: boolean; isMedia?: boolean } = {}
+): IntrinsicResizeBounds {
+  const fallbackMinW = options.widthOnlyHeight ? Math.min(280, Math.max(40, startWidth)) : 24;
+  const fallback: IntrinsicResizeBounds = {
+    minWidth: Math.min(startWidth, fallbackMinW),
+    minHeight: Math.min(startHeight, 24),
+    overflowClippedX: false,
+    overflowClippedY: false,
+  };
+  if (!targetEl || typeof window === 'undefined') return fallback;
+  const view = targetEl.ownerDocument?.defaultView;
+  if (!view) return fallback;
+
+  const computed = view.getComputedStyle(targetEl);
+  const overflowClippedX = /^(hidden|clip|scroll|auto)$/.test(computed.overflowX);
+  const overflowClippedY = /^(hidden|clip|scroll|auto)$/.test(computed.overflowY);
+  const padX =
+    (parseFloat(computed.paddingLeft) || 0) +
+    (parseFloat(computed.paddingRight) || 0) +
+    (parseFloat(computed.borderLeftWidth) || 0) +
+    (parseFloat(computed.borderRightWidth) || 0);
+  const padY =
+    (parseFloat(computed.paddingTop) || 0) +
+    (parseFloat(computed.paddingBottom) || 0) +
+    (parseFloat(computed.borderTopWidth) || 0) +
+    (parseFloat(computed.borderBottomWidth) || 0);
+
+  if (options.isMedia) {
+    return {
+      minWidth: Math.min(startWidth, Math.max(24, Math.ceil(padX + 16))),
+      minHeight: Math.min(startHeight, Math.max(24, Math.ceil(padY + 16))),
+      overflowClippedX,
+      overflowClippedY,
+    };
+  }
+
+  const hasContent =
+    (targetEl.textContent || '').trim().length > 0 || targetEl.children.length > 0;
+  if (!hasContent) {
+    return {
+      minWidth: Math.min(startWidth, Math.max(24, Math.ceil(padX + 12))),
+      minHeight: Math.min(startHeight, Math.max(24, Math.ceil(padY + 12))),
+      overflowClippedX,
+      overflowClippedY,
+    };
+  }
+
+  let measuredMinW = fallbackMinW;
+  let measuredMinH = Math.max(24, Math.ceil(padY + 16));
+
+  const measureChildMinContentWidth = (child: HTMLElement): number => {
+    const cStyle = child.getAttribute('style');
+    try {
+      child.style.setProperty('transition', 'none', 'important');
+      child.style.width = 'min-content';
+      child.style.maxWidth = 'none';
+      child.style.minWidth = '0px';
+      const r = child.getBoundingClientRect();
+      return r.width > 0 ? Math.ceil(r.width) : 0;
+    } finally {
+      if (cStyle === null) child.removeAttribute('style');
+      else child.setAttribute('style', cStyle);
+    }
+  };
+
+  const measureLayoutContainerMinW = (el: HTMLElement, depth = 0): number => {
+    const cs = view.getComputedStyle(el);
+    if (/^(hidden|clip|scroll|auto)$/.test(cs.overflowX)) return 0;
+    const elPadX =
+      (parseFloat(cs.paddingLeft) || 0) +
+      (parseFloat(cs.paddingRight) || 0) +
+      (parseFloat(cs.borderLeftWidth) || 0) +
+      (parseFloat(cs.borderRightWidth) || 0);
+    const children = Array.from(el.children).filter((c): c is HTMLElement => c.nodeType === 1);
+    if (children.length === 0) return 0;
+
+    let floorW = 0;
+    const colGap = parseFloat(cs.columnGap || cs.gap || '0') || 0;
+
+    if ((cs.display === 'grid' || cs.display === 'inline-grid') && cs.gridTemplateColumns && cs.gridTemplateColumns !== 'none') {
+      const tracks = cs.gridTemplateColumns
+        .trim()
+        .split(/\s+/)
+        .map(t => parseFloat(t))
+        .filter(n => Number.isFinite(n) && n > 0);
+      const colCount = tracks.length;
+      if (colCount > 1) {
+        const colMaxW = new Array<number>(colCount).fill(0);
+        for (let i = 0; i < children.length; i++) {
+          const child = children[i];
+          const cw = Math.max(measureChildMinContentWidth(child), depth < 1 ? measureLayoutContainerMinW(child, depth + 1) : 0);
+          const colIdx = i % colCount;
+          if (cw > colMaxW[colIdx]) colMaxW[colIdx] = cw;
+        }
+        const uniformTracks = Math.max(...tracks) - Math.min(...tracks) <= 4;
+        const tracksMinSum = uniformTracks
+          ? Math.max(...colMaxW) * colCount
+          : colMaxW.reduce((acc, w) => acc + w, 0);
+        floorW = Math.ceil(elPadX + tracksMinSum + Math.max(0, colCount - 1) * colGap);
+      }
+    } else if (
+      (cs.display === 'flex' || cs.display === 'inline-flex') &&
+      !cs.flexDirection.startsWith('column') &&
+      cs.flexWrap === 'nowrap'
+    ) {
+      let sum = 0;
+      for (const child of children) {
+        sum += Math.max(measureChildMinContentWidth(child), depth < 1 ? measureLayoutContainerMinW(child, depth + 1) : 0);
+      }
+      floorW = Math.ceil(elPadX + sum + Math.max(0, children.length - 1) * colGap);
+    } else if (depth < 1) {
+      for (const child of children) {
+        const nested = measureLayoutContainerMinW(child, depth + 1);
+        if (nested > 0) {
+          floorW = Math.max(floorW, Math.ceil(elPadX + nested));
+        }
+      }
+    }
+    return floorW;
+  };
+
+  // Capture multi-column grid / nowrap flex floor BEFORE mutating targetEl width
+  const containerLayoutMinW = !overflowClippedX && !options.widthOnlyHeight
+    ? measureLayoutContainerMinW(targetEl, 0)
+    : 0;
+
+  const prevStyle = targetEl.getAttribute('style');
+  try {
+    targetEl.style.setProperty('transition', 'none', 'important');
+    if (!overflowClippedX) {
+      targetEl.style.width = 'min-content';
+      targetEl.style.maxWidth = 'none';
+      targetEl.style.minWidth = '0px';
+      targetEl.style.flexShrink = '0';
+      const minWRect = targetEl.getBoundingClientRect();
+      if (minWRect.width > 0) {
+        measuredMinW = Math.ceil(minWRect.width);
+      }
+      if (containerLayoutMinW > measuredMinW) {
+        measuredMinW = containerLayoutMinW;
+      }
+    } else {
+      measuredMinW = Math.max(24, Math.ceil(padX + 16));
+    }
+
+    if (!overflowClippedY && !options.widthOnlyHeight) {
+      targetEl.style.width = `${Math.max(1, startWidth)}px`;
+      targetEl.style.maxWidth = `${Math.max(1, startWidth)}px`;
+      targetEl.style.height = 'auto';
+      targetEl.style.minHeight = '0px';
+      const minHRect = targetEl.getBoundingClientRect();
+      if (minHRect.height > 0) {
+        measuredMinH = Math.ceil(minHRect.height);
+      }
+    } else if (overflowClippedY) {
+      measuredMinH = Math.max(24, Math.ceil(padY + 16));
+    }
+  } finally {
+    if (prevStyle === null) targetEl.removeAttribute('style');
+    else targetEl.setAttribute('style', prevStyle);
+  }
+
+  const boundedMinW = options.widthOnlyHeight
+    ? Math.min(startWidth, Math.max(40, Math.min(280, measuredMinW)))
+    : Math.min(startWidth, Math.max(24, measuredMinW));
+
+  return {
+    minWidth: Math.max(16, boundedMinW),
+    minHeight: Math.max(16, Math.min(startHeight, measuredMinH)),
+    overflowClippedX,
+    overflowClippedY,
+  };
+}
+
 /**
  * Determines whether a horizontal resize gesture must target Tailwind `width` (`w-*`)
- * or `maxWidth` (`max-w-*`). When an element already has an explicit fixed/fractional
- * `w-*` class and no `max-w-*` cap, mutating `maxWidth` leaves the `w-*` clamp intact;
- * updating `width` directly preserves exact preview-to-save parity.
+ * or `maxWidth` (`max-w-*`). Intrinsic/inline elements (`inline-flex`, `inline-block`,
+ * buttons) use `width` when no `max-w-*` or `w-full` cap is already authored so both
+ * widening and shrinking respond 1:1; block flow elements/headings use `maxWidth`.
  */
 export function resolveHorizontalResizeMutation(
   classes: string,
   requestedPx: number,
   rem = 16,
-  previousMaxWidth?: string
+  previousMaxWidth?: string,
+  context?: HorizontalResizeContext
 ): { property: 'width' | 'maxWidth'; value: string; cssPx: number } {
   const tokens = (classes || '').trim().split(/\s+/).filter(Boolean);
   const hasMaxWidth = tokens.some((t) =>
     /^max-w-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl|\[.+\])$/.test(t)
   );
+  const hasFullWidth = tokens.some((t) => /^w-(?:full|screen)$/.test(t));
+  const hasIntrinsicKeywordWidth = tokens.some((t) => /^w-(?:fit|auto|min|max)$/.test(t));
+  const hasInlineClass = tokens.some((t) => /^inline-(?:flex|block|grid)$/.test(t));
   const hasExplicitWidth =
     !hasMaxWidth &&
     tokens.some((t) => /^w-(?:\d+(?:\.\d+)?|\[.+\]|1\/2|1\/3|2\/3|1\/4|3\/4)$/.test(t));
 
+  const display = (context?.display || '').toLowerCase();
+  const parentDisplay = (context?.parentDisplay || '').toLowerCase();
+  const tag = (context?.tag || '').toLowerCase();
+  const isInlineDisplay = display.startsWith('inline-') || hasInlineClass;
+  const isFlowText = Boolean(context?.isText);
+  const isControlBox = tag === 'button' || (tag === 'a' && !isFlowText);
+  const isIntrinsicFlexChild =
+    parentDisplay.includes('flex') && !tokens.some((t) => /^(?:flex-1|grow|flex-grow)$/.test(t));
+
   const px = Math.max(1, Math.round(requestedPx));
-  if (hasExplicitWidth) {
+  if (
+    hasExplicitWidth ||
+    (!hasMaxWidth &&
+      !hasFullWidth &&
+      !isFlowText &&
+      (isInlineDisplay || hasIntrinsicKeywordWidth || isControlBox || isIntrinsicFlexChild))
+  ) {
     return { property: 'width', value: `w-[${px}px]`, cssPx: px };
   }
 
@@ -1460,4 +1719,84 @@ export function resolveHorizontalResizeMutation(
     return { property: 'maxWidth', value: exactPreset.token, cssPx: exactPreset.width };
   }
   return { property: 'maxWidth', value: `max-w-[${px}px]`, cssPx: px };
+}
+
+/**
+ * Builds the live DOM size probe for an element, respecting authored flex-basis,
+ * explicit width/height/size utilities, and CSS max-height constraints.
+ */
+export function buildResizeProbe(options: {
+  classes: string;
+  width: number;
+  tag?: string;
+  archetype?: string;
+  isMedia?: boolean;
+  isText?: boolean;
+  display?: string;
+  parentDisplay?: string;
+  parentFlexDirection?: string;
+  flexBasis?: string;
+  maxHeight?: string;
+}): ResizeProbe {
+  const {
+    classes,
+    width,
+    tag,
+    archetype,
+    isMedia,
+    isText = archetype === 'text',
+    display,
+    parentDisplay,
+    parentFlexDirection,
+    flexBasis,
+    maxHeight,
+  } = options;
+  const rowFlexItem = Boolean(parentDisplay?.includes('flex') && !parentFlexDirection?.startsWith('column'));
+  const authoredBasis = rowFlexItem && /(?:^|\s|:)!?basis-/.test(classes) && flexBasis !== 'auto';
+  const explicitHeight = /(?:^|\s|:)!?(?:h|size)-(?:\d+(?:\.\d+)?|px|full|screen|svh|dvh|lvh|min|max|fit|\[[^\]]+\])(?=$|\s|!)/.test(classes);
+  const constrainedMaxHeight = Boolean(maxHeight && maxHeight !== 'none');
+  return {
+    width: archetype === 'full-width-section'
+      ? undefined
+      : authoredBasis
+        ? 'flexBasis'
+        : resolveHorizontalResizeMutation(classes, width, undefined, undefined, { tag, display, parentDisplay, isText }).property,
+    height: archetype === 'text' ? undefined : isMedia || explicitHeight || constrainedMaxHeight ? 'height' : 'minHeight',
+  };
+}
+
+/**
+ * Builds the style changes when toggling text white-space wrapping.
+ * Switching to `whitespace-nowrap` on an in-flow block without an explicit
+ * fixed width clears any `max-w-*` cap (`max-w-none`) and applies `w-fit`
+ * so the layout box wraps the full single-line sentence rather than slicing it.
+ */
+export function buildWhitespaceStyleChanges(
+  classes: string,
+  value: string,
+  scope = '',
+  context?: { display?: string; parentDisplay?: string; parentFlexDirection?: string; overflowX?: string }
+): Array<{ property: string; value: string }> {
+  const changes: Array<{ property: string; value: string }> = [{ property: 'whitespace', value }];
+  const tokens = (classes || '').trim().split(/\s+/).filter(Boolean)
+    .filter(token => scope ? token.startsWith(`${scope}:`) : !token.includes(':'))
+    .map(token => (scope ? token.slice(scope.length + 1) : token).replace(/^!|!$/g, ''));
+
+  const overflowClipped = Boolean(context?.overflowX && context.overflowX !== 'visible');
+  const display = (context?.display || '').toLowerCase();
+  const parentDisplay = (context?.parentDisplay || '').toLowerCase();
+  const flexRowItem = parentDisplay.includes('flex') && !context?.parentFlexDirection?.startsWith('column');
+
+  if (value === 'whitespace-nowrap' && !overflowClipped && !flexRowItem && (!display || display === 'block' || display === 'inline-block')) {
+    if (tokens.some(t => /^max-w-/.test(t) && t !== 'max-w-none')) {
+      changes.push({ property: 'maxWidth', value: 'max-w-none' });
+    }
+    const hasExplicitWidth = tokens.some(t => /^w-(?!auto$|fit$).+/.test(t) || /^(?:flex-1|grow|flex-grow)$/.test(t));
+    if (!hasExplicitWidth && !tokens.includes('w-fit')) {
+      changes.push({ property: 'width', value: 'w-fit' });
+    }
+  } else if (value === 'whitespace-normal' && tokens.includes('w-fit') && !tokens.some(t => /^w-(?!fit$).+/.test(t))) {
+    changes.push({ property: 'width', value: 'w-auto' });
+  }
+  return changes;
 }

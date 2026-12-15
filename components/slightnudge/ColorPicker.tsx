@@ -24,7 +24,8 @@ const COMPACT_SWATCHES = CURATED_COLOR_SWATCHES.filter((s) =>
 function parseColorTokenState(prefix: ColorPickerProps['prefix'], value?: string) {
   const token = (value || '').trim();
   if (!token || token === `${prefix}-transparent`) {
-    return { hex: '#18181b', alpha: token === `${prefix}-transparent` ? 0 : 100, isTransparent: token === `${prefix}-transparent` };
+    const isTransparent = token === `${prefix}-transparent` || (!token && prefix === 'bg');
+    return { hex: '#18181b', alpha: isTransparent ? 0 : 100, isTransparent };
   }
   const alphaMatch = token.match(/\/(\d{1,3})$/);
   const alpha = alphaMatch ? Math.min(100, Math.max(0, Number(alphaMatch[1]))) : 100;
@@ -62,7 +63,7 @@ export function ColorPicker({
   const commitHexAndAlpha = (rawHex: string, nextAlpha: number) => {
     if (disabled) return;
     if (rawHex.trim().toLowerCase() === 'transparent' || nextAlpha <= 0) {
-      onChange(`${prefix}-transparent`);
+      if (!parsed.isTransparent) onChange(`${prefix}-transparent`);
       return;
     }
     const normalized = normalizeColorHexInput(rawHex);
@@ -135,7 +136,10 @@ export function ColorPicker({
           disabled={disabled}
           value={hexDraft}
           onChange={(e) => setHexDraft(e.target.value)}
-          onBlur={() => commitHexAndAlpha(hexDraft, alphaDraft)}
+          onBlur={() => {
+            commitHexAndAlpha(hexDraft, parsed.isTransparent && alphaDraft === 0 ? 100 : alphaDraft);
+            setHexDraft(parsed.isTransparent ? 'transparent' : parsed.hex);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.currentTarget.blur();

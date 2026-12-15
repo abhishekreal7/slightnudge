@@ -1,5 +1,5 @@
 import { Node, Project, SyntaxKind } from 'ts-morph';
-import { isActionElement, isNextLink, type ActionElement } from './link-identity';
+import { isActionElement, isMappedLink, isNextLink, isRouterLink, type ActionElement } from './link-identity';
 import { isComponentUsedMultipleTimes, isElementInsideLoop } from './ast-nudger';
 import { renderJsxAttribute } from './jsx-text';
 import { validLinkDestination } from './link-values';
@@ -32,8 +32,9 @@ export function inspectActionSource(options: ActionSourceOptions) {
   if (isElementInsideLoop(node)) reason = 'This source element is rendered by a loop. Edit its data provider to change one item.';
   else if (isComponentUsedMultipleTimes(node, project)) reason = 'This component source is used more than once. Edit its shared source explicitly.';
   else if (node.getAttributes().some(Node.isJsxSpreadAttribute)) reason = 'This element receives shared properties. Edit its provider in source.';
+  else if (isRouterLink(node)) reason = 'This React Router link gets its destination from the to prop. Edit its navigation in source.';
   else if (!button && ['onClick', 'onNavigate', 'as', 'legacyBehavior'].some(name => node.getAttribute(name))) reason = 'This link uses a custom navigation provider. Edit its destination in source.';
-  else if (!button && node.getAncestors().some(parent => Node.isJsxElement(parent) && parent.getOpeningElement() !== node && isNextLink(parent.getOpeningElement()))) reason = 'The parent Link component owns this destination. Edit that component in source.';
+  else if (!button && node.getAncestors().some(parent => Node.isJsxElement(parent) && parent.getOpeningElement() !== node && isMappedLink(parent.getOpeningElement()))) reason = 'The parent Link component owns this destination. Edit that component in source.';
   const properties = button ? ['type', 'disabled'] as const : ['href', 'target'] as const;
   const fields = Object.fromEntries(properties.map(name => [name, { value: actionAttribute(node, name), editable: !reason && !dynamic(node, name) && !(name === 'target' && dynamic(node, 'rel')), reason: reason || (dynamic(node, name) || name === 'target' && dynamic(node, 'rel') ? 'This property comes from code. Its provider stays in control.' : '') }])) as Partial<Record<ActionProperty, { value: string | null; editable: boolean; reason: string }>>;
   return { tag: button ? 'button' as const : 'a' as const, nextLink: isNextLink(node), fields, reason, ownership: 'source-element' as const };

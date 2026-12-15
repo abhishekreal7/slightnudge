@@ -10,7 +10,7 @@ const controls = [
   ['minHeight','Minimum height',['min-h-0','min-h-full','min-h-screen'],['0','100% of parent','Viewport height']],
   ['flexGrow','Grow',['grow-0','grow'],['Off','Fill available space']],
   ['flexShrink','Shrink',['shrink-0','shrink'],['Off · preserve size','Allow shrinking']],
-  ['alignSelf','Self alignment',['self-auto','self-start','self-center','self-end','self-stretch'],['Auto','Start','Center','End','Stretch']],
+  ['alignSelf','Self alignment',['self-auto','self-start','self-center','self-end','self-stretch'],['Auto','Own height (Start)','Center','End','Equal row height (Stretch)']],
 ] as const;
 
 const SIZE_FIELD_PREFIXES = [

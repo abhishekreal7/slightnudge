@@ -10,6 +10,7 @@ import {
   isValidLineClampUtility,
   isValidOffsetUtility,
   isValidOpacityUtility,
+  isValidOverflowWrapUtility,
   isValidPositionUtility,
   isValidRingWidthUtility,
   isValidRotateUtility,
@@ -78,6 +79,7 @@ export function appearanceValue(property: string, value: string) {
   if (property === 'inset') return isValidOffsetUtility('inset', value);
   if (property === 'cursor') return isValidCursorUtility(value);
   if (property === 'whitespace') return isValidWhitespaceUtility(value);
+  if (property === 'overflowWrap') return isValidOverflowWrapUtility(value);
   if (property === 'lineClamp') return isValidLineClampUtility(value);
   if (property === 'scale') return isValidScaleUtility(value);
   if (property === 'rotate') return isValidRotateUtility(value);

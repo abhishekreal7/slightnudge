@@ -5,6 +5,7 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Menu, Plus, X } from 'lucide-react';
+import styles from './Header.module.css';
 
 export function Header() {
   const pathname = usePathname();
@@ -43,7 +44,12 @@ export function Header() {
           <Link className="sn-marketing-cta" href="/workspace" onClick={() => setOpen(false)}>Projects <ArrowRight size={15}/></Link>
         </>}
       </nav>
-      {marketing ? <Link className="sn-marketing-cta" href="/editor" prefetch={true}>Open playground <ArrowRight size={15}/></Link> : null}
+      {marketing && <div className={styles.actions}>
+        {(pathname === '/' || pathname === '/pricing') && (
+          <Link className={styles.signIn} href={pathname === '/pricing' ? '/login?next=%2Fpricing' : '/login'}>Sign in</Link>
+        )}
+        <Link className="sn-marketing-cta" href="/editor" prefetch={true}>Open playground <ArrowRight size={15}/></Link>
+      </div>}
     </div>
   </header>;
 }

@@ -25,6 +25,7 @@ export interface ComponentDependency {
   callerIndex?: number;
   callerBeforeHash?: string;
   callerAfterHash?: string;
+  singleUse?: { name: string; page: string; viteTrace?: string; nextCallers?: string[] };
 }
 
 export const componentSourceHash = (source: string) => createHash('sha256').update(source).digest('hex');
@@ -102,8 +103,9 @@ export function graph(rootInput: string, overlays: Record<string, string> = {}) 
     base = root,
     baseImports = false;
   const config = ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find((file) => fs.existsSync(file));
+  const configSource = config ? fs.readFileSync(config, 'utf8') : '';
   if (config) {
-    const parsed = ts.parseConfigFileTextToJson(config, fs.readFileSync(config, 'utf8'));
+    const parsed = ts.parseConfigFileTextToJson(config, configSource);
     if (parsed.error) throw new Error('The project alias configuration cannot be read.');
     if (parsed.config.extends) throw new Error('Inherited import aliases are not supported by this ownership scan.');
     const options = parsed.config.compilerOptions || {};
@@ -160,12 +162,25 @@ export function graph(rootInput: string, overlays: Record<string, string> = {}) 
             throw new Error('A source import targets an excluded module. Its component callers cannot be proved.');
         }
     if (!matches.size && !specifier.startsWith('.')) {
-      if (aliased) throw new Error('An internal alias has no source target.');
+      if (aliased) {
+        const asset = candidates[0];
+        // Next static image imports are assets, even when addressed through a TS path alias.
+        if (candidates.length === 1 && /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i.test(asset) &&
+          fs.lstatSync(asset, { throwIfNoEntry: false })?.isFile() && inside(root, fs.realpathSync(asset))) return undefined;
+        throw new Error('An internal alias has no source target.');
+      }
       return external(specifier);
     }
     return [...matches][0];
   };
-  return { root, project, files, resolve };
+  const resolutions = new Map<string, string | undefined>();
+  const resolveOnce = (specifier: string, from: string) => {
+    const key = JSON.stringify([specifier, specifier.startsWith('.') ? path.dirname(from) : '']);
+    if (!resolutions.has(key)) resolutions.set(key, resolve(specifier, from));
+    return resolutions.get(key);
+  };
+  return { root, project, files, resolve: resolveOnce,
+    inspectionRevision: componentSourceHash(JSON.stringify([signature, config, configSource])) };
 }
 
 export const instanceGraph = graph;

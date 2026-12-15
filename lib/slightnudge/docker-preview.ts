@@ -75,13 +75,15 @@ async function getRepoConfig(repositoryId: string) {
     install = yarnLock.includes('__metadata:') ? 'corepack yarn install --immutable' : 'corepack yarn install --frozen-lockfile';
   }
 
-  const framework = dependencies.next ? 'next' : dependencies.vite ? 'vite' : 'generic';
-  if (framework === 'generic') throw new Error('Automatic Docker previews currently support Next.js and Vite projects. Connect another framework with its own local preview command.');
+  const framework = dependencies.next ? 'next'
+    : dependencies.astro ? 'astro'
+    : dependencies.nuxt ? 'nuxt'
+    : (dependencies.vite || dependencies['@sveltejs/kit'] || dependencies['@react-router/dev'] || dependencies['@remix-run/dev']) ? 'vite'
+    : 'generic';
+  if (framework === 'generic') throw new Error('Automatic Docker previews currently support Next.js, Vite, Astro, Nuxt, SvelteKit, Remix, and React Router projects.');
   const start = framework === 'next'
     ? 'npm run dev -- --hostname 0.0.0.0 --port 3000'
-    : framework === 'vite'
-      ? 'npm run dev -- --host 0.0.0.0 --port 3000'
-      : 'HOST=0.0.0.0 HOSTNAME=0.0.0.0 PORT=3000 npm run dev';
+    : 'npm run dev -- --host 0.0.0.0 --port 3000';
   const run = `${install} && ${start}`;
   return { root, run, names: getNames(repositoryId) };
 }

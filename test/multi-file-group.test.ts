@@ -82,6 +82,10 @@ try {
     fs.writeFileSync(changed.sources[1].file, 'export default function P(){return null}');
     assert.equal((await saveSourceGroup(randomUUID(), changed.targets, scope)).success, false);
     assert.equal(fs.readFileSync(changed.sources[0].file, 'utf8'), changed.sources[0].before);
+    const expired = pair();
+    fs.unlinkSync(path.join(root, '.slightnudge/pending', expired.targets[1].previewId + '.json'));
+    assert.equal((await saveSourceGroup(randomUUID(), expired.targets, scope)).code, 'PREVIEW_EXPIRED');
+    assert.deepEqual(expired.sources.map(s => fs.readFileSync(s.file, 'utf8')), expired.sources.map(s => s.before));
     const missing = pair(), missingId = randomUUID();
     setSourceGroupTestHook(phase => { if (phase === 'after-journal')
         throw new Error('Stop before writes'); });
